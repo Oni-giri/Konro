@@ -4,17 +4,27 @@
 
 # Act-CI
 
-Self-hosted GitHub Actions CI service powered by [`nektos/act`](https://github.com/nektos/act), packaged as a one-click [umbrelOS](https://umbrel.com/) app.
+Act-CI is a self-hosted service for running GitHub Actions workflows on demand. Choose a branch, tag, or commit in the browser, then follow each job and step as it runs. Scripts and coding agents can use the same queue and run history through the [REST API](#triggering--reading-runs-over-the-rest-api) or [Model Context Protocol (MCP)](#connecting-coding-agents-via-mcp).
 
-Act-CI runs `.github/workflows` locally against an isolated Docker-in-Docker sidecar. By default it has **no inbound GitHub integration** (no OAuth app, no webhooks, no public endpoints): it clones repositories using optional read-only credentials, and runs are triggered from its browser UI, REST API, or built-in Model Context Protocol (MCP) server over your LAN or Tailscale network. Optional, opt-in GitHub features can run new pull request commits and post results to GitHub: see [GitHub pull requests](#github-pull-requests-optional).
+[Install](#install) · [Run your first workflow](#run-your-first-workflow) · [Compare with GitHub-hosted runners](#known-differences-from-github-hosted-runners) · [Configuration](#configuration)
 
-> **Security notice:** Act-CI runs a privileged Docker-in-Docker sidecar container and executes workflow code from the repositories and overlays you run. Never mount the host Docker socket; install Act-CI only on an Umbrel or server you trust and keep it behind Umbrel's login and a private network (LAN / Tailscale).
+![Act-CI showing a failed integration test, the assertion that failed, and the commit that ran](assets/run-detail.png)
+
+## How it works
+
+Act-CI clones the revision you request and uses [`nektos/act`](https://github.com/nektos/act) to run Linux workflows from `.github/workflows/` in Docker. Act-CI manages its own queue. You don't register a runner with GitHub or configure a GitHub App, OAuth, or webhooks. By default, you start each run. You can also [schedule runs](#scheduled-runs) or [run new GitHub pull request commits and report results back to GitHub](#github-pull-requests-optional).
+
+- **Investigate a failure.** Open a failed step to read its output. Use **Re-run commit** to test the same revision again, even if the branch has moved.
+- **Try a new test without committing it.** A coding agent can [add files or replace the workflow for one run](#trigger-a-private-run-with-overlay-files-replacement-workflow-and-callback-url). Act-CI applies those changes only to that run's checkout.
+- **Keep up with a changing branch.** A script can [cancel older runs in the same group](#cancel-outdated-runs-in-the-same-group-opt-in) when it queues a newer commit.
+
+> **Use trusted code on a private network.** Act-CI uses a privileged Docker-in-Docker sidecar. Never mount the host Docker socket. Restrict access to your LAN or Tailscale and run only code you trust.
 
 ---
 
 ## Install
 
-### On Umbrel
+### On [umbrelOS](https://umbrel.com/)
 
 1. Open the **App Store** on your Umbrel.
 2. Add the community app store containing `yakitori-act-ci` (or open it directly once synced).
@@ -25,21 +35,44 @@ Act-CI runs `.github/workflows` locally against an isolated Docker-in-Docker sid
 
 ### Standalone with Docker Compose (VPS / Home Server)
 
-To run the published multi-arch image without building locally (recommended for a VPS or home server), use [`docker-compose.vps.yml`](docker-compose.vps.yml) and follow the [VPS deployment, Tailscale/HTTPS, backup, update, and rollback guide](docs/vps.md):
+From the directory containing [`docker-compose.vps.yml`](docker-compose.vps.yml), start the published image with Docker Compose. For remote access, follow the [VPS guide](docs/vps.md) to set an admin password and configure HTTPS or Tailscale.
 
 ```bash
 docker compose -p act-ci -f docker-compose.vps.yml up -d
 ```
 
-To build from a local checkout instead:
+Alternatively, build from the root of a local checkout.
 
 ```bash
 docker compose up -d --build
 ```
 
-Then open `http://localhost:8755`.
+With either option, open [http://127.0.0.1:8755](http://127.0.0.1:8755) on the Docker host. Both Compose files bind to loopback by default.
 
 > **Warning:** Act-CI needs a Docker daemon that nothing else uses. Before and after each run, it **deletes every container** on that daemon, plus unused networks and volumes. The Compose files include a private one. If you run Act-CI another way, never set `ACT_CI_DOCKER_HOST` or `ACT_CI_DOCKER_HOSTS` to your own Docker or Podman. Act-CI ignores `DOCKER_HOST`.
+
+## Run your first workflow
+
+Choose a trusted repository with a Linux workflow that runs on `push`. The example below uses `.github/workflows/ci.yml`. Substitute the path to your workflow.
+
+1. Open **Repositories** (**Repos** on mobile). Enter a short name such as `my-service` and the Git clone URL.
+2. Select **Public repository** for anonymous HTTPS access. For a private repository, use the saved **Git account connection** (the default), a read-only HTTPS token, or a read-only SSH deploy key.
+3. Click **Save repository**, then go to **Runs → Run workflow** and select the repository.
+4. Fill in the run settings and click **Queue run**.
+
+   | Field | Example | What it does |
+   | --- | --- | --- |
+   | Branch, tag or commit SHA | `HEAD` | Checks out the tip of the default branch. |
+   | Event name | `push` | Tells `act` which event to simulate. This doesn't push anything to Git. |
+   | Workflow path | `.github/workflows/ci.yml` | Selects one workflow file. Leave blank to let `act` discover workflows for the event. |
+
+5. Open the run in **Runs** to follow live logs. If a job fails, expand the failed step to see its output.
+
+For a quick repeat on the latest default branch, **Run HEAD** on the repository queues a run without selecting a specific workflow. To automate runs, [create an operator token](#creating-bearer-tokens--access-roles).
+
+See [Adding a repository](#adding-a-repository) for runner images, timeouts, secrets, and queue settings.
+
+## Configuration
 
 ### Who can open the admin pages
 
@@ -174,12 +207,12 @@ COMPOSE_PROFILES=artifacts
 
 ## Adding a Repository
 
-1. Open the Act-CI web UI and navigate to **Repos**.
+1. Open the Act-CI web UI and navigate to **Repositories**.
 2. Fill in:
    - **Name:** Short slug used in API and MCP calls (for example, `my-service`).
    - **Git URL:** HTTPS (`https://github.com/owner/repo.git`) or SSH (`git@github.com:owner/repo.git`) clone URL.
    - **Read-Only Clone Credential:**
-     - *None* for public repositories.
+     - **Public repository** for anonymous HTTPS access, or **Git account connection** to use saved credentials.
      - *HTTPS Read-Only Token / PAT* (for example, a fine-grained GitHub Personal Access Token with read-only `Contents` access).
      - *SSH Read-Only Deploy Key* (private key for a repository deploy key without write access).
    - **Default Runner Image:** Container image mapped to `ubuntu-latest` / `ubuntu-24.04` / `ubuntu-22.04` / `ubuntu-20.04` (defaults to `catthehacker/ubuntu:act-22.04`).
@@ -189,9 +222,9 @@ COMPOSE_PROFILES=artifacts
    - **Max Active Runs** and **Queue Priority:** optional, see [Sharing the queue fairly](#sharing-the-queue-fairly).
    - **Cancel Outdated Branch Runs** and **Default Branch:** optional, off by default, see [Cancel outdated branch runs by default](#cancel-outdated-branch-runs-by-default-per-repository).
    - **Default branch only secrets:** The same, for deploy keys and anything a branch must not read. See [Secrets only for the default branch](#secrets-only-for-the-default-branch).
-3. Click **Add Repository**.
+3. Click **Save repository**.
    - Clone credentials and workflow secrets are encrypted at rest with Fernet (`AES-128-CBC` + `HMAC-SHA256`), never returned by any API or UI response, and automatically masked (`***`) in run logs.
-4. Click **Run** next to any repository to queue an immediate run from `HEAD`, or use the **Runs** page to specify a branch, tag, commit SHA, or workflow file.
+4. Click **Run HEAD** next to any repository to queue an immediate run from `HEAD`, or use the **Runs** page to specify a branch, tag, commit SHA, or workflow file.
 
 ### Secrets only for the default branch
 
@@ -274,13 +307,17 @@ the Repos page yourself.
 
 ### Trigger a standard run
 
+To repeat the [first workflow](#run-your-first-workflow) through the API, use the same repository name and workflow path.
+
 ```bash
 curl -sS -X POST "$ACT_CI_URL/api/v1/runs" \
   -H "Authorization: Bearer $ACT_CI_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "repo": "my-service",
-    "ref": "main"
+    "ref": "HEAD",
+    "event": "push",
+    "workflow": ".github/workflows/ci.yml"
   }'
 ```
 
