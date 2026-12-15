@@ -89,7 +89,7 @@ const routes: RouteObject[] = [
         Component: Outlet,
         ErrorBoundary: RouteError,
         children: [
-          { index: true, Component: () => <Page title="Act-CI" /> },
+          { index: true, Component: () => <Page title="Konro" /> },
           { path: "one", Component: () => <Page title="One" /> },
           { path: "two", Component: () => <Page title="Two" /> },
           { path: "broken", Component: Broken },
@@ -441,10 +441,10 @@ describe("phone menu", () => {
 describe("pages (rule 5)", () => {
   it("set the title, and navigation moves focus to the heading; the first load doesn't", async () => {
     const { view, router } = await render();
-    expect(document.title).toBe("One · Act-CI");
+    expect(document.title).toBe("One · Konro");
     expect(document.activeElement).toBe(document.body);
     await act(async () => router.navigate("/two"));
-    expect(document.title).toBe("Two · Act-CI");
+    expect(document.title).toBe("Two · Konro");
     const h1 = view.querySelector("h1")!;
     expect(h1.textContent).toBe("Two");
     expect(document.activeElement).toBe(h1);
@@ -466,11 +466,11 @@ describe("pages (rule 5)", () => {
     expect(view.querySelector("main h1")?.textContent).toBe("Something went wrong");
     expect(sidebar(view)).not.toBeNull();
     // The tab title follows, also when coming from another page.
-    expect(document.title).toBe("Something went wrong · Act-CI");
+    expect(document.title).toBe("Something went wrong · Konro");
     await act(async () => router.navigate("/one"));
-    expect(document.title).toBe("One · Act-CI");
+    expect(document.title).toBe("One · Konro");
     await act(async () => router.navigate("/broken"));
-    expect(document.title).toBe("Something went wrong · Act-CI");
+    expect(document.title).toBe("Something went wrong · Konro");
   });
 });
 

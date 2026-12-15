@@ -17,6 +17,7 @@ from act_ci.config import load_settings
 from act_ci.models import TriggerRunRequest
 from act_ci.security import ADMIN_SESSION_COOKIE_NAME, CsrfSigner, SecretBox
 from act_ci.ui_routes import ADMIN_PRINCIPAL
+from tests.spa_build import INDEX_MARKER, serve_fake_build
 
 MASTER_KEY = "test-master-key-with-at-least-16-characters"
 CSRF_SECRET = "test-csrf-secret-with-at-least-16-characters"
@@ -174,9 +175,13 @@ def test_upgrade_reuses_existing_data_keys_and_tokens_and_restores_backup(monkey
             assert app.state.secret_box.decrypt_dict(repo["encrypted_secrets"]) == {
                 "SAMPLE_SECRET": "sample-secret",
             }
+            serve_fake_build(app, tmp_path / "spa")
             with TestClient(app) as client:
+                assert "<title>Sign in · Konro</title>" in client.get("/login").text
                 client.cookies.set(ADMIN_SESSION_COOKIE_NAME, admin_cookie)
-                assert "<title>Workflow runs · Konro</title>" in client.get("/runs").text
+                page = client.get("/runs")
+                assert page.status_code == 200 and INDEX_MARKER in page.text
+                assert client.get("/admin/api/session").status_code == 200
                 headers = {"Authorization": f"Bearer {token}"}
                 assert client.get(f"/api/v1/runs/{run.id}", headers=headers).status_code == 200
                 response = client.post(

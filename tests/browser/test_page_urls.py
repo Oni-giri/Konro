@@ -59,7 +59,7 @@ def fresh_page(browser: Any) -> Iterator[Any]:
 
 
 # Every server page pattern: (URL with the seeded ids, the page's main heading once loaded, its
-# title without " · Act-CI").
+# title without " · Konro").
 def _pages(seeded: dict[str, Any]) -> dict[str, tuple[str, str, str]]:
     repo_id, run_id = seeded["repo_id"], seeded["run_id"]
     return {
@@ -93,7 +93,7 @@ def test_a_full_page_load_opens_the_real_page(urls_app: LiveApp, fresh_page: Any
     assert response.headers["cache-control"] == "no-cache"
     assert "sha256-" in response.headers["content-security-policy"]
     page.get_by_role("heading", name=heading, exact=True).wait_for()
-    expect(page).to_have_title(f"{title} · Act-CI")  # set just after the page renders
+    expect(page).to_have_title(f"{title} · Konro")  # set just after the page renders
     assert page.get_by_role("navigation", name="Main").is_visible()
     assert page.get_by_role("heading", name="Page not found").count() == 0
     # A refresh shows the same page.
@@ -166,7 +166,7 @@ def test_an_unknown_url_shows_page_not_found_in_the_shell(urls_app: LiveApp, fre
         assert response is not None and response.status == 404, path
         assert response.headers["content-type"].startswith("text/html"), path
         page.get_by_role("heading", name="Page not found").wait_for()
-        expect(page).to_have_title("Page not found · Act-CI")
+        expect(page).to_have_title("Page not found · Konro")
         assert page.get_by_role("navigation", name="Main").is_visible()
 
 

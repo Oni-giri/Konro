@@ -147,7 +147,7 @@ describe("RouteError: a code file that didn't load because of the network", () =
     expect(fetch).not.toHaveBeenCalled();
     expect(view.querySelector("h1")?.textContent).toBe("Can't load this page");
     expect(view.textContent).toContain("You're offline");
-    expect(document.title).toBe("Can't load this page · Act-CI");
+    expect(document.title).toBe("Can't load this page · Konro");
     expect(window.sessionStorage.getItem(CHUNK_KEY)).toBeNull();
     online = true;
     await act(async () => view.querySelector("button")!.click());
@@ -335,7 +335,7 @@ describe("RouteError: after signing in again", () => {
 
 describe("RouteError: the tab title names what's shown (rule 5)", () => {
   beforeEach(() => {
-    document.title = "Runs · Act-CI";
+    document.title = "Runs · Konro";
   });
   afterEach(() => resetAppBlock());
 
@@ -343,23 +343,23 @@ describe("RouteError: the tab title names what's shown (rule 5)", () => {
     await render(<RouterProvider router={routerWithError(chunkError())} />);
     await settle();
     expect(reload).toHaveBeenCalledTimes(1);
-    expect(document.title).toBe("Loading… · Act-CI");
+    expect(document.title).toBe("Loading… · Konro");
   });
 
   it("for an error, a login redirect, and a missing file it won't reload for", async () => {
     await render(<RouterProvider router={routerWithError(new Error("boom"))} />);
-    expect(document.title).toBe("Something went wrong · Act-CI");
+    expect(document.title).toBe("Something went wrong · Konro");
     await act(async () => root!.unmount());
     root = null;
-    document.title = "Runs · Act-CI";
+    document.title = "Runs · Konro";
     await render(<RouterProvider router={routerWithError(new ApiError(0, "Sign in.", "login_redirect"))} />);
-    expect(document.title).toBe("Sign in again · Act-CI");
+    expect(document.title).toBe("Sign in again · Konro");
     await act(async () => root!.unmount());
     root = null;
     window.sessionStorage.setItem(CHUNK_KEY, "build-a");
     await render(<RouterProvider router={routerWithError(chunkError())} />);
     await settle();
-    expect(document.title).toBe("Something went wrong · Act-CI");
+    expect(document.title).toBe("Something went wrong · Konro");
   });
 
   it("for the full-page messages: signed out, and access refused", async () => {
@@ -369,8 +369,8 @@ describe("RouteError: the tab title names what's shown (rule 5)", () => {
         <RouterProvider router={routerWithError(new ApiError(401, "Admin login required", "login_required"))} />
       </QueryClientProvider>,
     );
-    expect(document.title).toBe("Sign in again · Act-CI");
+    expect(document.title).toBe("Sign in again · Konro");
     await act(async () => blockApp({ code: "access_refused", message: "Set a password first." }));
-    expect(document.title).toBe("Access refused · Act-CI");
+    expect(document.title).toBe("Access refused · Konro");
   });
 });

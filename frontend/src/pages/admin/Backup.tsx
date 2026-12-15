@@ -174,7 +174,7 @@ function Download({
           <p>Not included: {data.not_included.join(", ")}.</p>
           <p className="om-hint act-adm-wrap">
             Only one backup is made at a time. From the command line:{" "}
-            <span className="om-mono">docker compose exec -T web python -m act_ci backup --out - &gt; act-ci-backup.tar.gz</span>
+            <span className="om-mono">docker compose exec -T web konro backup --out - &gt; konro-backup.tar.gz</span>
           </p>
           <ActionError error={error} />
           <p className="om-sr" role="status">
@@ -196,10 +196,10 @@ function Restore({ data }: { data: BackupStatus }) {
   return (
     <AdminCard title="Restore">
       <p className="act-adm-wrap">
-        Stop Act-CI, make sure the master key the backup was made with is in place, then run{" "}
-        <span className="om-mono">python -m act_ci restore FILE</span> with the same data folder (
+        Stop Konro, make sure the master key the backup was made with is in place, then run{" "}
+        <span className="om-mono">konro restore FILE</span> with the same data folder (
         <span className="om-mono">{data.data_dir}</span>). It checks the file and the key before changing anything, and
-        keeps the old database next to the new one. Then start Act-CI again. The steps for Docker Compose are in{" "}
+        keeps the old database next to the new one. Then start Konro again. The steps for Docker Compose are in{" "}
         <span className="om-mono">docs/vps.md</span>.
       </p>
     </AdminCard>

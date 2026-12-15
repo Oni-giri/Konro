@@ -658,7 +658,7 @@ def test_refused_without_password(
     with TestClient(spa_app, client=(client_ip, 50000)) as c:
         resp = c.get("/spa-test", headers=headers)
         assert resp.status_code == 403
-        assert "ACT_CI_ADMIN_PASSWORD" in resp.json()["detail"]
+        assert "KONRO_ADMIN_PASSWORD" in resp.json()["detail"]
         assert not is_index(resp)
 
 

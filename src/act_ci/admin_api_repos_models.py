@@ -94,7 +94,7 @@ class RepoFormDefaults(BaseModel):
     priority_max: int
     allow_dind_jobs: bool = Field(description="The server allows Docker inside jobs: show the switch.")
     server_job_networks: list[str] = Field(
-        description="Private networks every repository's jobs may reach (ACT_CI_JOB_ALLOWED_NETWORKS)."
+        description="Private networks every repository's jobs may reach (KONRO_JOB_ALLOWED_NETWORKS)."
     )
 
 

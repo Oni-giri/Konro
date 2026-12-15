@@ -36,7 +36,7 @@ dev = [
 bench = [
   "playwright>=1.49.0,<2.0.0",
 ]
-# The browser tests (pytest -m browser); not needed to run Act-CI.
+# The browser tests (pytest -m browser); not needed to run Konro.
 browser = [
   "playwright>=1.49.0,<2.0.0",
 ]

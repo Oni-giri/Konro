@@ -329,7 +329,7 @@ cd frontend && npm run dev                    # http://localhost:5173
 ```
 
 Open `http://localhost:5173/`. Vite serves the app at every page URL and proxies these to Act-CI
-(`ACT_CI_DEV_BACKEND`, default `http://127.0.0.1:8755`): `/admin/api`, `/api`, `/mcp`, `/healthz`,
+(`KONRO_DEV_BACKEND`, default `http://127.0.0.1:8755`): `/admin/api`, `/api`, `/mcp`, `/healthz`,
 `/login`, `/logout`, `/ui-assets` (except the app's own files), artifact downloads
 (`/runs/<id>/artifacts/...`) and `/backup/download`.
 
@@ -352,9 +352,9 @@ python scripts/dev_server.py --ui-dist frontend/dist   # from the repository roo
 ## Browser tests
 
 `tests/browser/` starts Act-CI in-process on 127.0.0.1, serving the build in `frontend/dist`
-(or `src/act_ci/static/app`, or `ACT_CI_UI_DIST`), and drives Chromium with Python Playwright.
+(or `src/act_ci/static/app`, or `KONRO_UI_DIST`), and drives Chromium with Python Playwright.
 They're marked `browser` and skipped unless you run `pytest -m browser`, and also when the build
-or Playwright is missing (`ACT_CI_REQUIRE_BROWSER_TESTS=1` makes that an error, as in CI).
+or Playwright is missing (`KONRO_REQUIRE_BROWSER_TESTS=1` makes that an error, as in CI).
 
 ```bash
 pip install -e ".[dev,browser]" && python -m playwright install chromium
@@ -370,7 +370,7 @@ The shell tests (`test_shell.py`) check the sidebar, themes (no flash, across ta
 the phone bar and menu at 390 px (nothing cut off, no sideways scroll), focus and titles on
 navigation, Sign out with password login, the first load's size, and run axe-core (the exact
 version in `package.json`, read from `frontend/node_modules`, so run `npm ci` first) on each
-screen: no serious or critical violations, light and dark. Set `ACT_CI_SCREENSHOTS_DIR` to save
+screen: no serious or critical violations, light and dark. Set `KONRO_SCREENSHOTS_DIR` to save
 screenshots of each screen.
 
 ## CI

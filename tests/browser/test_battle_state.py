@@ -142,7 +142,7 @@ def test_offline_a_page_that_never_loaded_stays_in_the_app_and_loads_once_back(s
     page.get_by_role("heading", name="Can't load this page").wait_for()
     assert "You're offline" in page.get_by_role("alert").inner_text()
     assert page.url == f"{state_app.url}/tokens"
-    assert page.title() == "Can't load this page · Act-CI"
+    assert page.title() == "Can't load this page · Konro"
     # The app is still there: its sidebar, and no reload.
     assert page.get_by_role("navigation", name="Main").is_visible()
     assert len(loads) == 1

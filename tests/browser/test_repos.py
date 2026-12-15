@@ -6,7 +6,7 @@ in browser storage, the query cache or anywhere in the page's memory), a failed 
 was typed, edit through ``?edit=``, discard edits, hold to remove by keyboard, the Git connection,
 Run HEAD, limits (set, clear, Use suggestion) and schedules (add, edit, remove).
 
-Set ``ACT_CI_SCREENSHOTS_DIR`` to also save screenshots (desktop and 390 px, light and dark).
+Set ``KONRO_SCREENSHOTS_DIR`` to also save screenshots (desktop and 390 px, light and dark).
 """
 
 from __future__ import annotations
@@ -151,7 +151,7 @@ def _hold(locator: Any) -> None:
 def test_repositories_page(repo_app: LiveApp, open_page: Any) -> None:
     page, _ = open_page(f"{repo_app.url}/repos", wait="Add repository")
     page.get_by_role("region", name="Configured repositories table").wait_for()
-    assert page.title() == "Repositories · Act-CI"
+    assert page.title() == "Repositories · Konro"
     slots = page.get_by_role("list", name="Runner slots").get_by_role("listitem")
     assert slots.count() >= 1 and "Runner off" in slots.first.inner_text()
     assert "Not connected" in page.locator("section", has_text="Git account connection").first.inner_text()
@@ -354,7 +354,7 @@ def test_limits_page(repo_app: LiveApp, open_page: Any, theme: str, viewport: st
     page, _ = open_page(f"{repo_app.url}/repos/{pier}/limits", viewport=PHONE if viewport == "phone" else DESKTOP,
                         theme=theme, wait="Limits · pier")
     page.get_by_role("region", name="Suggested RAM limits table").wait_for()
-    assert page.title() == "Limits · pier · Act-CI"
+    assert page.title() == "Limits · pier · Konro"
     assert "Not enforced" in page.inner_text("main")
     suggestions = page.get_by_role("region", name="Suggested RAM limits table")
     assert "needs" not in suggestions.inner_text()

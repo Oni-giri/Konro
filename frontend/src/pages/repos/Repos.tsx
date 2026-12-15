@@ -733,7 +733,7 @@ function RepoForm({
                     Exposes the isolated sidecar Docker daemon and shared temp mounts to workflow steps.{" "}
                     <span className="act-rp-risk">
                       Anyone who can push a branch of this repository can probably take over the server: the Docker sidecar is
-                      privileged, so a job can reach Act-CI's master key, its database and every repository's secrets, and get
+                      privileged, so a job can reach Konro's master key, its database and every repository's secrets, and get
                       past the block on private networks. Only turn this on for a repository whose every branch you trust, on a
                       server that holds nothing else.
                     </span>

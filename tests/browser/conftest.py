@@ -4,13 +4,12 @@ Run them with ``pytest -m browser`` after building the app (``npm run build`` in
 Chromium by default; ``--browser-name firefox`` (or ``webkit``, or ``chromium,firefox,webkit``)
 picks the engines (``playwright install <name>`` first).
 They're skipped in the default run, and when the build or Playwright is missing; set
-``ACT_CI_REQUIRE_BROWSER_TESTS=1`` (as CI does) to fail instead of skipping.
+``KONRO_REQUIRE_BROWSER_TESTS=1`` (as CI does) to fail instead of skipping.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import os
 import shutil
 import socket
 import tempfile
@@ -23,11 +22,14 @@ from typing import Any, Iterator
 
 import pytest
 
+from act_ci.env import env_setting
+
 REPO = Path(__file__).resolve().parents[2]
 BUILD_DIRS = (REPO / "frontend" / "dist", REPO / "src" / "act_ci" / "static" / "app")
 
 def find_build() -> Path | None:
-    candidates = [Path(os.environ["ACT_CI_UI_DIST"])] if os.environ.get("ACT_CI_UI_DIST") else []
+    dist = env_setting("UI_DIST")
+    candidates = [Path(dist)] if dist else []
     for folder in [*candidates, *BUILD_DIRS]:
         if (folder / "build-manifest.json").is_file():
             return folder
@@ -35,7 +37,7 @@ def find_build() -> Path | None:
 
 
 def _required() -> bool:
-    return os.environ.get("ACT_CI_REQUIRE_BROWSER_TESTS") == "1"
+    return env_setting("REQUIRE_BROWSER_TESTS") == "1"
 
 
 def _unavailable() -> str | None:

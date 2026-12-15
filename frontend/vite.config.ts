@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin, type ProxyOptions } from "vite";
 
 // FastAPI, for example started with `scripts/dev_server.py`.
-const backend = process.env.ACT_CI_DEV_BACKEND ?? "http://127.0.0.1:8755";
+const backend = process.env.KONRO_DEV_BACKEND ?? "http://127.0.0.1:8755";
 
 // Headers that make Act-CI treat a request as coming through a proxy. AdminAccess refuses such
 // requests when no password is set, so the dev proxy never sends them.

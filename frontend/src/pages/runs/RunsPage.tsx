@@ -126,7 +126,7 @@ function DrainButton() {
     <ActionButton
       ref={button}
       off={drain.pending}
-      title="Stop starting new runs so Act-CI can restart without failing any"
+      title="Stop starting new runs so Konro can restart without failing any"
       onClick={() =>
         void drain.run(
           true,
@@ -160,7 +160,7 @@ function DrainCard({ queue }: { queue: RunsList["queue"] }) {
       <div className="om-card-b act-drain-b">
         <p className="act-drain-p" role="status">
           {queue.safe_to_restart
-            ? "No runs are active, so you can restart Act-CI now without failing any. "
+            ? "No runs are active, so you can restart Konro now without failing any. "
             : "No new runs start. Wait for active runs to finish before you restart; this page checks again every few seconds. "}
           {queue.queued_runs} queued {plural(queue.queued_runs, "run waits", "runs wait")} and will start after the restart, or when you stop draining.
         </p>

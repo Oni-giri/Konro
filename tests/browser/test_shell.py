@@ -1,14 +1,13 @@
 """The React app shell (ACT-46) in a real browser: sidebar, phone navigation at 390 px, themes,
 search, sign out, focus and titles on navigation, accessibility (axe) and the first load's size.
 
-Set ``ACT_CI_SCREENSHOTS_DIR`` to also save screenshots (desktop and 390 px, light and dark, search
+Set ``KONRO_SCREENSHOTS_DIR`` to also save screenshots (desktop and 390 px, light and dark, search
 and the phone menu open).
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from pathlib import Path
@@ -16,6 +15,7 @@ from typing import Any, Iterator
 
 import pytest
 
+from act_ci.env import env_setting
 from act_ci.omakase_assets import omakase_version
 from tests.browser.conftest import BROWSER_TEST_PASSWORD, REPO, LiveApp, start_live_app
 
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.browser
 AXE_JS = REPO / "frontend" / "node_modules" / "axe-core" / "axe.min.js"
 # The axe-core version package.json pins: the checks below are only as good as the rules it has.
 AXE_VERSION = json.loads((REPO / "frontend" / "package.json").read_text())["devDependencies"]["axe-core"]
-SCREENSHOTS = os.environ.get("ACT_CI_SCREENSHOTS_DIR")
+SCREENSHOTS = env_setting("SCREENSHOTS_DIR")
 PHONE = {"width": 390, "height": 844}
 DESKTOP = {"width": 1280, "height": 860}
 # The plan's quality gate for JavaScript and CSS on a first visit, gzipped.
@@ -399,7 +399,7 @@ def test_the_page_works_from_the_moment_it_appears(shell_app: LiveApp, open_page
     page.goto(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.get_by_role("dialog", name="Command palette").wait_for()
     assert page.evaluate("window.__atFirstHeading") == {"heading": "Page not found",
-                                                        "title": "Page not found · Act-CI"}
+                                                        "title": "Page not found · Konro"}
 
 
 def test_search_box_shows_one_focus_ring(shell_app: LiveApp, open_page: Any) -> None:
@@ -434,17 +434,17 @@ def test_search_theme_choice_and_app_pages_through_the_router(shell_app: LiveApp
 
 def test_navigation_moves_focus_to_the_heading_and_sets_the_title(shell_app: LiveApp, open_page: Any) -> None:
     page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
-    assert page.title() == "Page not found · Act-CI"
+    assert page.title() == "Page not found · Konro"
     page.evaluate("window.__sameDocument = true")
     page.get_by_role("link", name="Go to the start page").click()
     page.get_by_role("heading", name="Workflow runs", exact=True).wait_for()
     wait_js(page, "document.activeElement && document.activeElement.tagName === 'H1'")
-    assert page.title() == "Workflow runs · Act-CI"
+    assert page.title() == "Workflow runs · Konro"
     assert page.evaluate("window.__sameDocument") is True
     page.go_back()
     page.get_by_role("heading", name="Page not found").wait_for()
     wait_js(page, "document.activeElement && document.activeElement.tagName === 'H1'")
-    assert page.title() == "Page not found · Act-CI"
+    assert page.title() == "Page not found · Konro"
 
 
 def test_skip_link_goes_to_the_main_content(shell_app: LiveApp, open_page: Any) -> None:

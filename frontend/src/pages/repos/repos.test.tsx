@@ -377,7 +377,7 @@ describe("the repository form's body", () => {
 describe("Repositories", () => {
   it("shows slots, the Git connection, the repositories and the cache", async () => {
     const { view } = await render("/repos");
-    expect(document.title).toBe("Repositories · Act-CI");
+    expect(document.title).toBe("Repositories · Konro");
     const slots = view.querySelectorAll('ul[aria-label="Runner slots"] li');
     expect([...slots].map((s) => s.getAttribute("data-slot-state"))).toEqual(["busy", "unavailable"]);
     expect(slots[0]!.querySelector("a")!.getAttribute("href")).toBe("/runs/run_abc");
@@ -747,7 +747,7 @@ describe("Repositories", () => {
 describe("Limits", () => {
   it("shows how the limit is chosen, the defaults, workflow limits and suggestions", async () => {
     const { view } = await render("/repos/7/limits");
-    expect(document.title).toBe("Limits · api · Act-CI");
+    expect(document.title).toBe("Limits · api · Konro");
     expect(view.querySelector("h1")!.textContent).toBe("Limits · api");
     expect(view.textContent).toContain("Enforced");
     expect(view.textContent).toContain("Server budget: 8192 MB RAM and 4 CPUs");
@@ -830,7 +830,7 @@ describe("Limits", () => {
 describe("Schedules", () => {
   it("lists schedules with the next run in UTC, the last run and the explanation", async () => {
     const { view } = await render("/repos/7/schedules");
-    expect(document.title).toBe("Schedules · api · Act-CI");
+    expect(document.title).toBe("Schedules · api · Konro");
     expect(view.textContent).toContain("a nightly run of trunk");
     expect(view.textContent).toContain("Held: draining");
     expect(view.textContent).toContain("Runs must be at least 10 minutes apart.");

@@ -188,7 +188,7 @@ function Cost({ data }: { data: ImpactPage }) {
           <span className="om-label">Assumptions</span>
           <ul className="act-adm-assumptions">
             <li>
-              Only repositories you choose count. Act-CI can't tell which repositories are private, and GitHub doesn't
+              Only repositories you choose count. Konro can't tell which repositories are private, and GitHub doesn't
               charge for public ones.
             </li>
             <li>
@@ -196,7 +196,7 @@ function Cost({ data }: { data: ImpactPage }) {
               timed-out and replaced runs don't count.
             </li>
             <li>
-              Each job is rounded up to a full minute, as GitHub bills it. Act-CI's own clone and cleanup steps don't
+              Each job is rounded up to a full minute, as GitHub bills it. Konro's own clone and cleanup steps don't
               count.
             </li>
             <li>A run that reused a recent passing result ran no jobs, so it adds nothing. Its original run counts once.</li>

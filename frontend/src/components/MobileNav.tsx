@@ -78,7 +78,7 @@ function MenuSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
       <FocusGuard dialog={ref} at="start" />
       <div ref={ref} className="act-sheet" role="dialog" aria-modal="true" aria-label="Menu" tabIndex={-1} onClick={stopClick}>
         <div className="act-sheet-head">
-          <span className="om-brand-name">Act-CI</span>
+          <span className="om-brand-name">Konro</span>
           <button type="button" className="om-btn om-btn-g om-btn-sm" onClick={onClose}>
             Close
           </button>
