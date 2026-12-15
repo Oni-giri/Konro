@@ -144,7 +144,7 @@ How the client talks to it (`lib/api.ts`, `lib/auth.ts`):
   load) gets the full-page "Sign in again" instead, with a "Try again" button.
 - `403 access_refused` shows the refusal message instead of any page and clears the query
   cache; it checks again the same way.
-- The query cache is cleared only on sign-out and refusal: Act-CI has one admin, so whoever
+- The query cache is cleared only on sign-out and refusal: Konro has one admin, so whoever
   signs in again may see what the tab already showed.
 - Request validators on `/admin/api` must never put a submitted value in an error message: the
   API replaces `ValueError` and `AssertionError` messages with a fixed one, unless the validator
@@ -316,10 +316,10 @@ separate small vendor chunk (ACT-51). Don't raise a limit without asking.
 
 ## Dev server
 
-Two processes: Act-CI with demo data, and Vite.
+Two processes: Konro with demo data, and Vite.
 
 ```bash
-# Terminal 1, from the repository root. Starts Act-CI in-process on 127.0.0.1:8755, with the
+# Terminal 1, from the repository root. Starts Konro in-process on 127.0.0.1:8755, with the
 # worker off and Docker pointing nowhere, and temporary data.
 python scripts/dev_server.py                  # no password: this computer only
 python scripts/dev_server.py --password dev   # with the admin login
@@ -328,7 +328,7 @@ python scripts/dev_server.py --password dev   # with the admin login
 cd frontend && npm run dev                    # http://localhost:5173
 ```
 
-Open `http://localhost:5173/`. Vite serves the app at every page URL and proxies these to Act-CI
+Open `http://localhost:5173/`. Vite serves the app at every page URL and proxies these to Konro
 (`KONRO_DEV_BACKEND`, default `http://127.0.0.1:8755`): `/admin/api`, `/api`, `/mcp`, `/healthz`,
 `/login`, `/logout`, `/ui-assets` (except the app's own files), artifact downloads
 (`/runs/<id>/artifacts/...`) and `/backup/download`.
@@ -341,7 +341,7 @@ the origin and CSRF checks see the same host as the browser's `Origin`, and it s
 
 The dev server applies no CSP; check CSP problems with a build and the browser tests.
 
-To try a build through Act-CI itself:
+To try a build through Konro itself:
 
 ```bash
 npm run build
@@ -351,7 +351,7 @@ python scripts/dev_server.py --ui-dist frontend/dist   # from the repository roo
 
 ## Browser tests
 
-`tests/browser/` starts Act-CI in-process on 127.0.0.1, serving the build in `frontend/dist`
+`tests/browser/` starts Konro in-process on 127.0.0.1, serving the build in `frontend/dist`
 (or `src/act_ci/static/app`, or `KONRO_UI_DIST`), and drives Chromium with Python Playwright.
 They're marked `browser` and skipped unless you run `pytest -m browser`, and also when the build
 or Playwright is missing (`KONRO_REQUIRE_BROWSER_TESTS=1` makes that an error, as in CI).

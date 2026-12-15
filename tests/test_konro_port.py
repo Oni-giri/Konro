@@ -231,3 +231,12 @@ def test_settings_new_since_0_4_1_take_only_the_konro_name(monkeypatch, tmp_path
     assert browser_conftest.find_build() == build
     assert browser_conftest._required() is True
     assert shell_screenshots() == str(tmp_path / "shots")
+
+
+def test_react_ui_docs_call_the_product_konro():
+    # The React UI's own docs came after the rename's base, so main's rebrand never saw them.
+    # Act-CI may appear only inside an identifier the code still uses (the build header).
+    root = Path(__file__).resolve().parents[1]
+    for doc in ("frontend/README.md", "frontend/DEVELOPMENT.md"):
+        text = (root / doc).read_text(encoding="utf-8").replace("X-Act-CI-Build", "")
+        assert "Act-CI" not in text and "act-ci " not in text, doc
