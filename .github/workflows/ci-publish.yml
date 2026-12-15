@@ -91,6 +91,9 @@ jobs:
     runs-on: ubuntu-latest
     # frontend: the screenshot step serves the frontend job's build.
     needs: [level1-tests, frontend]
+    env:
+      # Where the screenshot step writes and the upload step reads: set here only.
+      UI_SCREENSHOTS_DIR: /tmp/konro-ui-screenshots
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -156,12 +159,13 @@ jobs:
         run: |
           python3 -m pip install playwright
           python3 -m playwright install --with-deps chromium
-          python3 scripts/capture_ui_screenshots.py
+          python3 scripts/capture_ui_screenshots.py --out "$UI_SCREENSHOTS_DIR"
       - name: Upload Omakase UI screenshots
         uses: actions/upload-artifact@v4
         with:
           name: omakase-ui-screenshots
-          path: /tmp/actci-ui-screenshots/*.png
+          path: ${{ env.UI_SCREENSHOTS_DIR }}
+          if-no-files-found: error
 
   publish-multiarch:
     name: "Publish Multi-Arch Image (linux/amd64, linux/arm64)"
