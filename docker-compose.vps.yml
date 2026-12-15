@@ -21,7 +21,7 @@ services:
         chmod 1777 /home/runner/work/_temp
         # >>> act-ci job firewall (ACT-30)
         # Jobs can't reach private networks, the tailnet, link-local or
-        # cloud metadata addresses, except ones Act-CI allows for the run.
+        # cloud metadata addresses, except ones Konro allows for the run.
         # It writes them to $$FW_DIR/allow, then waits for
         # $$FW_DIR/applied. Keep lines short: umbrelOS rewraps long ones.
         # "tcp IP:PORT" lines allow one IPv4 TCP port, such as the cache
@@ -167,42 +167,68 @@ services:
       - dind-run:/var/run/dind
 
   web:
-    image: &act-ci-image ${ACT_CI_IMAGE:-ghcr.io/oni-giri/act-ci:0.4.1@sha256:d9f5e970e4823a09f1947b7519dfd4c894dd5a649e87d8c0cbb4a52efa622d68}
+    image: &act-ci-image ${KONRO_IMAGE:-${ACT_CI_IMAGE:-ghcr.io/oni-giri/act-ci:0.4.1@sha256:d9f5e970e4823a09f1947b7519dfd4c894dd5a649e87d8c0cbb4a52efa622d68}}
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
     depends_on:
       - docker
     ports:
-      - "${ACT_CI_LISTEN_HOST:-127.0.0.1}:${ACT_CI_LISTEN_PORT:-8755}:8080"
+      - "${KONRO_LISTEN_HOST:-${ACT_CI_LISTEN_HOST:-127.0.0.1}}:${KONRO_LISTEN_PORT:-${ACT_CI_LISTEN_PORT:-8755}}:8080"
+    # The published fallback still reads ACT_CI_* only. If both spellings disagree,
+    # fail closed on that image so startup and docker compose exec use the same credentials.
+    entrypoint:
+      - /usr/bin/tini
+      - --
+      - /bin/sh
+      - -ec
+      - |
+        if ! command -v konro >/dev/null; then
+          python -c '
+        import os
+        for name in ("ADMIN_PASSWORD", "MASTER_KEY", "CSRF_SECRET"):
+            primary = os.getenv("KONRO_" + name, "").strip()
+            legacy = os.getenv("ACT_CI_" + name, "").strip()
+            if primary and primary != legacy:
+                raise SystemExit(f"Use one spelling for {name} with the pre-Konro image.")
+            if name != "ADMIN_PASSWORD" and primary and len(primary) < 16:
+                raise SystemExit(f"KONRO_{name} must be at least 16 characters.")
+        '
+        fi
+        exec "$$@"
+      - --
+    command: ["act-ci"]
     environment:
       ACT_CI_DATA_DIR: /data
       ACT_CI_HOST: 0.0.0.0
       ACT_CI_PORT: "8080"
-      ACT_CI_PUBLISHED_HOST: "${ACT_CI_LISTEN_HOST:-127.0.0.1}"
+      ACT_CI_PUBLISHED_HOST: "${KONRO_LISTEN_HOST:-${ACT_CI_LISTEN_HOST:-127.0.0.1}}"
       ACT_CI_DOCKER_HOST: unix:///var/run/dind/docker.sock
-      ACT_CI_ALLOW_LOCAL_REPOS: "${ACT_CI_ALLOW_LOCAL_REPOS:-0}"
-      ACT_CI_ALLOW_DIND_JOBS: "${ACT_CI_ALLOW_DIND_JOBS:-0}"
-      ACT_CI_ADMIN_PASSWORD: "${ACT_CI_ADMIN_PASSWORD:-}"
-      ACT_CI_LOGIN_PROXIES: "${ACT_CI_LOGIN_PROXIES:-}"
-      ACT_CI_JOB_ALLOWED_NETWORKS: "${ACT_CI_JOB_ALLOWED_NETWORKS:-}"
-      ACT_CI_MASTER_KEY: "${ACT_CI_MASTER_KEY:-}"
-      ACT_CI_CSRF_SECRET: "${ACT_CI_CSRF_SECRET:-}"
-      ACT_CI_DEFAULT_RUNNER_IMAGE: "${ACT_CI_DEFAULT_RUNNER_IMAGE:-}"
-      ACT_CI_CONCURRENT_JOBS: "${ACT_CI_CONCURRENT_JOBS:-1}"
-      ACT_CI_CACHE_MAX_MB: "${ACT_CI_CACHE_MAX_MB:-0}"
+      ACT_CI_ALLOW_LOCAL_REPOS: "${KONRO_ALLOW_LOCAL_REPOS:-${ACT_CI_ALLOW_LOCAL_REPOS:-0}}"
+      ACT_CI_ALLOW_DIND_JOBS: "${KONRO_ALLOW_DIND_JOBS:-${ACT_CI_ALLOW_DIND_JOBS:-0}}"
+      KONRO_ADMIN_PASSWORD: "${KONRO_ADMIN_PASSWORD:-}"
+      ACT_CI_ADMIN_PASSWORD: "${ACT_CI_ADMIN_PASSWORD:-${KONRO_ADMIN_PASSWORD:-}}"
+      ACT_CI_LOGIN_PROXIES: "${KONRO_LOGIN_PROXIES:-${ACT_CI_LOGIN_PROXIES:-}}"
+      ACT_CI_JOB_ALLOWED_NETWORKS: "${KONRO_JOB_ALLOWED_NETWORKS:-${ACT_CI_JOB_ALLOWED_NETWORKS:-}}"
+      KONRO_MASTER_KEY: "${KONRO_MASTER_KEY:-}"
+      ACT_CI_MASTER_KEY: "${ACT_CI_MASTER_KEY:-${KONRO_MASTER_KEY:-}}"
+      KONRO_CSRF_SECRET: "${KONRO_CSRF_SECRET:-}"
+      ACT_CI_CSRF_SECRET: "${ACT_CI_CSRF_SECRET:-${KONRO_CSRF_SECRET:-}}"
+      ACT_CI_DEFAULT_RUNNER_IMAGE: "${KONRO_DEFAULT_RUNNER_IMAGE:-${ACT_CI_DEFAULT_RUNNER_IMAGE:-}}"
+      ACT_CI_CONCURRENT_JOBS: "${KONRO_CONCURRENT_JOBS:-${ACT_CI_CONCURRENT_JOBS:-1}}"
+      ACT_CI_CACHE_MAX_MB: "${KONRO_CACHE_MAX_MB:-${ACT_CI_CACHE_MAX_MB:-0}}"
       ACT_CI_CACHE_DIR: /var/run/actci-cache
-      ACT_CI_ARTIFACTS_MAX_MB: "${ACT_CI_ARTIFACTS_MAX_MB:-0}"
-      ACT_CI_ARTIFACTS_RUN_MAX_MB: "${ACT_CI_ARTIFACTS_RUN_MAX_MB:-100}"
-      ACT_CI_ARTIFACTS_DAYS: "${ACT_CI_ARTIFACTS_DAYS:-7}"
-      ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD: "${ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD:-0}"
-      ACT_CI_RUNNER_BUILD_MAX_MB: "${ACT_CI_RUNNER_BUILD_MAX_MB:-8192}"
+      ACT_CI_ARTIFACTS_MAX_MB: "${KONRO_ARTIFACTS_MAX_MB:-${ACT_CI_ARTIFACTS_MAX_MB:-0}}"
+      ACT_CI_ARTIFACTS_RUN_MAX_MB: "${KONRO_ARTIFACTS_RUN_MAX_MB:-${ACT_CI_ARTIFACTS_RUN_MAX_MB:-100}}"
+      ACT_CI_ARTIFACTS_DAYS: "${KONRO_ARTIFACTS_DAYS:-${ACT_CI_ARTIFACTS_DAYS:-7}}"
+      ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD: "${KONRO_ARTIFACTS_VIEWER_DOWNLOAD:-${ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD:-0}}"
+      ACT_CI_RUNNER_BUILD_MAX_MB: "${KONRO_RUNNER_BUILD_MAX_MB:-${ACT_CI_RUNNER_BUILD_MAX_MB:-8192}}"
     volumes:
       - app-data:/data
       - dind-run:/var/run/dind
       - cache-run:/var/run/actci-cache
 
-  # Optional: lets jobs use the dependency cache (ACT_CI_CACHE_MAX_MB). Start it with
+  # Optional: lets jobs use the dependency cache (KONRO_CACHE_MAX_MB). Start it with
   # COMPOSE_PROFILES=cache. It's only on the jobs network, and only passes requests on to web's
   # cache server through the cache-run folder, so jobs still can't reach web. It needs an image
   # newer than 0.2.1, which includes act-ci-cache-proxy.
@@ -219,10 +245,10 @@ services:
     volumes:
       - cache-run:/var/run/actci-cache
 
-  # Optional: lets jobs upload artifacts that Act-CI keeps (ACT_CI_ARTIFACTS_MAX_MB). Start it
+  # Optional: lets jobs upload artifacts that Konro keeps (KONRO_ARTIFACTS_MAX_MB). Start it
   # with COMPOSE_PROFILES=artifacts. Like the cache proxy, it's only on the jobs network, and only
   # passes requests on to act's artifact server in web through the cache-run folder.
-  # It needs Act-CI 0.4.0 or newer, which includes act-ci-artifact-proxy.
+  # It requires version 0.4.0 or newer, which includes act-ci-artifact-proxy.
   artifacts:
     image: *act-ci-image  # the same image as web
     profiles: ["artifacts"]

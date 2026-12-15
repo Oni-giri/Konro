@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the run page's live log updates in headless Chromium (ACT-43).
 
-Starts Act-CI in this process (no worker, no Docker), opens a running run's page, writes log
+Starts Konro in this process (no worker, no Docker), opens a running run's page, writes log
 output the way the runner does, and checks that the page:
 - polls /admin/api (run details, then only new log text), never /runs/{id}/live;
 - shows exactly a full masked read of every step, in steps and in Plain output;

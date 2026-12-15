@@ -52,9 +52,9 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             "description": (
                 "Register a Git repository so its workflows can be run with trigger_run. "
                 "By default the repository inherits the account-wide Git credential "
-                "(configure it once in Act-CI settings), so no token is needed here. "
+                "(configure it once in Konro settings), so no token is needed here. "
                 "Never pass API keys or workflow secrets through this tool: ask the operator "
-                "to add them in the Act-CI UI. Idempotent: re-registering the same name and "
+                "to add them in the Konro UI. Idempotent: re-registering the same name and "
                 "git_url returns the existing repository."
             ),
             "inputSchema": {
@@ -295,7 +295,7 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
         "definition": {
             "name": "list_run_artifacts",
             "description": (
-                "List the files a CI run uploaded with actions/upload-artifact and Act-CI kept, "
+                "List the files a CI run uploaded with actions/upload-artifact and Konro kept, "
                 "with sizes, whether a size limit cut them, when they expire, and a download_url "
                 "for each. The files aren't returned here: download a file with an HTTP GET of "
                 "its download_url on this server, sending the same bearer token. Viewers can "
@@ -459,7 +459,7 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
         "definition": {
             "name": "get_queue_status",
             "description": (
-                "Show whether Act-CI is draining, how many runs are active and queued, and "
+                "Show whether Konro is draining, how many runs are active and queued, and "
                 "whether it's safe to restart (draining and no active runs)."
             ),
             "inputSchema": {
@@ -685,7 +685,7 @@ def _handle_single_rpc(
             {
                 "protocolVersion": negotiated,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "act-ci", "version": __version__},
+                "serverInfo": {"name": "konro", "version": __version__},
             },
         )
 
@@ -819,7 +819,7 @@ async def _wait_for_run_rpc(
 
 
 # A batch runs its items one after another, so it's limited: at most this many items, and at
-# most one wait_for_run, so one request never waits longer than ACT_CI_RUN_WAIT_MAX_SECONDS.
+# most one wait_for_run, so one request never waits longer than KONRO_RUN_WAIT_MAX_SECONDS.
 MAX_BATCH_ITEMS = 100
 MAX_WAITS_PER_BATCH = 1
 

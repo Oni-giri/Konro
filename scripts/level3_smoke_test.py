@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Level 3 stack smoke test (NOT Umbrel verification).
 
-Starts Act-CI and the isolated Docker-in-Docker sidecar with plain Docker Compose, then:
+Starts Konro and the isolated Docker-in-Docker sidecar with plain Docker Compose, then:
 1. Creates an operator bearer token through the Admin Web UI (/tokens).
 2. Adds a local fixture git repo inside the web container's /data/fixtures volume and registers it via the Web UI (/repos).
 3. Triggers a run via the REST API (/api/v1/runs) using the bearer token.
@@ -36,8 +36,10 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-BASE_URL = os.environ.get("ACT_CI_SMOKE_URL", "http://127.0.0.1:8755")
-COMPOSE_PROJECT = os.environ.get("ACT_CI_SMOKE_PROJECT", "actci-smoke")
+from act_ci.env import env_setting
+
+BASE_URL = env_setting("SMOKE_URL", "http://127.0.0.1:8755")
+COMPOSE_PROJECT = env_setting("SMOKE_PROJECT", "konro-smoke")
 _COOKIE_JAR = http.cookiejar.CookieJar()
 
 # Runs in a real job. It tries to open the admin pages, pretending to be on the same computer.
@@ -183,7 +185,7 @@ def _wait_ready(timeout_s: float = 60.0) -> None:
         except Exception:
             pass
         time.sleep(1.0)
-    raise RuntimeError("Act-CI web container did not become healthy in time")
+    raise RuntimeError("Konro web container did not become healthy in time")
 
 
 def _exec(service: str, command: str, *, stdin: str | None = None) -> str:
@@ -468,11 +470,11 @@ def main() -> None:
     print("==> Starting plain Docker Compose stack (web + isolated DinD sidecar)...")
     compose_env = {
         **os.environ,
-        "ACT_CI_ALLOW_LOCAL_REPOS": "1",
-        "ACT_CI_CACHE_MAX_MB": "100",
+        "KONRO_ALLOW_LOCAL_REPOS": "1",
+        "KONRO_CACHE_MAX_MB": "100",
         # Keep artifacts, with small limits (ACT-36).
-        "ACT_CI_ARTIFACTS_MAX_MB": "20",
-        "ACT_CI_ARTIFACTS_RUN_MAX_MB": "5",
+        "KONRO_ARTIFACTS_MAX_MB": "20",
+        "KONRO_ARTIFACTS_RUN_MAX_MB": "5",
         # Starts the cache and artifact proxies. docker-compose.yml builds both from this
         # checkout (build: .), like web; only docker-compose.vps.yml pins a released image.
         "COMPOSE_PROFILES": "cache,artifacts",

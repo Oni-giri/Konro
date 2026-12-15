@@ -1484,7 +1484,7 @@ def test_settings_are_off_by_default_and_checked(
     validate_scheduler_settings(loaded)
     addresses = ("0.0.0.0", "127.0.0.1", "::1", "example.com", "172.18.0.3:80")
     for bad in ({"cache_max_mb": -1}, *({"cache_address": a} for a in addresses)):
-        with pytest.raises(RuntimeError, match="ACT_CI_CACHE"):
+        with pytest.raises(RuntimeError, match="KONRO_CACHE"):
             validate_scheduler_settings(dataclasses.replace(test_settings, **bad))
 
 
@@ -1500,7 +1500,7 @@ def test_admins_can_see_and_clear_the_cache(
     repo = app.state.db.get_repo_by_name("app")
     worker.dep_cache.start({DependencyCache.repo_key(repo["id"], URL)})
     with TestClient(app) as client:
-        assert "Not working: set ACT_CI_CACHE_DIR" in client.get("/repos").text
+        assert "Not working: set KONRO_CACHE_DIR" in client.get("/repos").text
         folder = tmp_path / "proxy"
         worker.settings = dataclasses.replace(worker.settings, cache_dir=folder)
         assert "Not working: the cache proxy for slot 0" in client.get("/repos").text

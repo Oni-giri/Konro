@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon_chevron_down %}
-{% block title %}Impact · Act-CI{% endblock %}
+{% block title %}Impact · Konro{% endblock %}
 {% block page_col_class %}om-page-col-settings{% endblock %}
 
 {% macro duration(seconds) -%}
@@ -99,9 +99,9 @@
       <div class="om-panel" style="display:flex;flex-direction:column;gap:6px">
         <span class="om-label">Assumptions</span>
         <ul style="margin:0;padding-left:18px;color:var(--ink-2);display:flex;flex-direction:column;gap:4px">
-          <li>Only repositories you choose count. Act-CI can't tell which repositories are private, and GitHub doesn't charge for public ones.</li>
+          <li>Only repositories you choose count. Konro can't tell which repositories are private, and GitHub doesn't charge for public ones.</li>
           <li>Only completed work counts: jobs of runs that passed or failed, where every step finished. Cancelled, timed-out and replaced runs don't count.</li>
-          <li>Each job is rounded up to a full minute, as GitHub bills it. Act-CI's own clone and cleanup steps don't count.</li>
+          <li>Each job is rounded up to a full minute, as GitHub bills it. Konro's own clone and cleanup steps don't count.</li>
           <li>A run that reused a recent passing result ran no jobs, so it adds nothing. Its original run counts once.</li>
           <li>One rate is used for every job. GitHub charges more for larger runners and for Windows and macOS.</li>
           <li>Jobs may take a different time on GitHub's runners than on this server.</li>

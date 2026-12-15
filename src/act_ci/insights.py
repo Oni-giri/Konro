@@ -363,7 +363,7 @@ def estimated_cost_avoided(db: Database, *, since_iso: str) -> dict[str, Any]:
     """GitHub-hosted minutes these runs would have used, for the chosen repositories only.
 
     Only completed work counts: jobs of runs that passed or failed, where every step finished.
-    Each job is rounded up to a whole minute, as GitHub bills it. Act-CI's own clone and
+    Each job is rounded up to a whole minute, as GitHub bills it. Konro's own clone and
     cleanup steps aren't jobs and don't count.
     """
     cfg = get_impact_settings(db)

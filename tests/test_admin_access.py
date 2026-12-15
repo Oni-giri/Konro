@@ -316,7 +316,7 @@ def test_login_proxy_settings_are_checked(monkeypatch: pytest.MonkeyPatch) -> No
     assert load_settings().login_proxies == ("gateway", "10.0.0.5/32", "fd00::/64")
     for bad in ("0.0.0.0/0", "::/0", "caddy", "10.0.0.5/24", "10.0.0.5:80", "*", "gateway,x"):
         monkeypatch.setenv("ACT_CI_LOGIN_PROXIES", bad)
-        with pytest.raises(RuntimeError, match="ACT_CI_LOGIN_PROXIES"):
+        with pytest.raises(RuntimeError, match="KONRO_LOGIN_PROXIES"):
             load_settings()
 
 
@@ -353,11 +353,12 @@ def test_compose_files_keep_every_sidecar_on_its_own_network(name: str) -> None:
         if block.startswith("artifacts"):
             assert re.findall(r"(?m)^      - (\S+):", block) == ["cache-run"]
             assert 'profiles: ["artifacts"]' in block
-            assert 'command: ["act-ci-artifact-proxy"]' in block
+            command = "konro-artifact-proxy" if name == "docker-compose.yml" else "act-ci-artifact-proxy"
+            assert f'command: ["{command}"]' in block
     assert set(networks) == {"web", *sidecars, *proxies, *artifact_proxies}
 
 
 def test_refused_message_explains_what_to_do(test_settings: Settings) -> None:
     body = _client(create_app(test_settings), LAN).get("/").json()
-    for text in ("ACT_CI_ADMIN_PASSWORD", "ACT_CI_LOGIN_PROXIES", "localhost"):
+    for text in ("KONRO_ADMIN_PASSWORD", "KONRO_LOGIN_PROXIES", "localhost"):
         assert text in json.dumps(body)

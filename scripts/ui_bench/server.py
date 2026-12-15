@@ -1,4 +1,4 @@
-"""Run Act-CI in this process for the harness: temporary data, loopback only, no Docker, no worker."""
+"""Run Konro in this process for the harness: temporary data, loopback only, no Docker, no worker."""
 
 from __future__ import annotations
 
@@ -123,7 +123,7 @@ class BenchServer:
         deadline = time.monotonic() + 20
         while not self._server.started:
             if time.monotonic() > deadline or not self._thread.is_alive():
-                raise RuntimeError("Act-CI didn't start")
+                raise RuntimeError("Konro didn't start")
             time.sleep(0.02)
 
     def stop(self) -> None:

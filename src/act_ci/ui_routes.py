@@ -312,7 +312,7 @@ async def healthz(request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
-# ---- Standalone Admin Login / Logout (active only when ACT_CI_ADMIN_PASSWORD is set) ----
+# ---- Standalone Admin Login / Logout (active only when KONRO_ADMIN_PASSWORD is set) ----
 
 
 @ui_router.get("/login", response_class=HTMLResponse)

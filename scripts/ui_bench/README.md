@@ -6,7 +6,7 @@ the React pages with the same data and checks.
 
 ## Run it
 
-Playwright isn't an Act-CI dependency. Install it once in your development environment:
+The browser benchmarks use Playwright. Install it once in your development environment.
 
 ```sh
 pip install -e ".[dev,bench]"
@@ -23,7 +23,7 @@ PYTHONPATH=src python -m scripts.ui_bench --out /tmp/ui-bench/run1
 A full run takes about 5 minutes. It writes `results.json` (every sample) and `summary.md`
 (tables) to `--out`. Don't commit results.
 
-The harness starts Act-CI inside its own process, with temporary data, on a free
+The harness starts Konro inside its own process, with temporary data, on a free
 `127.0.0.1` port. The runner, scheduler and image cleanup are off, and the Docker address
 points to a socket that doesn't exist, so it never touches Docker. The browser can only reach
 `127.0.0.1`: other hosts fail at once, so results don't depend on the network. The pages
@@ -84,7 +84,7 @@ The measures:
   matches a `poll` pattern): the response body size in bytes as the server sent it (the app
   doesn't compress), and the server time from receiving the request to sending the last byte.
   Also records the growing step's size before and after.
-- `rss`: Act-CI's resident memory while idle, in MiB: garbage collected, freed memory handed back
+- `rss`: Konro's resident memory while idle, in MiB: garbage collected, freed memory handed back
   to the system, then the median of 6 samples. Measured after every page was requested once and
   before the browser starts, and again after the browser closes. The harness runs in the same
   process, so compare the same row between runs, not with a production server.

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import status_glyph %}
-{% block title %}{{ run.id }} · Act-CI{% endblock %}
+{% block title %}{{ run.id }} · Konro{% endblock %}
 
 {% set ns = namespace(passed=0, failed=0, total=0) %}
 {% for j in logs.jobs %}
@@ -1116,7 +1116,7 @@
       }
     }
 
-    // The login ran out (Act-CI's, or a proxy's such as Umbrel's): load the page again so it
+    // The login ran out (Konro's, or a proxy's such as Umbrel's): load the page again so it
     // can show the login. At most once a minute, so a page that can't load never loops.
     function reloadForLogin() {
       stopped = true;

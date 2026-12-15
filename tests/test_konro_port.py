@@ -1,0 +1,196 @@
+"""Konro configuration, entry points, and data compatibility."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from act_ci import __version__
+from act_ci.app import create_app
+from act_ci.config import load_settings
+from act_ci.models import TriggerRunRequest
+from act_ci.security import ADMIN_SESSION_COOKIE_NAME, CsrfSigner, SecretBox
+from act_ci.ui_routes import ADMIN_PRINCIPAL
+
+MASTER_KEY = "test-master-key-with-at-least-16-characters"
+CSRF_SECRET = "test-csrf-secret-with-at-least-16-characters"
+PASSWORD = "test-admin-password"
+
+
+@pytest.fixture(autouse=True)
+def clear_environment_settings(monkeypatch):
+    for name in os.environ.copy():
+        if name.startswith(("KONRO_", "ACT_CI_")):
+            monkeypatch.delenv(name)
+
+
+@pytest.mark.parametrize("prefix", ["ACT_CI_", "KONRO_"])
+def test_settings_work_with_either_prefix(monkeypatch, tmp_path, prefix):
+    for name, value in {
+        "DATA_DIR": str(tmp_path),
+        "PORT": "9876",
+        "DOCKER_HOSTS": "unix:///slot-0.sock,unix:///slot-1.sock",
+        "ALLOW_LOCAL_REPOS": "1",
+        "ENABLE_WORKER": "0",
+        "ADMIN_PASSWORD": PASSWORD,
+        "MASTER_KEY": MASTER_KEY,
+        "CSRF_SECRET": CSRF_SECRET,
+    }.items():
+        monkeypatch.setenv(prefix + name, value)
+
+    settings = load_settings()
+    assert settings.data_dir == tmp_path
+    assert settings.port == 9876
+    assert settings.effective_docker_hosts() == ("unix:///slot-0.sock", "unix:///slot-1.sock")
+    assert settings.allow_local_repos is True
+    assert settings.enable_worker is False
+    assert settings.admin_password_env == PASSWORD
+    assert settings.master_key_env == MASTER_KEY
+    assert settings.csrf_secret_env == CSRF_SECRET
+
+
+def test_mixed_configuration_prefers_nonblank_konro_values(monkeypatch, tmp_path):
+    for suffix, primary, legacy in (
+        ("DATA_DIR", " ", str(tmp_path)),
+        ("PORT", "9876", "8765"),
+        ("ENABLE_WORKER", "0", "1"),
+        ("PUBLISHED_HOST", "", "0.0.0.0"),
+        ("ADMIN_PASSWORD", " \t", PASSWORD),
+        ("MASTER_KEY", " ", MASTER_KEY),
+        ("CSRF_SECRET", "", CSRF_SECRET),
+    ):
+        monkeypatch.setenv("KONRO_" + suffix, primary)
+        monkeypatch.setenv("ACT_CI_" + suffix, legacy)
+
+    settings = load_settings()
+    assert settings.data_dir == tmp_path
+    assert settings.port == 9876
+    assert settings.enable_worker is False
+    assert settings.published_host == "0.0.0.0"
+    assert settings.master_key_env == MASTER_KEY
+    assert settings.csrf_secret_env == CSRF_SECRET
+    app = create_app(settings)
+    try:
+        assert app.state.admin_session.check_password(PASSWORD)
+        assert not (tmp_path / "master.key").exists()
+    finally:
+        app.state.data_dir_lock.close()
+
+    monkeypatch.setenv("ACT_CI_ADMIN_PASSWORD", "")
+    with pytest.raises(RuntimeError, match="KONRO_ADMIN_PASSWORD"):
+        create_app()
+
+
+@pytest.mark.parametrize("suffix", ["MASTER_KEY", "CSRF_SECRET"])
+def test_malformed_nonblank_new_key_fails_before_using_a_different_key(monkeypatch, suffix):
+    monkeypatch.setenv("ACT_CI_" + suffix, MASTER_KEY)
+    monkeypatch.setenv("KONRO_" + suffix, "too-short")
+    with pytest.raises(RuntimeError, match=f"KONRO_{suffix} must be at least 16 characters"):
+        load_settings()
+
+
+def test_existing_keyfile_and_derived_csrf_are_used_with_short_legacy_settings(monkeypatch, tmp_path):
+    (tmp_path / "master.key").write_text(MASTER_KEY + "\n")
+    monkeypatch.setenv("ACT_CI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ACT_CI_MASTER_KEY", "short")
+    monkeypatch.setenv("ACT_CI_CSRF_SECRET", "short")
+
+    app = create_app()
+    try:
+        box = SecretBox(MASTER_KEY)
+        assert app.state.secret_box.key_fingerprint() == box.key_fingerprint()
+        token = app.state.csrf.issue("fixture-session")
+        assert CsrfSigner(box.derive_csrf_secret()).verify(token, "fixture-session")
+    finally:
+        app.state.data_dir_lock.close()
+
+
+def cli(name: str, *arguments: str) -> subprocess.CompletedProcess[str]:
+    path = Path(sysconfig.get_path("scripts")) / name
+    cmd = [sys.executable, "-m", "act_ci"] if name == "module" else [str(path)]
+    return subprocess.run([*cmd, *arguments], capture_output=True, text=True, check=True, timeout=10)
+
+
+@pytest.mark.parametrize("name", ["konro", "act-ci", "module"])
+def test_cli_help_and_version(name):
+    help_text = cli(name, "--help").stdout
+    assert "usage: konro" in help_text
+    assert "backup" in help_text
+    assert "restore" in help_text
+    assert "nektos/act" in help_text
+    assert "Write a backup of the Konro database" in cli(name, "backup", "--help").stdout
+    assert cli(name, "--version").stdout.strip() == f"Konro {__version__}"
+
+
+def test_upgrade_reuses_existing_data_keys_and_tokens_and_restores_backup(monkeypatch, tmp_path):
+    data = tmp_path / "data"
+    old_settings = {
+        "DATA_DIR": str(data),
+        "ENABLE_WORKER": "0",
+        "MASTER_KEY": MASTER_KEY,
+        "CSRF_SECRET": CSRF_SECRET,
+        "ADMIN_PASSWORD": PASSWORD,
+    }
+    for key, value in old_settings.items():
+        monkeypatch.setenv("ACT_CI_" + key, value)
+    app = create_app()
+    try:
+        service = app.state.service
+        service.create_repo_admin(
+            name="sample",
+            git_url="https://example.invalid/sample.git",
+            credential_type="token",
+            credential_value="sample-git-token",
+            secrets_dict={"SAMPLE_SECRET": "sample-secret"},
+        )
+        run = service.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="sample", ref="HEAD"))
+        _, token = service.create_token(name="existing", role="viewer")
+        admin_cookie = app.state.admin_session.issue()
+        csrf = app.state.csrf.issue("existing-session")
+        key_id = app.state.secret_box.key_fingerprint()
+    finally:
+        app.state.data_dir_lock.close()
+
+    archive = tmp_path / "existing-backup.tar.gz"
+    cli("act-ci", "backup", "--out", str(archive))
+    for key, value in old_settings.items():
+        monkeypatch.delenv("ACT_CI_" + key)
+        monkeypatch.setenv("KONRO_" + key, value)
+
+    def verify_installation():
+        app = create_app()
+        try:
+            assert app.state.settings.db_path == Path(load_settings().data_dir, "act_ci.db")
+            assert app.state.secret_box.key_fingerprint() == key_id
+            assert app.state.csrf.verify(csrf, "existing-session")
+            repo = app.state.db.get_repo_by_name("sample")
+            assert app.state.secret_box.decrypt_str(repo["encrypted_credential"]) == "sample-git-token"
+            assert app.state.secret_box.decrypt_dict(repo["encrypted_secrets"]) == {
+                "SAMPLE_SECRET": "sample-secret",
+            }
+            with TestClient(app) as client:
+                client.cookies.set(ADMIN_SESSION_COOKIE_NAME, admin_cookie)
+                assert "<title>Workflow runs · Konro</title>" in client.get("/runs").text
+                headers = {"Authorization": f"Bearer {token}"}
+                assert client.get(f"/api/v1/runs/{run.id}", headers=headers).status_code == 200
+                response = client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+                )
+                assert response.json()["result"]["serverInfo"]["name"] == "konro"
+        finally:
+            app.state.data_dir_lock.close()
+
+    verify_installation()
+
+    restored = tmp_path / "restored"
+    monkeypatch.setenv("KONRO_DATA_DIR", str(restored))
+    cli("konro", "restore", str(archive))
+    verify_installation()

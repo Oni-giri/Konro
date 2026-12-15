@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import status_glyph, step_ratio_bar, icon_search, icon_filter, icon_issues, icon_chevron_down %}
-{% block title %}Workflow runs · Act-CI{% endblock %}
+{% block title %}Workflow runs · Konro{% endblock %}
 
 {% block content %}
   <header class="om-page-h">
@@ -11,7 +11,7 @@
     </button>
     <button type="button" class="om-btn om-btn-g" onclick="window.__omOpenModal('om-clear-logs-modal')">Clear old logs</button>
     {% if not queue_status.draining %}
-    <form method="post" action="/queue/drain" style="margin:0" title="Stop starting new runs so Act-CI can restart without failing any">
+    <form method="post" action="/queue/drain" style="margin:0" title="Stop starting new runs so Konro can restart without failing any">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="draining" value="1">
       <button type="submit" class="om-btn om-btn-g">Drain</button>
@@ -37,7 +37,7 @@
     <div class="om-card-b" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
       <p style="margin:0;color:var(--ink-2);flex:1;min-width:240px">
         {% if queue_status.safe_to_restart %}
-          No runs are active, so you can restart Act-CI now without failing any.
+          No runs are active, so you can restart Konro now without failing any.
         {% else %}
           No new runs start. Wait for active runs to finish before you restart; reload this page to check again.
         {% endif %}

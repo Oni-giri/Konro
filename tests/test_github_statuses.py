@@ -35,12 +35,12 @@ async def _pr_run(app, fake: FakeGitHub, head: str, number: int = 1) -> dict:
 def test_status_mapping_and_context_names() -> None:
     assert status_for_run({"status": "queued"})[0] == "pending"
     assert status_for_run({"status": "running"})[0] == "pending"
-    assert status_for_run({"status": "passed"}) == ("success", "Passed in Act-CI")
+    assert status_for_run({"status": "passed"}) == ("success", "Passed in Konro")
     assert status_for_run({"status": "failed", "exit_code": 2}) == (
-        "failure", "Failed in Act-CI (exit code 2)"
+        "failure", "Failed in Konro (exit code 2)"
     )
-    assert status_for_run({"status": "timed_out"}) == ("failure", "Timed out in Act-CI")
-    assert status_for_run({"status": "cancelled"}) == ("error", "Cancelled in Act-CI")
+    assert status_for_run({"status": "timed_out"}) == ("failure", "Timed out in Konro")
+    assert status_for_run({"status": "cancelled"}) == ("error", "Cancelled in Konro")
     assert status_for_run({"status": "cancelled", "replaced_by_run_id": "run_x"})[1].startswith(
         "Cancelled: replaced"
     )
@@ -106,7 +106,7 @@ async def test_branch_runs_post_once_the_commit_is_known_and_without_a_link(tmp_
     assert st == {
         "repo": "example/app", "sha": sha("main"), "auth": f"Bearer {STATUS_TOKEN}",
         "state": "error", "context": "act-ci/ci.yml",
-        "description": f"Cancelled in Act-CI · {run.id}",
+        "description": f"Cancelled in Konro · {run.id}",
     }
 
 

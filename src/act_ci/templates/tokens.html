@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import status_glyph, icon_role_implementer, icon_role_reviewer %}
-{% block title %}API tokens · Act-CI{% endblock %}
+{% block title %}API tokens · Konro{% endblock %}
 {% block page_col_class %}om-page-col-settings{% endblock %}
 
 {% block content %}
@@ -29,7 +29,7 @@
       <span class="om-mark {% if created_token_meta.role == 'operator' %}om-l-feat{% else %}om-m-adv om-mk-hollow{% endif %}">{{ created_token_meta.role }}</span>
     </div>
     <div class="om-card-b" style="display:flex;flex-direction:column;gap:10px">
-      <div style="color:var(--ink)">Copy this token now. Act-CI stores only its SHA-256 hash and cannot show the value again.</div>
+      <div style="color:var(--ink)">Copy this token now. Konro stores only its SHA-256 hash and cannot show the value again.</div>
       <div class="om-code">
         <code id="new-token-value" class="om-code-t" style="user-select:all">{{ created_token }}</code>
         <button type="button" class="om-code-b" id="copy-tok-btn" onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById('new-token-value').textContent).then(function(){ document.getElementById('copy-tok-btn').textContent='Copied'; })">Copy token</button>

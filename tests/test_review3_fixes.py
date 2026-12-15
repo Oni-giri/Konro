@@ -128,7 +128,7 @@ async def test_runner_refuses_a_fork_commit_it_checked_out_by_hand(tmp_path: Pat
     repo = app.state.service.create_repo_admin(
         name="app", git_url=str(repo_dir), secrets_dict={"TOKEN": "TRUSTED_SECRET_1"}
     )
-    # Queued before Act-CI saw the commit in a fork pull request.
+    # Queued before Konro saw the commit in a fork pull request.
     run = app.state.service.trigger_run(ADMIN, TriggerRunRequest(repo="app", ref=head))
     store.add_pr_commit(
         app.state.db, repo_id=repo["id"], pr_number=9, head_sha=head, head_ref="evil",
@@ -190,9 +190,9 @@ JOB = "on: pull_request\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
         ({
             ".github/workflows/ci.yml": JOB.replace("    runs-on: ubuntu-latest\n", "") + "    uses: ./.github/workflows/inner.yml@v1\n",
             ".github/workflows/inner.yml@v1": "on: workflow_call\njobs:\n  b:\n    container: {image: x, options: --privileged}\n",
-        }, "isn't a workflow file Act-CI checked"),
-        (_ci("jobs:\n  a:\n    uses: ./.github/workflows/missing.yml\n"), "isn't a workflow file Act-CI checked"),
-        (_ci("jobs:\n  a:\n    uses: ./.github/workflows//ci.yml\n"), "isn't a workflow file Act-CI checked"),
+        }, "isn't a workflow file Konro checked"),
+        (_ci("jobs:\n  a:\n    uses: ./.github/workflows/missing.yml\n"), "isn't a workflow file Konro checked"),
+        (_ci("jobs:\n  a:\n    uses: ./.github/workflows//ci.yml\n"), "isn't a workflow file Konro checked"),
     ],
 )
 def test_fork_workflows_read_differently_by_act_are_refused(tmp_path: Path, files, reason) -> None:

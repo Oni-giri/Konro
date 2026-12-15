@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}GitHub · Act-CI{% endblock %}
+{% block title %}GitHub · Konro{% endblock %}
 {% block page_col_class %}om-page-col-settings{% endblock %}
 
 {% block content %}
@@ -66,7 +66,7 @@
     </div>
     <div class="om-card-b" style="display:flex;flex-direction:column;gap:12px">
       <p style="margin:0;color:var(--ink-2)">
-        <strong>Run new PR commits</strong>: Act-CI checks GitHub every {{ gh.poll_seconds }} seconds and runs each new pull request commit once. A newer commit replaces the older run of the same PR.
+        <strong>Run new PR commits</strong>: Konro checks GitHub every {{ gh.poll_seconds }} seconds and runs each new pull request commit once. A newer commit replaces the older run of the same PR.
         Pull requests already open when you turn this on only run after their next commit.
         <strong>Post results</strong>: shows each run's result on its commit in GitHub.
       </p>
@@ -127,7 +127,7 @@
         <div class="om-field-stack">
           <label for="gh-base-url" class="om-label">Link results to (optional)</label>
           <input id="gh-base-url" type="text" name="public_base_url" class="om-fld om-mono" value="{{ gh.public_base_url }}" placeholder="https://ci.example.com">
-          <span class="om-hint">The address people use to open Act-CI. If set, results on GitHub link to the run page. Leave blank for no link, for example when Act-CI is only on your private network.</span>
+          <span class="om-hint">The address people use to open Konro. If set, results on GitHub link to the run page. Leave blank for no link, for example when Konro is only on your private network.</span>
         </div>
         <div style="display:flex;justify-content:flex-end">
           <button type="submit" class="om-btn om-btn-g">Save GitHub tokens</button>

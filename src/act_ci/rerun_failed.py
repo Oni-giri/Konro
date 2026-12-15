@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from act_ci.service import CiService
 
 ACTION = "runs.rerun_failed"
-# Steps Act-CI adds itself, and act output that isn't part of a job: ``__act__`` holds act's
+# Steps Konro adds itself, and act output that isn't part of a job: ``__act__`` holds act's
 # plain-text output, such as "Error: Job 'test' failed", and ends failed with the run.
 NOT_JOBS = frozenset({"__system__", "__workflow__", "__act__"})
 MAX_RERUN_JOBS = 20
@@ -69,7 +69,7 @@ def rerunnable_jobs(svc: CiService, row: dict[str, Any]) -> list[str]:
 
 
 def is_pseudo_job(job_id: str) -> bool:
-    """Job IDs that aren't workflow jobs: Act-CI's own steps and act's output."""
+    """Job IDs that aren't workflow jobs: Konro's own steps and act's output."""
     return job_id in NOT_JOBS
 
 
@@ -129,7 +129,7 @@ def rerun_failed_jobs(
             "invalid_request:no_commit",
             f"Nothing to rerun: run {run_id} never checked out a commit, so no job ran",
         )
-    # A commit Act-CI also saw in a fork pull request is checked when the rerun checks it out,
+    # A commit Konro also saw in a fork pull request is checked when the rerun checks it out,
     # as for Re-run commit: the runner refuses it unless it's the head of one of the
     # repository's branches (a fast-forward merged pull request), so it never runs fork code
     # with secrets (ACT-3).
@@ -142,7 +142,7 @@ def rerun_failed_jobs(
         raise refuse(
             "invalid_request:no_failed_jobs",
             f"Nothing to rerun: no job failed in run {run_id}. If it failed before or outside "
-            "its jobs (for example act or Act-CI reported an error), use Re-run commit instead.",
+            "its jobs (for example act or Konro reported an error), use Re-run commit instead.",
         )
     if len(jobs) > MAX_RERUN_JOBS:
         raise refuse(
