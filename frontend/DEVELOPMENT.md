@@ -103,7 +103,7 @@ npm run typecheck   # tsconfig.json (the app, browser types only) and tsconfig.n
 npm test            # Vitest
 npm run build       # dist/: Vite build, then scripts/postbuild.mjs
 npm run size        # fails above the size limits
-npm run brand       # fails if dist/ says Act-CI (the product is Konro); tests/test_konro_brand.py
+npm run brand       # fails if dist/ uses the old product name; tests/test_konro_brand.py
                     # checks the server's pages, errors and schema
 npm run api-types   # src/api/types.ts from src/api/openapi.json (add -- --check to only check)
 npm run dev         # dev server, see below
