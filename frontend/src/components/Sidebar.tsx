@@ -125,7 +125,7 @@ export function Brand() {
 
 function NavLinkBrand({ children }: { children: ReactNode }) {
   return (
-    <AppLink href="/runs" className="om-brand act-brand" aria-label="Konro home">
+    <AppLink href="/runs" className="om-brand act-brand">
       {children}
     </AppLink>
   );
