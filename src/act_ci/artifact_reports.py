@@ -1,7 +1,7 @@
 """Test reports in a run's kept artifacts, for the failed tests summary (ACT-35 with ACT-36).
 
 A test job often saves its JUnit XML or Playwright JSON report with ``actions/upload-artifact``
-instead of printing it. When Act-CI kept the run's artifacts, the summary reads those reports
+instead of printing it. When Konro kept the run's artifacts, the summary reads those reports
 too. upload-artifact v4 stores one zip per artifact, so report files inside a kept zip are read
 as well.
 

@@ -30,22 +30,23 @@ import pytest
 
 from act_ci.app import create_app
 from act_ci.config import Settings
+from act_ci.env import env_setting
 from act_ci.models import TriggerRunRequest
 from act_ci.runner import RunnerWorker
 from act_ci.ui_routes import ADMIN_PRINCIPAL
 from tests.conftest import init_local_git_fixture
 
 # Lightweight Alpine/Debian image with bash + node/sh or standard tools for fast local runner tests
-TEST_RUNNER_IMAGE = os.environ.get("ACT_CI_TEST_RUNNER_IMAGE", "node:20-bookworm-slim")
+TEST_RUNNER_IMAGE = env_setting("TEST_RUNNER_IMAGE", "node:20-bookworm-slim")
 
 
 def _slot_docker_host() -> str | None:
     """Require an explicit isolated slot Docker daemon URI (e.g. DinD sidecar) for Level 2 tests."""
-    host = os.environ.get("ACT_CI_TEST_DOCKER_HOST")
+    host = env_setting("TEST_DOCKER_HOST")
     if not host:
         return None
     docker_bin = shutil.which("docker")
-    act_bin = os.environ.get("ACT_CI_ACT_BINARY") or shutil.which("act")
+    act_bin = env_setting("ACT_BINARY") or shutil.which("act")
     if not docker_bin or not act_bin:
         return None
     res = subprocess.run(
@@ -64,9 +65,9 @@ def real_docker_env(tmp_path: Path) -> tuple[Settings, str]:
     docker_host = _slot_docker_host()
     if not docker_host:
         pytest.skip(
-            "Level 2 requires ACT_CI_TEST_DOCKER_HOST pointing to an isolated Docker/DinD daemon plus `docker` and `act`"
+            "Level 2 requires KONRO_TEST_DOCKER_HOST pointing to an isolated Docker/DinD daemon plus `docker` and `act`"
         )
-    act_bin = os.environ.get("ACT_CI_ACT_BINARY") or shutil.which("act")
+    act_bin = env_setting("ACT_BINARY") or shutil.which("act")
     assert act_bin is not None
     settings = Settings(
         data_dir=tmp_path / "data",
@@ -503,11 +504,11 @@ async def test_level2_two_slots_overlap_identical_jobs_and_service_ports(
     """Level 2 3C check: two real runs overlap across two DinD sidecars with identical
     job names and service ports (5432), and finishing one does not affect the other."""
     base_settings, docker_host_1 = real_docker_env
-    docker_host_2 = os.environ.get("ACT_CI_TEST_DOCKER_HOST_2", "").strip()
+    docker_host_2 = env_setting("TEST_DOCKER_HOST_2", "").strip()
     if not docker_host_2:
-        pytest.skip("Set ACT_CI_TEST_DOCKER_HOST_2 to run the two-slot Level 2 overlap test")
+        pytest.skip("Set KONRO_TEST_DOCKER_HOST_2 to run the two-slot Level 2 overlap test")
     assert docker_host_2 != docker_host_1, (
-        "ACT_CI_TEST_DOCKER_HOST_2 must point to a distinct second Docker daemon"
+        "KONRO_TEST_DOCKER_HOST_2 must point to a distinct second Docker daemon"
     )
     info2 = subprocess.run(
         ["docker", "-H", docker_host_2, "info"],
@@ -767,9 +768,9 @@ async def test_cache_is_shared_safely_between_real_runs(
     tmp_path: Path, real_docker_env: tuple[Settings, str]
 ) -> None:
     """With real act and Docker, try to change another run's or repository's cache."""
-    address = os.environ.get("ACT_CI_TEST_CACHE_ADDRESS")
+    address = env_setting("TEST_CACHE_ADDRESS")
     if not address:
-        pytest.skip("Set ACT_CI_TEST_CACHE_ADDRESS to an address on this machine jobs can reach")
+        pytest.skip("Set KONRO_TEST_CACHE_ADDRESS to an address on this machine jobs can reach")
     settings, _ = real_docker_env
     settings = dataclasses.replace(settings, cache_max_mb=50, cache_address=address)
 

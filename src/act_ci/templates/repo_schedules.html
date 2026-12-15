@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Schedules · {{ repo_name }} · Act-CI{% endblock %}
+{% block title %}Schedules · {{ repo_name }} · Konro{% endblock %}
 {% block page_col_class %}om-page-col-settings{% endblock %}
 
 {% macro utc(ts) %}{% if ts %}{{ ts[:16]|replace('T', ' ') }} UTC{% else %}<span style="color:var(--ink-subtle)">-</span>{% endif %}{% endmacro %}
@@ -39,7 +39,7 @@
       <p style="margin:0;color:var(--ink-2)">
         A scheduled run is started like a run from the Runs page, by <span class="om-mono">schedule #N</span>, and never reuses an earlier result.
         If the previous run of a schedule is still queued or running, that time is skipped.
-        If Act-CI was off or draining when a schedule was due, it starts one run when it's back, however many times were missed.
+        If Konro was off or draining when a schedule was due, it starts one run when it's back, however many times were missed.
       </p>
     </div>
   </section>

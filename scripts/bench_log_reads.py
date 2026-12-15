@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure how long reading large run logs pauses the server's event loop.
 
-Starts Act-CI on a free loopback port with temporary data, then requests logs through the run
+Starts Konro on a free loopback port with temporary data, then requests logs through the run
 page, live updates, REST API and MCP. Clients run in a separate process, so they don't compete
 with the server for Python's interpreter lock. To imitate a small server:
 

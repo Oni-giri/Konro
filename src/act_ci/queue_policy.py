@@ -17,7 +17,7 @@ PRIORITY_STEP_SECONDS = 600
 MAX_ACTIVE_RUNS_LIMIT = 1000
 
 DRAIN_WAIT_REASON = (
-    "Act-CI is draining: new runs start after a restart or when drain mode is turned off"
+    "Konro is draining: new runs start after a restart or when drain mode is turned off"
 )
 
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")

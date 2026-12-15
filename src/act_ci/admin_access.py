@@ -1,9 +1,9 @@
 """Decides who can open the admin pages when no admin password is set.
 
-Workflow jobs can connect to Act-CI over the container network, so a connection alone doesn't show
+Workflow jobs can connect to Konro over the container network, so a connection alone doesn't show
 that a request came from the admin. Without a password, the admin pages only accept requests:
 
-- from a proxy listed in ``ACT_CI_LOGIN_PROXIES``, which checks logins itself, as Umbrel does, or
+- from a proxy listed in ``KONRO_LOGIN_PROXIES``, which checks logins itself, as Umbrel does, or
 - sent directly from the same computer, to a local host name, without passing through a proxy.
 
 The decision uses the real address of the connection. Clients can put anything in headers, so
@@ -48,10 +48,10 @@ FORWARDING_HEADERS = (
 )
 
 REFUSED_MESSAGE = (
-    "For security, Act-CI's admin pages are only open to direct connections from the same "
+    "For security, Konro's admin pages are only open to direct connections from the same "
     "computer, for example http://localhost:8755. To open them any other way, set "
-    "ACT_CI_ADMIN_PASSWORD and restart Act-CI. If a proxy already checks logins, you can "
-    "list its address in ACT_CI_LOGIN_PROXIES instead."
+    "KONRO_ADMIN_PASSWORD and restart Konro. If a proxy already checks logins, you can "
+    "list its address in KONRO_LOGIN_PROXIES instead."
 )
 
 
@@ -68,12 +68,12 @@ def parse_login_proxies(value: str) -> tuple[str, ...]:
             network = ipaddress.ip_network(entry)
         except ValueError as exc:
             raise RuntimeError(
-                f"ACT_CI_LOGIN_PROXIES has an invalid entry: {entry!r}. Use IP addresses, "
+                f"KONRO_LOGIN_PROXIES has an invalid entry: {entry!r}. Use IP addresses, "
                 f"networks such as 10.0.0.0/24, or {GATEWAY!r}."
             ) from exc
         if network.prefixlen == 0:
             raise RuntimeError(
-                "ACT_CI_LOGIN_PROXIES can't include every address, because anyone could then "
+                "KONRO_LOGIN_PROXIES can't include every address, because anyone could then "
                 "open the admin pages without a login."
             )
         entries.append(str(network))

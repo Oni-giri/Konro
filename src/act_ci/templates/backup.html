@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Backup · Act-CI{% endblock %}
+{% block title %}Backup · Konro{% endblock %}
 {% block page_col_class %}om-page-col-settings{% endblock %}
 
 {% block content %}
@@ -42,7 +42,7 @@
           Not included: {{ not_included|join(", ") }}.
         </p>
         <p class="om-hint" style="margin:0">
-          Only one backup is made at a time. From the command line: <span class="om-mono">docker compose exec -T web python -m act_ci backup --out - &gt; act-ci-backup.tar.gz</span>
+          Only one backup is made at a time. From the command line: <span class="om-mono">docker compose exec -T web konro backup --out - &gt; konro-backup.tar.gz</span>
         </p>
         <div style="display:flex;justify-content:flex-end">
           <button type="submit" class="om-btn om-btn-p" {% if busy %}disabled{% endif %}>{% if busy %}A backup is being made…{% else %}Download backup{% endif %}</button>
@@ -57,7 +57,7 @@
     </div>
     <div class="om-card-b" style="display:flex;flex-direction:column;gap:10px">
       <p style="margin:0;color:var(--ink-2)">
-        Stop Act-CI, make sure the master key the backup was made with is in place, then run <span class="om-mono">python -m act_ci restore FILE</span> with the same data folder (<span class="om-mono">{{ data_dir }}</span>). It checks the file and the key before changing anything, and keeps the old database next to the new one. Then start Act-CI again. The steps for Docker Compose are in <span class="om-mono">docs/vps.md</span>.
+        Stop Konro, make sure the master key the backup was made with is in place, then run <span class="om-mono">konro restore FILE</span> with the same data folder (<span class="om-mono">{{ data_dir }}</span>). It checks the file and the key before changing anything, and keeps the old database next to the new one. Then start Konro again. The steps for Docker Compose are in <span class="om-mono">docs/vps.md</span>.
       </p>
     </div>
   </section>

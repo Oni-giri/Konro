@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon_chevron_down %}
-{% block title %}Repositories · Act-CI{% endblock %}
+{% block title %}Repositories · Konro{% endblock %}
 {% block page_col_class %}om-page-col-settings{% endblock %}
 
 {% block content %}
@@ -263,7 +263,7 @@
             <span class="om-label">Allow Docker inside workflow jobs <span class="om-mark om-m-block" style="margin-left:6px">risky</span></span>
             <span class="om-hint">Exposes the isolated sidecar Docker daemon and shared temp mounts to workflow steps.</span>
             <span class="om-hint" id="dind-risk" style="color:var(--text-danger)">
-              Anyone who can push a branch of this repository can probably take over the server: the Docker sidecar is privileged, so a job can reach Act-CI's master key, its database and every repository's secrets, and get past the block on private networks.
+              Anyone who can push a branch of this repository can probably take over the server: the Docker sidecar is privileged, so a job can reach Konro's master key, its database and every repository's secrets, and get past the block on private networks.
               Only turn this on for a repository whose every branch you trust, on a server that holds nothing else.
             </span>
           </div>

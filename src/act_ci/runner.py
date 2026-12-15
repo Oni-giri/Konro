@@ -25,7 +25,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from act_ci import __version__ as ACT_CI_VERSION
+from act_ci import __version__ as KONRO_VERSION
 from act_ci.artifact_relay import ArtifactRelay, artifact_server_port
 from act_ci.artifacts import (
     MIN_FREE_BYTES,
@@ -153,7 +153,7 @@ class Slot:
 
     @property
     def runner_images_path(self) -> Path:
-        """The runner images Act-CI built on this slot (ACT-41). Jobs can't reach this folder."""
+        """The runner images Konro built on this slot (ACT-41). Jobs can't reach this folder."""
         return self.cache_dir.parent / "runner-images.json"
 
     @property
@@ -833,7 +833,7 @@ class RunnerWorker:
         """How this run's jobs reach act's artifact server, or None to leave it to act (ACT-36).
 
         Only while keeping artifacts is on, and only with the shared proxy folder
-        (``ACT_CI_CACHE_DIR``, as in the Compose files). Fork pull request code gets no network
+        (``KONRO_CACHE_DIR``, as in the Compose files). Fork pull request code gets no network
         exceptions (ACT-3), so it can't upload artifacts.
         """
         folder = self.settings.cache_dir
@@ -852,7 +852,7 @@ class RunnerWorker:
                     "artifacts profile (COMPOSE_PROFILES=artifacts)."
                 )
         except OSError as exc:
-            address, problem = None, f"Act-CI couldn't listen for it: {exc}"
+            address, problem = None, f"Konro couldn't listen for it: {exc}"
         if address is None:
             self._append_system_step(
                 run_id,
@@ -932,7 +932,7 @@ class RunnerWorker:
         if self.settings.cache_address:
             return None
         if self.settings.cache_dir is None:
-            return "set ACT_CI_CACHE_DIR and start the cache proxy, or set ACT_CI_CACHE_ADDRESS"
+            return "set KONRO_CACHE_DIR and start the cache proxy, or set KONRO_CACHE_ADDRESS"
         index = slot_state.slot.slot_index
         if read_cache_proxy_address(self.settings.cache_dir, index) is None:
             return f"the cache proxy for slot {index} isn't running"
@@ -1010,7 +1010,7 @@ class RunnerWorker:
             result = await asyncio.to_thread(self.artifacts.collect, run_id, source)
             text = result.summary()
         except asyncio.CancelledError:
-            # Act-CI is stopping. Don't skip the cleanup that follows this in the run's
+            # Konro is stopping. Don't skip the cleanup that follows this in the run's
             # ``finally``: carry on, and let the copy end on its own.
             task = asyncio.current_task()
             if task is not None:
@@ -1056,7 +1056,7 @@ class RunnerWorker:
     async def _delete_expired_images(self, slot: Slot) -> tuple[int, str]:
         """Delete images no run has used for longer than ``prune_until``.
 
-        An image no run has used yet counts from when Act-CI first saw it.
+        An image no run has used yet counts from when Konro first saw it.
 
         If Docker can't list the images or containers, nothing is deleted.
         """
@@ -2282,7 +2282,7 @@ class RunnerWorker:
                 "--pull=false",
                 "--concurrent-jobs",
                 str(max(1, self.settings.concurrent_jobs)),
-                "--no-cache-server",  # Act-CI runs its own: see cache_server.py
+                "--no-cache-server",  # Konro runs its own: see cache_server.py
                 "--action-cache-path",
                 str(target_slot.cache_dir / "actions"),
                 "--container-daemon-socket",
@@ -2361,7 +2361,7 @@ class RunnerWorker:
 
         allow_dind = bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind"))
         # Fork pull request runs keep nothing, so act gets no artifact server for them unless
-        # ACT_CI_ARTIFACT_SERVER=1 asks for one.
+        # KONRO_ARTIFACT_SERVER=1 asks for one.
         enable_art = artifact_server_enabled(self.settings, untrusted=untrusted)
         artifact_dir: Path | None = None
         artifact_addr: str | None = None
@@ -2628,7 +2628,7 @@ class RunnerWorker:
           (no relay), it stops act instead, and the run fails.
         """
         if artifact_dir is None or not self.artifacts.enabled:
-            return None  # ACT_CI_ARTIFACT_SERVER=1 without keeping: as before, no limit
+            return None  # KONRO_ARTIFACT_SERVER=1 without keeping: as before, no limit
         allowance = upload_allowance(self.artifacts.run_max_bytes)
         relay = (
             self._artifact_relays.get(slot_state.slot.slot_id)
@@ -2638,7 +2638,7 @@ class RunnerWorker:
         limit_mb = self.settings.artifacts_run_max_mb
         over_limit = (
             f"Jobs uploaded more artifact data than this run may keep ({limit_mb} MB, "
-            "ACT_CI_ARTIFACTS_RUN_MAX_MB)."
+            "KONRO_ARTIFACTS_RUN_MAX_MB)."
         )
         noted: list[str] = []
 
@@ -2688,10 +2688,10 @@ class RunnerWorker:
             if use.bytes > allowance:
                 reason = over_limit
             elif use.too_many:
-                reason = "Jobs uploaded more artifact files than Act-CI looks at in one run."
+                reason = "Jobs uploaded more artifact files than Konro looks at in one run."
             elif use.bytes > 0 and free < MIN_FREE_BYTES:
                 reason = (
-                    "The disk with Act-CI's data folder is nearly full, so artifact uploads "
+                    "The disk with Konro's data folder is nearly full, so artifact uploads "
                     "were stopped."
                 )
             if reason is None:
@@ -2992,7 +2992,7 @@ class RunnerWorker:
             payload = json.loads(self.secret_box.decrypt_str(run_row["encrypted_payload"]))
         overlay = payload.get("overlay") if isinstance(payload.get("overlay"), dict) else {}
         inputs = ReuseInputs(
-            act_ci_version=ACT_CI_VERSION,
+            act_ci_version=KONRO_VERSION,
             repo_id=int(repo_row["id"]),
             git_url=str(repo_row["git_url"]),
             commit_sha=commit_sha,
@@ -3173,7 +3173,7 @@ class RunnerWorker:
             return tag
         if current:
             # Something else put an image under the tag, such as a job allowed to use Docker.
-            step("running", f"{tag} is on this slot but Act-CI didn't build it, so it's rebuilt.\n")
+            step("running", f"{tag} is on this slot but Konro didn't build it, so it's rebuilt.\n")
         limited = self.settings.budgets_enabled
         step(
             "running",
@@ -3242,7 +3242,7 @@ class RunnerWorker:
         return tag
 
     async def _check_runner_image_size(self, slot: Slot, tag: str) -> None:
-        """Delete the image and raise RunnerBuildError if it's over ACT_CI_RUNNER_BUILD_MAX_MB."""
+        """Delete the image and raise RunnerBuildError if it's over KONRO_RUNNER_BUILD_MAX_MB."""
         limit_mb = self.settings.runner_build_max_mb
         if limit_mb <= 0:
             return
@@ -3263,7 +3263,7 @@ class RunnerWorker:
             await asyncio.to_thread(runner_build.forget_images, slot.runner_images_path, {tag})
         raise RunnerBuildError(
             f"The image is {size / (1024 * 1024):.0f} MB, more than the limit of {limit_mb} MB "
-            "(ACT_CI_RUNNER_BUILD_MAX_MB), so it was deleted"
+            "(KONRO_RUNNER_BUILD_MAX_MB), so it was deleted"
         )
 
     async def _remove_old_runner_images(self, slot: Slot, repo_id: int, keep_tag: str) -> list[str]:

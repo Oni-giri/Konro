@@ -532,7 +532,7 @@ async def test_builds_once_reuses_unchanged_files_and_rebuilds_after_a_change(
         docker.images[new_tag] = "sha256:" + "e" * 64
         fourth = await env.run()
         assert fourth.status == "passed" and len(docker.builds) == 3
-        assert "Act-CI didn't build it" in env.build_step(fourth.id).log
+        assert "Konro didn't build it" in env.build_step(fourth.id).log
         assert docker.images[new_tag] != "sha256:" + "e" * 64
     finally:
         await env.worker.stop()
@@ -864,7 +864,7 @@ async def test_an_image_over_the_size_limit_is_deleted_and_not_used(
     assert runner_build.recorded_image_id(env.worker.slot.runner_images_path, tag) is None
     step = env.build_step(run.id)
     assert step.status == "failed"
-    assert "more than the limit of 50 MB (ACT_CI_RUNNER_BUILD_MAX_MB)" in step.log
+    assert "more than the limit of 50 MB (KONRO_RUNNER_BUILD_MAX_MB)" in step.log
     if mode == "fallback":
         assert run.status == "passed" and env.act_images() == [DEFAULT_IMAGE]
     else:

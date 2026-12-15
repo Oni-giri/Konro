@@ -88,7 +88,7 @@ def test_firewall_is_up_before_anyone_can_use_the_socket(name: str) -> None:
     starts = text.index("if ! fw_start; then")
     assert text.index(START) < text.index("dockerd-entrypoint.sh dockerd") < starts
     assert starts < text.index("chmod 0666 /var/run/dind/docker.sock")
-    assert 'ACT_CI_JOB_ALLOWED_NETWORKS: "${ACT_CI_JOB_ALLOWED_NETWORKS:-}"' in text
+    assert 'ACT_CI_JOB_ALLOWED_NETWORKS: "${KONRO_JOB_ALLOWED_NETWORKS:-${ACT_CI_JOB_ALLOWED_NETWORKS:-}}"' in text
 
 
 def test_blocked_networks_match_the_documented_lists() -> None:
@@ -353,7 +353,7 @@ def test_server_setting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ACT_CI_JOB_ALLOWED_NETWORKS", "10.9.0.0/16, fd00::/8")
     assert load_settings().job_allowed_networks == ("10.9.0.0/16", "fd00::/8")
     monkeypatch.setenv("ACT_CI_JOB_ALLOWED_NETWORKS", "nope")
-    with pytest.raises(RuntimeError, match="ACT_CI_JOB_ALLOWED_NETWORKS"):
+    with pytest.raises(RuntimeError, match="KONRO_JOB_ALLOWED_NETWORKS"):
         load_settings()
 
 

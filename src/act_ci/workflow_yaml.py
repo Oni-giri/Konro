@@ -1,7 +1,7 @@
 """Read workflow YAML the way act reads it, or refuse it.
 
-Act-CI checks workflows with PyYAML, but act reads them with Go's yaml.v3. Where the two could
-read the same file differently, a check could pass on what Act-CI sees while act runs something
+Konro checks workflows with PyYAML, but act reads them with Go's yaml.v3. Where the two could
+read the same file differently, a check could pass on what Konro sees while act runs something
 else. So this reader refuses:
 
 - YAML tags (``!!binary``, ``!!str``, ``!foo``, ``%TAG`` shorthands): yaml.v3 turns
@@ -31,7 +31,7 @@ _UNUSUAL_CHARACTERS = {
 
 
 class WorkflowRefused(Exception):
-    """A workflow Act-CI can't check safely, or that asks for access it can't have."""
+    """A workflow Konro can't check safely, or that asks for access it can't have."""
 
 
 def load_workflow_yaml(text: str) -> Any:
@@ -105,4 +105,4 @@ def _to_python(node: Any, budget: list[int], yaml: Any) -> Any:
                 raise WorkflowRefused(f"A workflow repeats the key {key!r}")
             result[key] = _to_python(value_node, budget, yaml)
         return result
-    raise WorkflowRefused("A workflow has a value Act-CI can't read")  # pragma: no cover
+    raise WorkflowRefused("A workflow has a value Konro can't read")  # pragma: no cover

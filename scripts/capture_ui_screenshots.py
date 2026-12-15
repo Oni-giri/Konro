@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Render Act-CI Omakase UI screens at 1440x1000 via headless Chromium for visual verification."""
+"""Render Konro Omakase UI screens at 1440x1000 via headless Chromium for visual verification."""
 
 from __future__ import annotations
 
-import os
 import tempfile
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import uvicorn
@@ -43,26 +43,26 @@ def main() -> None:
         db = app.state.db
 
         svc.create_repo_admin(
-            name="periscope",
-            git_url="https://github.com/Oni-giri/periscope.git",
+            name="sample-worker",
+            git_url="https://example.invalid/sample/sample-worker.git",
             credential_type="token",
             credential_value="ghp_demo_readonly_token_1234567890",
             secrets_dict={"DATABASE_URL": "postgres://demo/db", "API_KEY": "secret"},
         )
         svc.create_repo_admin(
-            name="browser-pier",
-            git_url="https://github.com/Oni-giri/browser-pier.git",
+            name="my-service",
+            git_url="https://example.invalid/sample/my-service.git",
             credential_type="none",
         )
         svc.create_repo_admin(
-            name="act-ci",
-            git_url="https://github.com/Oni-giri/act-ci.git",
+            name="konro",
+            git_url="https://github.com/Oni-giri/Konro.git",
             credential_type="deploy_key",
             credential_value="-----BEGIN OPENSSH PRIVATE KEY-----\ndemo\n-----END OPENSSH PRIVATE KEY-----",
         )
 
-        _, op_tok = svc.create_token(name="impl-claude", role="operator")
-        _, vw_tok = svc.create_token(name="reviewer-opus", role="viewer")
+        _, op_tok = svc.create_token(name="automation", role="operator")
+        _, vw_tok = svc.create_token(name="reviewer", role="viewer")
 
         op_principal = svc.authenticate_bearer(
             f"Bearer {op_tok}", source="mcp", attempted_action="runs.trigger"
@@ -74,7 +74,7 @@ def main() -> None:
         r1 = svc.trigger_run(
             op_principal,
             TriggerRunRequest(
-                repo="periscope",
+                repo="sample-worker",
                 ref="main",
                 overlay={"tests/test_rate_limit.py": "def test_429(): assert True\n"},
                 private=True,
@@ -107,30 +107,47 @@ def main() -> None:
 
         r2 = svc.trigger_run(
             op_principal,
-            TriggerRunRequest(repo="browser-pier", ref="feat/webrtc-clipboard"),
+            TriggerRunRequest(
+                repo="my-service",
+                ref="feature/retry-timeout",
+                event_name="push",
+                workflow_path=".github/workflows/ci.yml",
+            ),
         )
+        now = datetime.now(timezone.utc)
+        checked_out = (now - timedelta(seconds=3.5)).isoformat()
+        started = (now - timedelta(seconds=4.2)).isoformat()
+        queued = (now - timedelta(seconds=4.5)).isoformat()
         db.set_run_commit_sha(r2.id, "9b21e04aa11223344556677889900aabbccddeeff")
         db.upsert_step_log(
             r2.id,
-            job_id="lint-and-test",
-            job_name="Lint and unit tests",
+            job_id="integration",
+            job_name="Integration tests",
             step_id="1",
             step_name="Check out repository",
             stage="Main",
             status="passed",
             exit_code=0,
             append_text="Checked out 9b21e04a\n",
+            timestamp=checked_out,
         )
         db.upsert_step_log(
             r2.id,
-            job_id="lint-and-test",
-            job_name="Lint and unit tests",
+            job_id="integration",
+            job_name="Integration tests",
             step_id="2",
-            step_name="Run clipboard integration check",
+            step_name="Run integration tests",
             stage="Main",
             status="failed",
             exit_code=1,
-            append_text="AssertionError: expected empty clipboard after handback\nexitcode '1': failure\n",
+            append_text=(
+                "tests/test_retry.py::test_retries_after_timeout FAILED\n"
+                "E   AssertionError: expected 2 attempts after a timeout, got 1\n"
+                "================== short test summary info ==================\n"
+                "FAILED tests/test_retry.py::test_retries_after_timeout - "
+                "AssertionError: expected 2 attempts after a timeout, got 1\n"
+                "================== 1 failed, 23 passed in 3.42s ==================\n"
+            ),
         )
         db.finish_run(
             r2.id,
@@ -139,9 +156,17 @@ def main() -> None:
             error_message="act exited with code 1",
         )
 
-        r3 = svc.trigger_run(
+        db.upsert_run_resources(r2.id, slot_id="slot-0", queue_seconds=0.3)
+        with db.connection(write=True) as conn:
+            conn.execute("UPDATE runs SET created_at = ?, started_at = ? WHERE id = ?", (queued, started, r2.id))
+            conn.execute(
+                "UPDATE run_steps SET started_at = CASE step_id WHEN '1' THEN ? ELSE ? END WHERE run_id = ?",
+                (started, checked_out, r2.id),
+            )
+
+        svc.trigger_run(
             ADMIN_PRINCIPAL,
-            TriggerRunRequest(repo="act-ci", ref="HEAD"),
+            TriggerRunRequest(repo="konro", ref="HEAD"),
         )
         svc.list_runs(vw_principal)
         try:

@@ -2,8 +2,8 @@
 
 Each Docker sidecar in the Compose files blocks jobs from private networks, the tailnet, link-local
 addresses and cloud metadata addresses, with firewall rules it sets up when it starts. Admins can
-allow some of those networks for the whole server (``ACT_CI_JOB_ALLOWED_NETWORKS``) or for one
-repository. Before each run, Act-CI writes the run's allowed networks to a folder the sidecar
+allow some of those networks for the whole server (``KONRO_JOB_ALLOWED_NETWORKS``) or for one
+repository. Before each run, Konro writes the run's allowed networks to a folder the sidecar
 shares with it, and waits until the sidecar says it has applied them.
 
 A run that uses the dependency cache (ACT-11) also gets one exception for the cache's address and

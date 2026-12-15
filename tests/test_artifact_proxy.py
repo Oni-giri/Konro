@@ -47,12 +47,13 @@ def test_artifact_proxy_files_are_separate_from_the_cache_proxys(tmp_path: Path)
 
 def test_artifact_proxy_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     names = (
-        "ACT_CI_ARTIFACT_PROXY_SLOT",
-        "ACT_CI_ARTIFACT_PROXY_PORT",
-        "ACT_CI_ARTIFACT_PROXY_ADDRESS",
+        "ARTIFACT_PROXY_SLOT",
+        "ARTIFACT_PROXY_PORT",
+        "ARTIFACT_PROXY_ADDRESS",
     )
     for name in names:
-        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(f"ACT_CI_{name}", raising=False)
+        monkeypatch.delenv(f"KONRO_{name}", raising=False)
     monkeypatch.setenv("ACT_CI_CACHE_DIR", "/var/run/actci-cache")
     proxy, configured = proxy_from_env(ARTIFACTS, *names)
     assert (proxy.kind, proxy.slot_index, proxy.port, configured) == (ARTIFACTS, 0, 8757, None)
@@ -61,8 +62,12 @@ def test_artifact_proxy_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ACT_CI_ARTIFACT_PROXY_ADDRESS", "10.21.0.4")
     proxy, configured = proxy_from_env(ARTIFACTS, *names)
     assert (proxy.slot_index, configured) == (1, "10.21.0.4")
-    monkeypatch.setenv("ACT_CI_ARTIFACT_PROXY_ADDRESS", "127.0.0.1")
-    with pytest.raises(SystemExit, match="ACT_CI_ARTIFACT_PROXY_ADDRESS"):
+    monkeypatch.setenv("KONRO_ARTIFACT_PROXY_ADDRESS", "10.21.0.5")
+    monkeypatch.setenv("KONRO_ARTIFACT_PROXY_PORT", "9757")
+    proxy, configured = proxy_from_env(ARTIFACTS, *names)
+    assert (proxy.slot_index, proxy.port, configured) == (1, 9757, "10.21.0.5")
+    monkeypatch.setenv("KONRO_ARTIFACT_PROXY_ADDRESS", "127.0.0.1")
+    with pytest.raises(SystemExit, match="KONRO_ARTIFACT_PROXY_ADDRESS"):
         proxy_from_env(ARTIFACTS, *names)
 
 
@@ -390,7 +395,7 @@ async def test_act_is_stopped_when_direct_uploads_pass_the_limit(
         await worker.stop()
     assert time.monotonic() - started < 20
     assert final.status == "failed"
-    assert "ACT_CI_ARTIFACTS_RUN_MAX_MB" in (final.error_message or "")
+    assert "KONRO_ARTIFACTS_RUN_MAX_MB" in (final.error_message or "")
     log = svc.get_run_logs(ADMIN_PRINCIPAL, final.id).raw_log
     assert "Artifact upload limit" in log or "act is stopped" in log
     files = svc.list_run_artifacts(ADMIN_PRINCIPAL, final.id).files

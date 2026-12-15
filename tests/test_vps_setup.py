@@ -51,10 +51,10 @@ def test_create_app_refuses_non_loopback_without_admin_password(tmp_path: Path) 
     )
 
     # Non-loopback without password must refuse to start
-    with pytest.raises(RuntimeError, match="ACT_CI_ADMIN_PASSWORD"):
+    with pytest.raises(RuntimeError, match="KONRO_ADMIN_PASSWORD"):
         create_app(dataclasses.replace(base, published_host="0.0.0.0"))
 
-    with pytest.raises(RuntimeError, match="ACT_CI_ADMIN_PASSWORD"):
+    with pytest.raises(RuntimeError, match="KONRO_ADMIN_PASSWORD"):
         validate_published_host_auth(dataclasses.replace(base, published_host="100.113.57.90"))
 
     # Non-loopback WITH admin password starts cleanly
@@ -86,6 +86,6 @@ def test_vps_compose_and_license_files_present() -> None:
 
     vps_doc = (REPO_ROOT / "docs" / "vps.md").read_text(encoding="utf-8")
     assert "master.key" in vps_doc
-    assert "ACT_CI_MASTER_KEY" in vps_doc
+    assert "KONRO_MASTER_KEY" in vps_doc
     assert "Tailscale" in vps_doc
     assert "Rollback" in vps_doc

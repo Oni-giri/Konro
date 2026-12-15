@@ -391,7 +391,7 @@ class DependencyCache:
         """Remove anything left by interrupted runs, deleted repositories or crashes.
 
         If the cache is damaged, it's deleted. If its folder can't be used, the cache is turned
-        off. Either way, Act-CI still starts.
+        off. Either way, Konro still starts.
         """
         with self._lock:
             if not self.enabled:

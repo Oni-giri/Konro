@@ -1,4 +1,4 @@
-"""Checks Act-CI makes before running code from a fork pull request.
+"""Checks Konro makes before running code from a fork pull request.
 
 Fork runs get no secrets, no clone credential and no Docker socket (see runner.py). These checks
 close the ways a fork could ask act for more:
@@ -7,16 +7,16 @@ close the ways a fork could ask act for more:
   ``--privileged``, ``--bind`` or a Docker socket). It's deleted, and act runs from an empty
   folder.
 - Symbolic links pointing outside the checkout: act reads workflow and action files on
-  Act-CI's own computer, so a link could expose Act-CI's files in error messages.
+  Konro's own computer, so a link could expose Konro's files in error messages.
 - Workflow settings that give job containers more access: ``container.options``,
   ``container.volumes``, the same keys on ``services``, and reusable workflows from other
-  repositories (which Act-CI can't check). Local reusable workflows must name exactly a
+  repositories (which Konro can't check). Local reusable workflows must name exactly a
   workflow file that was checked.
 - Workflow YAML that act (Go's yaml.v3) could read differently from this check (PyYAML): YAML
   tags such as ``!!binary``, keys that aren't text, merge keys and repeated keys (see
   workflow_yaml.py), and expressions used as keys (act evaluates them).
 
-Anything Act-CI can't read or check is refused, never allowed.
+Anything Konro can't read or check is refused, never allowed.
 """
 
 from __future__ import annotations
@@ -185,5 +185,5 @@ def check_workflows(workspace_dir: Path) -> None:
     for rel, uses in local_uses:
         if uses[len("./") :] not in checked:
             raise UntrustedCodeRefused(
-                f"{rel} calls {uses!r}, which isn't a workflow file Act-CI checked"
+                f"{rel} calls {uses!r}, which isn't a workflow file Konro checked"
             )
