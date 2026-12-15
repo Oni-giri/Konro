@@ -8,6 +8,7 @@ and the phone menu open).
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -15,7 +16,6 @@ from typing import Any, Iterator
 
 import pytest
 
-from act_ci.env import env_setting
 from act_ci.omakase_assets import omakase_version
 from tests.browser.conftest import BROWSER_TEST_PASSWORD, REPO, LiveApp, start_live_app
 
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.browser
 AXE_JS = REPO / "frontend" / "node_modules" / "axe-core" / "axe.min.js"
 # The axe-core version package.json pins: the checks below are only as good as the rules it has.
 AXE_VERSION = json.loads((REPO / "frontend" / "package.json").read_text())["devDependencies"]["axe-core"]
-SCREENSHOTS = env_setting("SCREENSHOTS_DIR")
+SCREENSHOTS = os.environ.get("KONRO_SCREENSHOTS_DIR")
 PHONE = {"width": 390, "height": 844}
 DESKTOP = {"width": 1280, "height": 860}
 # The plan's quality gate for JavaScript and CSS on a first visit, gzipped.

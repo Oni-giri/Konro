@@ -199,3 +199,35 @@ def test_upgrade_reuses_existing_data_keys_and_tokens_and_restores_backup(monkey
     monkeypatch.setenv("KONRO_DATA_DIR", str(restored))
     cli("konro", "restore", str(archive))
     verify_installation()
+
+
+def test_settings_new_since_0_4_1_take_only_the_konro_name(monkeypatch, tmp_path):
+    # The browser-test settings came with the React UI after v0.4.1, so ACT_CI_ names never existed.
+    import importlib.util
+
+    from tests.browser import conftest as browser_conftest
+
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "build-manifest.json").write_text("{}", encoding="utf-8")
+
+    def shell_screenshots():
+        path = Path(__file__).parent / "browser" / "test_shell.py"
+        spec = importlib.util.spec_from_file_location("_test_shell_settings_probe", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.SCREENSHOTS
+
+    for name, value in (("UI_DIST", str(build)), ("REQUIRE_BROWSER_TESTS", "1"),
+                        ("SCREENSHOTS_DIR", str(tmp_path / "shots"))):
+        monkeypatch.setenv("ACT_CI_" + name, value)
+    assert browser_conftest.find_build() != build
+    assert browser_conftest._required() is False
+    assert shell_screenshots() is None
+
+    for name, value in (("UI_DIST", str(build)), ("REQUIRE_BROWSER_TESTS", "1"),
+                        ("SCREENSHOTS_DIR", str(tmp_path / "shots"))):
+        monkeypatch.setenv("KONRO_" + name, value)
+    assert browser_conftest.find_build() == build
+    assert browser_conftest._required() is True
+    assert shell_screenshots() == str(tmp_path / "shots")

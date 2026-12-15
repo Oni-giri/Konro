@@ -10,6 +10,7 @@ They're skipped in the default run, and when the build or Playwright is missing;
 from __future__ import annotations
 
 import dataclasses
+import os
 import shutil
 import socket
 import tempfile
@@ -22,13 +23,12 @@ from typing import Any, Iterator
 
 import pytest
 
-from act_ci.env import env_setting
-
 REPO = Path(__file__).resolve().parents[2]
 BUILD_DIRS = (REPO / "frontend" / "dist", REPO / "src" / "act_ci" / "static" / "app")
 
 def find_build() -> Path | None:
-    dist = env_setting("UI_DIST")
+    # Test-only settings, never released under an ACT_CI_ name, so they have no alias.
+    dist = os.environ.get("KONRO_UI_DIST")
     candidates = [Path(dist)] if dist else []
     for folder in [*candidates, *BUILD_DIRS]:
         if (folder / "build-manifest.json").is_file():
@@ -37,7 +37,7 @@ def find_build() -> Path | None:
 
 
 def _required() -> bool:
-    return env_setting("REQUIRE_BROWSER_TESTS") == "1"
+    return os.environ.get("KONRO_REQUIRE_BROWSER_TESTS") == "1"
 
 
 def _unavailable() -> str | None:
