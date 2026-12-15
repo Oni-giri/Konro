@@ -153,7 +153,7 @@ How the client talks to it (`lib/api.ts`, `lib/auth.ts`):
   its token. On submit the app stops sending anything to `/admin/api` and shows no signed-out
   banner or page (a racing 401 changes nothing); the cache and token are cleared on `pagehide`,
   and a page restored from the back/forward cache reloads.
-- Every response's `X-Act-CI-Build` (errors too) is noted for `lib/buildWatch.ts`.
+- Every response's `X-Konro-Build` (errors too) is noted for `lib/buildWatch.ts`.
 
 Data hooks (`lib/data.ts`): `useSession()` (password login on or off, version, build) and
 `useShell()` (the sidebar's repos and counts). Wrap a
@@ -191,7 +191,7 @@ fields that were changed, so a change made elsewhere meanwhile isn't undone.
 
 `npm run build` writes `dist/`:
 
-- `index.html`, with `<meta name="act-ci-build">` added.
+- `index.html`, with `<meta name="konro-build">` added.
 - `assets/<name>-<hash>.js|css` and a `.gz` copy of each (Node's zlib, level 9).
 - `build-manifest.json`: the build ID, the theme script's SHA-256, the app's page URLs (from
   `src/routePaths.ts`, the tree the router is built from, so they can't drift: every route with a
@@ -233,7 +233,7 @@ pip install ..
   exist, and its routes must match the server's page URLs. The API, MCP, `/healthz` and the login
   page don't need the build. The Docker image checks its build when it's built
   (`check_packaged_build`), and the Level 3 smoke test checks it again in the running container.
-- `act_ci.spa.build_id(app)` gives the build ID, for the `X-Act-CI-Build` header on `/admin/api`.
+- `act_ci.spa.build_id(app)` gives the build ID, for the `X-Konro-Build` header on `/admin/api`.
   The app compares it with its own and, after an upgrade, loads the next page in full, however
   the navigation starts (a link, Back or Forward, or `router.navigate`; see `lib/buildWatch.ts`).
   It uses React Router's blocker, so the old code never commits the navigation. A router has one
@@ -271,7 +271,7 @@ asked for earlier:
   `User-Agent`). Firefox reuses a fetch preload only for the default cache mode and
   `redirect: "follow"` (the app needs `no-store` and `manual`), and WebKit never reuses one, so
   there every read would reach the server twice.
-- Firefox and WebKit get the same reads in the `data-act-ci-reads` attribute of a small script,
+- Firefox and WebKit get the same reads in the `data-konro-reads` attribute of a small script,
   `src/early.ts` (built as its own entry: one file, no imports, wrapped in a function; see
   `vite.config.ts`). It's a classic parser-blocking script placed before the first stylesheet,
   because both engines run async and module scripts only around the end of parsing, after the

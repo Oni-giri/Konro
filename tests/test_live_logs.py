@@ -824,7 +824,7 @@ def test_a_read_failing_partway_through_the_streamed_log_is_marked_and_logged(
     with caplog.at_level("ERROR"):
         resp = client.get(f"/admin/api/runs/{run_id}/log.txt")
     assert resp.status_code == 200
-    assert resp.text.endswith("output of step 2\n\n[Act-CI: the log could not be read past this point]\n")
+    assert resp.text.endswith("output of step 2\n\n[Konro: the log could not be read past this point]\n")
     assert "step 3" not in resp.text and "step 4" not in resp.text
     assert any("disk I/O error" in r.getMessage() or (r.exc_info and "disk I/O error" in str(r.exc_info[1]))
                for r in caplog.records), caplog.records
@@ -843,7 +843,7 @@ def test_a_step_whose_log_is_gone_says_so(
     text = client.get(f"/admin/api/runs/{run_id}/log.txt").text
     assert text == (
         "=== [Build / Step s0] ===\noutput of step 0\n\n"
-        "=== [Build / Step s1] ===\n[Act-CI: this step's log is no longer available]\n\n"
+        "=== [Build / Step s1] ===\n[Konro: this step's log is no longer available]\n\n"
         "=== [Build / Step s2] ===\noutput of step 2\n"
     )
 

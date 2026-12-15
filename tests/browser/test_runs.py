@@ -1,4 +1,4 @@
-"""Runs and Run details in React (ACT-47), in a real browser against Act-CI started in-process:
+"""Runs and Run details in React (ACT-47), in a real browser against Konro started in-process:
 every item of the plan's "Runs" and "Run details" checklists, live logs (open steps, selected
 text and scroll position survive updates), long logs, and the speed gates that need a browser
 (an idle run page reads no logs, a live update is small, opening a 2 MiB step has no long task).
@@ -1218,8 +1218,8 @@ def test_first_loads_use_every_preload_and_read_each_thing_once(site: Seeded, br
         # The code and CSS hints go to every engine.
         assert page.evaluate("() => document.querySelectorAll('link[rel=modulepreload]').length"), url
         early = page.evaluate(
-            "() => [...document.querySelectorAll('script[data-act-ci-reads]')]"
-            ".map((s) => s.getAttribute('data-act-ci-reads'))"
+            "() => [...document.querySelectorAll('script[data-konro-reads]')]"
+            ".map((s) => s.getAttribute('data-konro-reads'))"
         )
         if not chromium:
             assert hinted == [] and len(early) == 1, url
@@ -1227,7 +1227,7 @@ def test_first_loads_use_every_preload_and_read_each_thing_once(site: Seeded, br
             # Started by the early script, then taken by the app: each sent once.
             assert set(started) <= set(reads), url
             # The app claimed them as its code loaded (lib/earlyReads.ts).
-            assert page.evaluate("() => '__actCiEarlyReads' in window") is False, url
+            assert page.evaluate("() => '__konroEarlyReads' in window") is False, url
             hinted = started
         else:
             assert early == [], url

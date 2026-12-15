@@ -1,7 +1,7 @@
 // An action's error, shown next to its form. Every form uses it (see lib/data.ts).
 //
 // When the login has ended, nothing the user typed is lost: a login proxy's redirect gets a
-// "Sign in again" link to this page (it shows the proxy's login), and Act-CI's own 401 a link to
+// "Sign in again" link to this page (it shows the proxy's login), and Konro's own 401 a link to
 // its login page in a new tab. They sign in there, come back, and try again here.
 
 import { browser } from "../lib/browser";

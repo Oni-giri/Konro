@@ -101,7 +101,7 @@ def _get(port: int, path: str) -> int:
         conn.close()
 
 
-RSS_METHOD = ("Act-CI runs in its own Python process, started fresh for the run; idle RSS is that "
+RSS_METHOD = ("Konro runs in its own Python process, started fresh for the run; idle RSS is that "
               "process's VmRSS, after it collects garbage and trims its heap on request")
 
 

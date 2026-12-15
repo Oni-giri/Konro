@@ -376,7 +376,7 @@ describe("search", () => {
       return [...palette()!.querySelectorAll('[role="option"]')].map((o) => o.textContent);
     };
     expect(await search("impact")).toEqual(["Impact: see queue, capacity and cost/impact"]);
-    expect(await search("BACKUP")).toEqual(["Backup: back up Act-CI/backup"]);
+    expect(await search("BACKUP")).toEqual(["Backup: back up Konro/backup"]);
     // A path: the item shows what matched.
     expect(await search("/tokens")).toEqual(["API tokens: manage API tokens · /tokens"]);
     expect(await search("/repos")).toEqual(["Repositories: manage repositories · /repos"]);

@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Act-CI admin API",
+    "title": "Konro admin API",
     "version": "1"
   },
   "paths": {
@@ -1635,7 +1635,7 @@
           "admin-api"
         ],
         "summary": "Admin Create Token",
-        "description": "Create a token. Its value is in this response only: Act-CI keeps only its hash.",
+        "description": "Create a token. Its value is in this response only: Konro keeps only its hash.",
         "operationId": "admin_create_token",
         "requestBody": {
           "content": {
@@ -2558,7 +2558,7 @@
           "value": {
             "type": "string",
             "title": "Value",
-            "description": "The token itself, in this response only: Act-CI keeps only its hash."
+            "description": "The token itself, in this response only: Konro keeps only its hash."
           }
         },
         "type": "object",

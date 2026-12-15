@@ -1,4 +1,4 @@
-"""Start and drive the Act-CI processes (child.py) from the harness."""
+"""Start and drive the Konro processes (child.py) from the harness."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def _absolute_factory(spec: str) -> str:
 
 
 class ServerProcess:
-    """Act-CI in its own fresh interpreter, serving seeded data on a free 127.0.0.1 port.
+    """Konro in its own fresh interpreter, serving seeded data on a free 127.0.0.1 port.
 
     The data is seeded first by another short-lived process, so seeding leaves nothing in the
     server's memory. ``keep`` lists the request path regexes whose timings the server keeps (the
@@ -84,17 +84,17 @@ class ServerProcess:
     @staticmethod
     def _parse(line: str, gone: str) -> dict[str, Any]:
         if not line:
-            raise RuntimeError(f"Act-CI process: {gone}")
+            raise RuntimeError(f"Konro process: {gone}")
         msg = json.loads(line)
         if not msg.pop("ok"):
-            raise RuntimeError(f"Act-CI process: {msg['error']}")
+            raise RuntimeError(f"Konro process: {msg['error']}")
         return msg
 
     def _read(self, timeout: float) -> dict[str, Any]:
         assert self._proc is not None and self._proc.stdout is not None
         ready, _, _ = select.select([self._proc.stdout], [], [], timeout)
         if not ready:
-            raise TimeoutError(f"the Act-CI server process didn't answer in {timeout:.0f} s")
+            raise TimeoutError(f"the Konro server process didn't answer in {timeout:.0f} s")
         line = self._proc.stdout.readline()
         return self._parse(line, "the server process exited"
                            f" (code {self._proc.poll() if line else self._proc.wait()})")
@@ -104,7 +104,7 @@ class ServerProcess:
         server leaves it usable; anything else (timeout, interrupt, broken pipe) kills it, so a
         late reply can't be taken for the next command's."""
         if self._proc is None or self._proc.poll() is not None or self._proc.stdin is None:
-            raise RuntimeError("the Act-CI server process isn't running")
+            raise RuntimeError("the Konro server process isn't running")
         try:
             self._proc.stdin.write(json.dumps({"cmd": cmd, **args}) + "\n")
             self._proc.stdin.flush()

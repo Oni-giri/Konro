@@ -62,7 +62,7 @@ logger = logging.getLogger(__name__)
 APP_DIR = Path(__file__).parent / "static" / "app"
 MANIFEST_NAME = "build-manifest.json"
 ASSETS_ROUTE = "/ui-assets/app/{asset_path:path}"
-BUILD_HEADER = "X-Act-CI-Build"
+BUILD_HEADER = "X-Konro-Build"
 
 # Page URLs served by the React app, as Starlette path patterns: every admin page except login
 # (ACT-50). They must cover exactly the app's routes (``routes`` in the build manifest, from
@@ -114,7 +114,7 @@ SHA256_BASE64 = re.compile(r"[A-Za-z0-9+/]{43}=")
 INLINE_SCRIPT = re.compile(r"<script\b([^>]*)>([\s\S]*?)</script\s*>", re.IGNORECASE)
 SCRIPT_SRC = re.compile(r"\bsrc\s*=", re.IGNORECASE)
 HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
-BUILD_META = re.compile(r'<meta\s+name="act-ci-build"\s+content="([^"]*)"\s*/?>', re.IGNORECASE)
+BUILD_META = re.compile(r'<meta\s+name="konro-build"\s+content="([^"]*)"\s*/?>', re.IGNORECASE)
 # An /admin/api read the manifest may ask to preload (the path after /admin/api): plain text and
 # ":name" parts, and an optional fixed query string. The same rule as frontend/scripts/buildinfo.mjs.
 _DATA_PART = r"(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*)"
@@ -141,9 +141,9 @@ SECURITY_HEADERS = {
 }
 
 MISSING_BUILD_HTML = b"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Act-CI: web interface not built</title></head>
+<html lang="en"><head><meta charset="utf-8"><title>Konro: web interface not built</title></head>
 <body><h1>The web interface isn't built</h1>
-<p>This copy of Act-CI has no built web interface, so this page can't be shown. The API and MCP
+<p>This copy of Konro has no built web interface, so this page can't be shown. The API and MCP
 still work.</p>
 <p>The Docker image includes the interface. When running from source, build it with
 <code>npm ci &amp;&amp; npm run build</code> in <code>frontend/</code>, then copy
@@ -151,9 +151,9 @@ still work.</p>
 </body></html>
 """
 DAMAGED_BUILD_HTML = b"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Act-CI: web interface damaged</title></head>
+<html lang="en"><head><meta charset="utf-8"><title>Konro: web interface damaged</title></head>
 <body><h1>The web interface's files are damaged</h1>
-<p>This copy of Act-CI has a web interface build, but it's incomplete or doesn't match this
+<p>This copy of Konro has a web interface build, but it's incomplete or doesn't match this
 server, so this page can't be shown. The API and MCP still work.</p>
 <p>The server log says what's wrong. Reinstall the Docker image, or, when running from source,
 build the interface again (<code>npm ci &amp;&amp; npm run build</code> in <code>frontend/</code>) and
@@ -326,7 +326,7 @@ class SpaBuild:
         show anything before the app's code runs anyway."""
         return (
             f'<script src="{_attr(APP_URL + self.early)}" '
-            f'data-act-ci-reads="{_attr(" ".join(reads))}"></script>'
+            f'data-konro-reads="{_attr(" ".join(reads))}"></script>'
         )
 
     def _fill(self, item: str, params: Mapping[str, str]) -> str | None:
@@ -404,7 +404,7 @@ def _read_build(dist_dir: Path, page_patterns: Sequence[str]) -> SpaBuild | None
     # index.html and the manifest come from the same build (the app compares this ID with the
     # server's to notice upgrades).
     if BUILD_META.findall(html) != [build_id]:
-        raise BuildError("index.html's <meta name=\"act-ci-build\"> doesn't match the manifest's build_id")
+        raise BuildError("index.html's <meta name=\"konro-build\"> doesn't match the manifest's build_id")
     # The CSP allows exactly one inline script. Check it's the one the manifest names, so a
     # mismatched copy fails here rather than leaving the page without its theme.
     scripts = inline_scripts(html)
@@ -674,7 +674,7 @@ _ROUTE_PARAM = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*(?::([a-z]+))?\}")
 
 
 def _sample(convertor: str | None) -> str:
-    return _SAMPLES.get(convertor or "str", "act-ci-sample")
+    return _SAMPLES.get(convertor or "str", "konro-sample")
 
 
 def _witness(pattern: str, route_path: str) -> str:
@@ -834,7 +834,7 @@ class SpaServer:
         """Read the build once at startup and log what was found. Never raises.
 
         A damaged build is logged as an error (by ``_state``), so it shows up straight away
-        rather than on the first page visit. It doesn't stop Act-CI: the API, MCP and runs work
+        rather than on the first page visit. It doesn't stop Konro: the API, MCP and runs work
         without the web interface.
         """
         try:
@@ -1028,7 +1028,7 @@ def install_spa(
 
 
 def build_id(app: FastAPI) -> str | None:
-    """The ID of the build being served, for the ``X-Act-CI-Build`` header, or ``None``."""
+    """The ID of the build being served, for the ``X-Konro-Build`` header, or ``None``."""
     server: SpaServer | None = getattr(app.state, "spa", None)
     build = server.build() if server is not None else None
     return build.build_id if build is not None else None

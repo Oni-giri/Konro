@@ -15,7 +15,7 @@ from fastapi import FastAPI
 from act_ci.admin_api_routers import ADMIN_API_ROUTERS
 
 # Fixed, so a release doesn't change the schema file; the app sends its version in /session.
-SCHEMA_TITLE = "Act-CI admin API"
+SCHEMA_TITLE = "Konro admin API"
 SCHEMA_VERSION = "1"
 
 

@@ -14,7 +14,7 @@ import { RouteError } from "./RouteError";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const CHUNK_KEY = "act-ci:chunk-reload";
+const CHUNK_KEY = "konro:chunk-reload";
 const chunkError = () => new TypeError("Failed to fetch dynamically imported module: /ui-assets/app/assets/Runs-AbCd1234.js");
 
 /** A router that is already showing this error at the root, as after a failed lazy load. */
@@ -36,7 +36,7 @@ async function render(ui: ReactNode): Promise<HTMLElement> {
 
 let reload: ReturnType<typeof vi.fn<() => void>>;
 /** What the server says when asked which build it has (HEAD /): an upgrade, by default. */
-let serverBuild: (() => Promise<Response>) = async () => new Response(null, { headers: { "X-Act-CI-Build": "build-b" } });
+let serverBuild: (() => Promise<Response>) = async () => new Response(null, { headers: { "X-Konro-Build": "build-b" } });
 let online = true;
 
 beforeEach(() => {
@@ -44,7 +44,7 @@ beforeEach(() => {
   resetBuildState("build-a");
   reload = vi.fn<() => void>();
   vi.spyOn(browser, "reload").mockImplementation(reload);
-  serverBuild = async () => new Response(null, { headers: { "X-Act-CI-Build": "build-b" } });
+  serverBuild = async () => new Response(null, { headers: { "X-Konro-Build": "build-b" } });
   online = true;
   vi.stubGlobal("fetch", vi.fn(() => serverBuild()));
   vi.spyOn(navigator, "onLine", "get").mockImplementation(() => online);
@@ -90,7 +90,7 @@ describe("RouteError: a missing code file", () => {
     const view = await render(<RouterProvider router={routerWithError(chunkError())} />);
     await settle();
     expect(reload).not.toHaveBeenCalled();
-    expect(view.querySelector("[role=alert]")?.textContent).toContain("Act-CI may have been updated");
+    expect(view.querySelector("[role=alert]")?.textContent).toContain("Konro may have been updated");
   });
 
   it("reloads again after another upgrade", async () => {
@@ -155,7 +155,7 @@ describe("RouteError: a code file that didn't load because of the network", () =
     expect(view.querySelector("h1")?.textContent).toBe("API tokens");
   });
 
-  it("Act-CI can't be reached: the same, and the page loads by itself once back online", async () => {
+  it("Konro can't be reached: the same, and the page loads by itself once back online", async () => {
     serverBuild = async () => {
       throw new TypeError("Failed to fetch");
     };
@@ -168,7 +168,7 @@ describe("RouteError: a code file that didn't load because of the network", () =
     expect(view.querySelector("h1")?.textContent).toBe("API tokens");
   });
 
-  describe("Act-CI can't be reached, but the browser stays online", () => {
+  describe("Konro can't be reached, but the browser stays online", () => {
     let visibility: DocumentVisibilityState = "visible";
     beforeEach(() => {
       visibility = "visible";
@@ -184,7 +184,7 @@ describe("RouteError: a code file that didn't load because of the network", () =
     const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
     const asks = () => vi.mocked(fetch).mock.calls.length;
 
-    it("asks again less and less often, and loads the page by itself once Act-CI answers", async () => {
+    it("asks again less and less often, and loads the page by itself once Konro answers", async () => {
       const view = await render(<RouterProvider router={flakyRouter(1)} />);
       await wait(0);
       expect(view.querySelector("h1")?.textContent).toBe("Can't load this page");
@@ -195,7 +195,7 @@ describe("RouteError: a code file that didn't load because of the network", () =
       expect(asks()).toBe(2); // then after 4 s
       await wait(1);
       expect(asks()).toBe(3);
-      serverBuild = async () => new Response(null, { headers: { "X-Act-CI-Build": "build-a" } });
+      serverBuild = async () => new Response(null, { headers: { "X-Konro-Build": "build-a" } });
       await wait(8_000);
       expect(view.querySelector("h1")?.textContent).toBe("API tokens");
       expect(reload).not.toHaveBeenCalled();
@@ -223,7 +223,7 @@ describe("RouteError: a code file that didn't load because of the network", () =
       await act(async () => document.dispatchEvent(new Event("visibilitychange")));
       await wait(60_000);
       expect(asks()).toBe(1);
-      serverBuild = async () => new Response(null, { headers: { "X-Act-CI-Build": "build-a" } });
+      serverBuild = async () => new Response(null, { headers: { "X-Konro-Build": "build-a" } });
       visibility = "visible";
       await act(async () => document.dispatchEvent(new Event("visibilitychange")));
       await wait(0);
@@ -242,7 +242,7 @@ describe("RouteError: a code file that didn't load because of the network", () =
   });
 
   it("the server still has this build: no reload, Try again loads the file", async () => {
-    serverBuild = async () => new Response(null, { headers: { "X-Act-CI-Build": "build-a" } });
+    serverBuild = async () => new Response(null, { headers: { "X-Konro-Build": "build-a" } });
     const view = await render(<RouterProvider router={flakyRouter(1)} />);
     await settle();
     expect(reload).not.toHaveBeenCalled();

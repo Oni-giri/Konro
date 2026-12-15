@@ -115,7 +115,7 @@ def test_run_details_load_afresh_once_the_error_is_fixed(state_app: LiveApp, new
 
     page.route("**/admin/api/**", refuse)
     page.goto(f"{state_app.url}/runs/{run_id}")
-    page.get_by_role("heading", name="Act-CI refused this connection" if status == 403 else "Sign in again").wait_for()
+    page.get_by_role("heading", name="Konro refused this connection" if status == 403 else "Sign in again").wait_for()
     page.wait_for_timeout(300)  # the first load is over: its preloads unused
     page.unroute("**/admin/api/**", refuse)
     page.get_by_role("button", name="Try again").click()
@@ -156,7 +156,7 @@ def test_offline_a_page_that_never_loaded_stays_in_the_app_and_loads_once_back(s
     page.context.set_offline(False)
     page.get_by_role("heading", name="API tokens", exact=True).wait_for()
     assert len(loads) == 1
-    assert page.evaluate("sessionStorage.getItem('act-ci:chunk-reload')") is None
+    assert page.evaluate("sessionStorage.getItem('konro:chunk-reload')") is None
 
 
 def test_a_new_build_reloads_once_for_a_missing_file_and_never_loops(state_app: LiveApp, new_page: Any) -> None:
@@ -168,7 +168,7 @@ def test_a_new_build_reloads_once_for_a_missing_file_and_never_loops(state_app: 
 
     def other_build(route: Any) -> None:
         if route.request.method == "HEAD":
-            route.fulfill(status=200, body="", headers={"X-Act-CI-Build": "a-newer-build"})
+            route.fulfill(status=200, body="", headers={"X-Konro-Build": "a-newer-build"})
         else:
             route.continue_()
 
@@ -177,7 +177,7 @@ def test_a_new_build_reloads_once_for_a_missing_file_and_never_loops(state_app: 
     page.get_by_role("heading", name="Repositories", exact=True).wait_for()
     page.get_by_role("navigation", name="Main").get_by_role("link", name=re.compile("^API tokens")).click()
     # One reload for the new build; the file is still missing after it, so it says so and stops.
-    page.get_by_text("Act-CI may have been updated").wait_for(timeout=15_000)
+    page.get_by_text("Konro may have been updated").wait_for(timeout=15_000)
     page.wait_for_timeout(500)
     assert len(loads) == 2, loads
 
@@ -418,8 +418,8 @@ def test_two_late_tokens_are_both_shown_one_after_the_other(state_app: LiveApp, 
     second.wait_for(state="detached")
 
 
-def test_unreachable_while_online_loads_by_itself_once_act_ci_answers(state_app: LiveApp, new_page: Any) -> None:
-    """The browser stays online; Act-CI doesn't answer for a moment (a restart, a proxy blip)."""
+def test_unreachable_while_online_loads_by_itself_once_konro_answers(state_app: LiveApp, new_page: Any) -> None:
+    """The browser stays online; Konro doesn't answer for a moment (a restart, a proxy blip)."""
     page = new_page()
     page.goto(f"{state_app.url}/repos")
     page.get_by_role("heading", name="Repositories", exact=True).wait_for()

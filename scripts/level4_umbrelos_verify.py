@@ -32,10 +32,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from level3_smoke_test import ADMIN_PROBE_JS  # noqa: E402
 
-# Signs that a reply came from Act-CI itself: the web interface's index.html, or admin API data
+# Signs that a reply came from Konro itself: the web interface's index.html, or admin API data
 # (session, shell, repos, tokens). Umbrel's own pages also have a `<div id="root">`, so not that.
 APP_CONTENT_MARKERS = (
-    'name="act-ci-build"',
+    'name="konro-build"',
     "/ui-assets/app/",
     '"password_login"',
     '"needs_you"',
@@ -208,16 +208,16 @@ def http_req(
 def umbrel_gate_problem(path: str, status: int, headers: dict[str, str], body: str) -> str | None:
     """What's wrong with this reply to a request without Umbrel's session, or ``None``.
 
-    Umbrel's app proxy should answer before Act-CI: a redirect to Umbrel's login, or 401/403.
-    Act-CI's own login redirect (``/login?next=``) means Umbrel let the request through."""
+    Umbrel's app proxy should answer before Konro: a redirect to Umbrel's login, or 401/403.
+    Konro's own login redirect (``/login?next=``) means Umbrel let the request through."""
     if status not in (302, 303, 307, 401, 403):
         return f"{path}: expected Umbrel's login, got {status}"
     for marker in APP_CONTENT_MARKERS:
         if marker in body:
-            return f"{path}: answered with Act-CI's content ({marker!r}), not Umbrel's login"
+            return f"{path}: answered with Konro's content ({marker!r}), not Umbrel's login"
     location = {k.lower(): v for k, v in headers.items()}.get("location", "")
     if location.startswith("/login?next="):
-        return f"{path}: Act-CI's own login answered ({location}), not Umbrel's"
+        return f"{path}: Konro's own login answered ({location}), not Umbrel's"
     return None
 
 
@@ -242,7 +242,7 @@ def gated_paths(run_id: str | None) -> list[str]:
 
 
 def check_umbrel_login_gate(paths: list[str], bearer_headers: dict[str, str] | None) -> None:
-    """Without Umbrel's session, nothing in ``paths`` reaches Act-CI, with or without a bearer
+    """Without Umbrel's session, nothing in ``paths`` reaches Konro, with or without a bearer
     token (only /api/v1 and /mcp take bearer tokens)."""
     problems = []
     for extra in ({}, bearer_headers or {}):

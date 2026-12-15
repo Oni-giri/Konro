@@ -81,7 +81,7 @@ class AdminTokenCreate(AdminQueueLimits):
 class AdminCreatedToken(BaseModel):
     token: AdminToken
     value: str = Field(
-        description="The token itself, in this response only: Act-CI keeps only its hash."
+        description="The token itself, in this response only: Konro keeps only its hash."
     )
 
 

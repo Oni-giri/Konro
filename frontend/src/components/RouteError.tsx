@@ -16,7 +16,7 @@ import { BlockedPage } from "./BlockedPage";
  */
 type ChunkPhase = "checking" | "offline" | "retry" | "reloading" | "gave-up";
 
-// While Act-CI can't be reached: ask again after 2 s, then twice as long each time, at most 30 s.
+// While Konro can't be reached: ask again after 2 s, then twice as long each time, at most 30 s.
 const FIRST_ASK_MS = 2_000;
 const LAST_ASK_MS = 30_000;
 
@@ -50,8 +50,8 @@ export function RouteError() {
     };
   }, []);
 
-  // A code file that didn't load. Offline (or Act-CI unreachable), the app stays and offers Try
-  // again; a reload then would only show the browser's error page. Act-CI upgraded while this tab
+  // A code file that didn't load. Offline (or Konro unreachable), the app stays and offers Try
+  // again; a reload then would only show the browser's error page. Konro upgraded while this tab
   // was open (the server has another build): reload once per build per tab, and never without
   // sessionStorage. The server still has this build: the file is there, so Try again loads it.
   // Writing storage and reloading are side effects, so they happen after rendering, never during it.
@@ -82,7 +82,7 @@ export function RouteError() {
     return () => window.removeEventListener("online", retry);
   }, [phase, retry]);
 
-  // Online but Act-CI didn't answer (a restart, a proxy blip): ask it again, less and less often,
+  // Online but Konro didn't answer (a restart, a proxy blip): ask it again, less and less often,
   // while the page is visible, and load the page once it answers.
   useEffect(() => {
     if (phase !== "offline") return;
@@ -146,7 +146,7 @@ export function RouteError() {
   if (phase === "checking" || phase === "reloading") {
     return (
       <p className="om-page-col" role="status">
-        {phase === "reloading" ? "Loading the latest version of Act-CI…" : "Loading this page…"}
+        {phase === "reloading" ? "Loading the latest version of Konro…" : "Loading this page…"}
       </p>
     );
   }
@@ -157,7 +157,7 @@ export function RouteError() {
         <h1>Can't load this page</h1>
         <p>
           {phase === "offline"
-            ? "You're offline, or Act-CI can't be reached. This page loads by itself when the connection is back."
+            ? "You're offline, or Konro can't be reached. This page loads by itself when the connection is back."
             : "Part of the app didn't arrive. Try again."}
         </p>
         <p>
@@ -186,7 +186,7 @@ export function RouteError() {
   const message = isRouteErrorResponse(error)
     ? `${error.status} ${error.statusText}`
     : chunkError
-      ? "Part of the app couldn't be loaded. Act-CI may have been updated: reload the page."
+      ? "Part of the app couldn't be loaded. Konro may have been updated: reload the page."
       : "Something went wrong while showing this page.";
   return (
     <div className="om-page-col" role="alert">

@@ -1204,7 +1204,7 @@ describe("the repository form's checks (noValidate: problems show under their fi
 });
 
 describe("the server's answers about a repository's fields", () => {
-  // Act-CI's own checks answer 422 with only a message (ValidationApiError); FastAPI's, with fields.
+  // Konro's own checks answer 422 with only a message (ValidationApiError); FastAPI's, with fields.
   const err = (status: number, detail: string, fields?: unknown) => new ApiError(status, detail, "invalid_request", fields);
 
   it("go under the field they're about, in plain words", () => {

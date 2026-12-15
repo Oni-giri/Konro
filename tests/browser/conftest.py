@@ -1,4 +1,4 @@
-"""Browser tests: the built React app in a headless browser, against Act-CI started in-process.
+"""Browser tests: the built React app in a headless browser, against Konro started in-process.
 
 Run them with ``pytest -m browser`` after building the app (``npm run build`` in ``frontend/``).
 Chromium by default; ``--browser-name firefox`` (or ``webkit``, or ``chromium,firefox,webkit``)
@@ -83,7 +83,7 @@ BROWSER_TEST_PASSWORD = "browser-test-password-0123456789"
 
 @contextmanager
 def start_live_app(*, password: bool = False, **overrides: Any) -> Iterator[LiveApp]:
-    """Act-CI on 127.0.0.1 in this process, serving the built app. No worker, no Docker.
+    """Konro on 127.0.0.1 in this process, serving the built app. No worker, no Docker.
     ``overrides`` replace Settings fields (for example ``artifacts_max_mb``)."""
     import uvicorn
 
@@ -94,7 +94,7 @@ def start_live_app(*, password: bool = False, **overrides: Any) -> Iterator[Live
     found = find_build()
     assert found is not None
     port = _free_port()
-    with tempfile.TemporaryDirectory(prefix="actci-browser-") as td:
+    with tempfile.TemporaryDirectory(prefix="konro-browser-") as td:
         # An unchanged copy, so a rebuild during the run can't change files under the tests.
         build_dir = Path(shutil.copytree(found, Path(td) / "app"))
         settings = Settings(
@@ -129,7 +129,7 @@ def start_live_app(*, password: bool = False, **overrides: Any) -> Iterator[Live
         deadline = time.monotonic() + 15
         while not server.started:
             if time.monotonic() > deadline or not thread.is_alive():
-                raise RuntimeError("Act-CI didn't start for the browser tests")
+                raise RuntimeError("Konro didn't start for the browser tests")
             time.sleep(0.05)
         try:
             yield LiveApp(url=f"http://127.0.0.1:{port}", app=app, build_dir=build_dir)
@@ -169,7 +169,7 @@ def browser_name(request: pytest.FixtureRequest) -> str:
 
 @pytest.fixture(scope="module")
 def live_app(browser_name: str) -> Iterator[LiveApp]:
-    """Act-CI on 127.0.0.1 in this process, serving the built app. No worker, no Docker."""
+    """Konro on 127.0.0.1 in this process, serving the built app. No worker, no Docker."""
     with start_live_app() as app:
         yield app
 

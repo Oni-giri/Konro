@@ -127,7 +127,7 @@ describe("polling", () => {
     // No polling of a deleted or unknown run (retries are for 5xx and network errors only).
     expect(gone).toHaveBeenCalledTimes(1);
     first.unsubscribe();
-    // A proxy's plain-text 404 (no Act-CI error code), as while Act-CI restarts: keeps trying.
+    // A proxy's plain-text 404 (no Konro error code), as while Konro restarts: keeps trying.
     const proxy = vi.fn(async () => {
       throw new ApiError(404, "Request failed (404)", null);
     });
@@ -642,7 +642,7 @@ describe("signed out: the page and what was typed stay", () => {
     client.setQueryData(["x"], 1);
     const view = await render(app(client));
     await settle();
-    expect(view.querySelector("h1")?.textContent).toBe("Act-CI refused this connection");
+    expect(view.querySelector("h1")?.textContent).toBe("Konro refused this connection");
     expect(view.textContent).toContain("Set a password first.");
     expect(view.querySelector('[role="alert"]')).not.toBeNull();
     expect(client.getQueryData(["x"])).toBeUndefined();
@@ -735,7 +735,7 @@ describe("signing out", () => {
     expect(client.getQueryData(["x"])).toBeUndefined();
   });
 
-  it("useSignOut goes to the login page when the login has already ended, and says so when it can't reach Act-CI", async () => {
+  it("useSignOut goes to the login page when the login has already ended, and says so when it can't reach Konro", async () => {
     setCsrfToken("token-stale");
     const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
     const assign = vi.spyOn(browser, "assign").mockImplementation(() => {});

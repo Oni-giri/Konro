@@ -219,7 +219,7 @@ def test_session_reports_the_build(test_settings: Settings, tmp_path) -> None:
     with TestClient(app) as c:
         resp = c.get("/admin/api/session")
         assert resp.json()["build_id"] == BUILD_ID
-        assert resp.headers["x-act-ci-build"] == BUILD_ID
+        assert resp.headers["x-konro-build"] == BUILD_ID
 
 
 # ---- Who may use the API (rule 2), on /session, /shell and a change ----
@@ -469,7 +469,7 @@ def test_api_v1_validation_errors_keep_their_format(api: TestClient) -> None:
     assert "input" in body["detail"][0]  # FastAPI's own format, unchanged on /api/v1
 
 
-# ---- X-Act-CI-Build ----
+# ---- X-Konro-Build ----
 
 
 def test_every_admin_api_response_carries_the_build_id(test_settings: Settings, tmp_path) -> None:
@@ -480,7 +480,7 @@ def test_every_admin_api_response_carries_the_build_id(test_settings: Settings, 
 
     def check(resp: httpx.Response, status: int) -> None:
         assert resp.status_code == status, (resp.request.url, resp.text[:200])
-        assert resp.headers["x-act-ci-build"] == BUILD_ID, resp.request.url
+        assert resp.headers["x-konro-build"] == BUILD_ID, resp.request.url
 
     check(c.get("/admin/api/shell"), 401)
     check(c.get("/admin/api/nope"), 401)
@@ -501,11 +501,11 @@ def test_every_admin_api_response_carries_the_build_id(test_settings: Settings, 
     check(c.get("/admin/api/runs/run_missing"), 404)
     # Pages (index.html) carry it too; /api/v1 doesn't.
     check(c.get("/runs"), 200)
-    assert "x-act-ci-build" not in c.get("/api/v1/repos").headers
+    assert "x-konro-build" not in c.get("/api/v1/repos").headers
     # A new build is noticed without a restart.
     write_build(dist, build="feedfacefeedface")
     check_new = c.get("/admin/api/shell")
-    assert check_new.headers["x-act-ci-build"] == "feedfacefeedface"
+    assert check_new.headers["x-konro-build"] == "feedfacefeedface"
 
 
 def test_unexpected_errors_carry_the_build_id(test_settings: Settings, tmp_path,
@@ -519,11 +519,11 @@ def test_unexpected_errors_carry_the_build_id(test_settings: Settings, tmp_path,
     resp = TestClient(app, raise_server_exceptions=False).get("/admin/api/shell")
     assert resp.status_code == 500
     assert resp.json() == {"detail": "Internal server error", "code": "internal_error"}
-    assert resp.headers["x-act-ci-build"] == BUILD_ID
+    assert resp.headers["x-konro-build"] == BUILD_ID
 
 
 def test_no_build_header_without_a_build(api: TestClient) -> None:
-    assert "x-act-ci-build" not in api.get("/admin/api/shell").headers
+    assert "x-konro-build" not in api.get("/admin/api/shell").headers
 
 
 # ---- /shell: the same numbers as the old pages' sidebar ----

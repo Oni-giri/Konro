@@ -1,5 +1,5 @@
 // The full-page message when there's nothing to keep (lib/auth.ts): a page's first load found the
-// login ended (401 login_required), or this connection may not use Act-CI (403 access_refused).
+// login ended (401 login_required), or this connection may not use Konro (403 access_refused).
 // It replaces every page. For access_refused it also clears the query cache: no data stays in
 // memory. "Try again" (and showing or focusing the tab, see lib/session.ts) checks again.
 
@@ -25,7 +25,7 @@ export function BlockedPage({ block }: { block: AppBlock }) {
       <div className="om-page-col" role="alert">
         {refused ? (
           <>
-            <h1>Act-CI refused this connection</h1>
+            <h1>Konro refused this connection</h1>
             <p>{block.message}</p>
           </>
         ) : (
@@ -41,7 +41,7 @@ export function BlockedPage({ block }: { block: AppBlock }) {
         )}
       </div>
       <div className="om-page-col">
-        <TryAgain still={refused ? "Act-CI still refuses this connection." : "You're still signed out. Sign in, then try again."} />
+        <TryAgain still={refused ? "Konro still refuses this connection." : "You're still signed out. Sign in, then try again."} />
       </div>
     </main>
   );

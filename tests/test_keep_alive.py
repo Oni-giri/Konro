@@ -4,7 +4,7 @@ WebKit (Safari, and Playwright's WebKit) doesn't retry a request it sent on a ke
 connection the server was closing at that moment: the request fails ("Load failed",
 "Connection terminated unexpectedly"). With uvicorn's default of 5 s, the runs list, which polls
 every 5 s while runs are active, sent its requests right at that edge, and a failed poll shows
-"Couldn't refresh: can't reach Act-CI". Chromium and Firefox retry such requests themselves.
+"Couldn't refresh: can't reach Konro". Chromium and Firefox retry such requests themselves.
 """
 
 from __future__ import annotations

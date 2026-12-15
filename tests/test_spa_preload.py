@@ -269,8 +269,8 @@ def test_only_chromium_reuses_fetch_preloads(ua, reuses: bool) -> None:
 
 
 def early_script(resp) -> list[tuple[str, str]]:
-    """The early scripts in index.html: (src, data-act-ci-reads)."""
-    return re.findall(r'<script src="([^"]+)" data-act-ci-reads="([^"]*)"></script>', resp.text)
+    """The early scripts in index.html: (src, data-konro-reads)."""
+    return re.findall(r'<script src="([^"]+)" data-konro-reads="([^"]*)"></script>', resp.text)
 
 
 @pytest.mark.parametrize("ua", [FIREFOX_UA, SAFARI_UA, IOS_CHROME_UA, None])

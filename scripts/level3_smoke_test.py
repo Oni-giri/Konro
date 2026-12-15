@@ -416,7 +416,7 @@ def _check_pages(build_id: str, page_patterns: list[str], run_id: str, repo_id: 
         low = {k.lower(): v for k, v in headers.items()}
         assert code == 200, f"{path}: {code}"
         assert low.get("content-type", "").startswith("text/html"), (path, low)
-        assert low.get("x-act-ci-build") == build_id, (path, low.get("x-act-ci-build"), build_id)
+        assert low.get("x-konro-build") == build_id, (path, low.get("x-konro-build"), build_id)
         assert '<div id="root">' in html and f'content="{build_id}"' in html, path
     # An unknown page: the app's "Page not found" page, with a 404 status.
     code, html, _ = _http("GET", "/no-such-page-level3", headers=PAGE_ACCEPT)

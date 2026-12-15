@@ -143,7 +143,7 @@ export function pollFailureCount(queryKey: QueryKey): number {
 /**
  * Makes a query poll: every `every` ms (or a function of the data, e.g. faster while a run is
  * active). Polling pauses while the tab is hidden and refreshes as soon as it's visible again,
- * waits longer after errors (up to 30 s), stops once Act-CI says it doesn't exist (isFinalAnswer),
+ * waits longer after errors (up to 30 s), stops once Konro says it doesn't exist (isFinalAnswer),
  * and keeps showing the cached data when a refresh fails (see refreshError).
  */
 export function polling<TOptions extends { queryKey: QueryKey; queryFn?: unknown }>(
@@ -240,10 +240,10 @@ export function shouldRetry(failureCount: number, error: unknown): boolean {
 }
 
 /**
- * Act-CI itself said the thing doesn't exist (a deleted or unknown run or repository): its JSON
+ * Konro itself said the thing doesn't exist (a deleted or unknown run or repository): its JSON
  * error with code "not_found". Asking again won't change it, so a page mounting on it shows it
  * without asking again, and polling stops (Try again, focus or a new visit still ask). A 404
- * without that code isn't final: it may be a proxy's while Act-CI restarts, so polling goes on.
+ * without that code isn't final: it may be a proxy's while Konro restarts, so polling goes on.
  */
 export function isFinalAnswer(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "not_found";

@@ -110,9 +110,9 @@ describe("apiRequest", () => {
 
   it("notices a new server build", async () => {
     resetBuildState("aaa");
-    await apiRequest("/shell", {}, deps(json({}, { headers: { "X-Act-CI-Build": "aaa" } })));
+    await apiRequest("/shell", {}, deps(json({}, { headers: { "X-Konro-Build": "aaa" } })));
     expect(buildChanged()).toBe(false);
-    await apiRequest("/shell", {}, deps(json({}, { headers: { "X-Act-CI-Build": "bbb" } })));
+    await apiRequest("/shell", {}, deps(json({}, { headers: { "X-Konro-Build": "bbb" } })));
     expect(buildChanged()).toBe(true);
   });
 

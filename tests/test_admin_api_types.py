@@ -28,7 +28,7 @@ def test_the_schema_has_admin_api_routes_only_and_its_own_error_shape() -> None:
     schema = admin_openapi()
     assert schema["paths"]
     assert all(path.startswith("/admin/api/") for path in schema["paths"])
-    assert schema["info"] == {"title": "Act-CI admin API", "version": "1"}
+    assert schema["info"] == {"title": "Konro admin API", "version": "1"}
     names = set(schema["components"]["schemas"])
     # FastAPI's default 422 body isn't what /admin/api sends.
     assert not names & {"HTTPValidationError", "ValidationError"}

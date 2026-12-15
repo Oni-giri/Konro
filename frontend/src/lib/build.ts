@@ -1,10 +1,10 @@
 // Which build of the app this tab is running, and whether the server has a newer one.
 //
-// The server writes the build ID into index.html (<meta name="act-ci-build">) and sends it with
-// every /admin/api response (X-Act-CI-Build). When they differ, the next navigation loads the
+// The server writes the build ID into index.html (<meta name="konro-build">) and sends it with
+// every /admin/api response (X-Konro-Build). When they differ, the next navigation loads the
 // whole page, so an open tab never mixes old code with a new server.
 
-export const BUILD_HEADER = "X-Act-CI-Build";
+export const BUILD_HEADER = "X-Konro-Build";
 
 let loaded: string | null | undefined;
 let server: string | null = null;
@@ -14,7 +14,7 @@ export function loadedBuildId(): string | null {
     loaded =
       typeof document === "undefined"
         ? null
-        : (document.querySelector('meta[name="act-ci-build"]')?.getAttribute("content") ?? null);
+        : (document.querySelector('meta[name="konro-build"]')?.getAttribute("content") ?? null);
   }
   return loaded;
 }
@@ -34,7 +34,7 @@ export function resetBuildState(loadedId: string | null, serverId: string | null
   server = serverId;
 }
 
-const CHUNK_RELOAD_KEY = "act-ci:chunk-reload";
+const CHUNK_RELOAD_KEY = "konro:chunk-reload";
 
 /** True for the errors browsers raise when a lazily loaded file is missing, as after an upgrade. */
 export function isChunkLoadError(error: unknown): boolean {
@@ -46,9 +46,9 @@ export function isChunkLoadError(error: unknown): boolean {
 
 /**
  * Why a code file didn't load:
- * - "offline": the browser is offline, or Act-CI can't be reached. A reload would only show the
+ * - "offline": the browser is offline, or Konro can't be reached. A reload would only show the
  *   browser's own error page, so the app stays and tries again when the connection is back.
- * - "new-build": Act-CI was upgraded (the server has another build), or it can't say (a login
+ * - "new-build": Konro was upgraded (the server has another build), or it can't say (a login
  *   proxy's redirect): only loading the whole page gets the new files.
  * - "same-build": the server still has this build, so the file is there: loading it again works.
  */
@@ -80,7 +80,7 @@ export async function chunkFailureCause(deps: ChunkCheckDeps = chunkCheckDeps): 
   return id !== null && mine !== null && id === mine ? "same-build" : "new-build";
 }
 
-/** True when Act-CI answers at all (HEAD of the start page): the browser can reach it again. */
+/** True when Konro answers at all (HEAD of the start page): the browser can reach it again. */
 export async function serverAnswers(deps: ChunkCheckDeps = chunkCheckDeps): Promise<boolean> {
   if (!deps.online()) return false;
   try {

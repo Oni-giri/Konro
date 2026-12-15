@@ -353,7 +353,7 @@ GLIBC = platform.libc_ver()[0] == "glibc"
 
 
 def test_server_process_serves_seeds_grows_and_reports_its_own_memory(tmp_path: Path) -> None:
-    """Act-CI in its own process: the harness drives it over the control pipe and reads its RSS."""
+    """Konro in its own process: the harness drives it over the control pipe and reads its RSS."""
     from scripts.ui_bench.process import ServerProcess
 
     # A factory that prints to stdout must not break the control pipe.

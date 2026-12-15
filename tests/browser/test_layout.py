@@ -243,9 +243,9 @@ def test_the_refused_page_fills_the_window(layout_app: LiveApp, open_page: Any, 
     page, watch = open_page("about:blank", viewport=viewport, wait=None)
     page.route("**/admin/api/**", lambda route: route.fulfill(
         status=403, content_type="application/json",
-        body=json.dumps({"detail": "This address may not use Act-CI.", "code": "access_refused"})))
+        body=json.dumps({"detail": "This address may not use Konro.", "code": "access_refused"})))
     page.goto(f"{layout_app.url}/runs")
-    page.get_by_role("heading", name="Act-CI refused this connection").wait_for()
+    page.get_by_role("heading", name="Konro refused this connection").wait_for()
     assert page.evaluate("document.body.getBoundingClientRect().height") >= viewport["height"]
     # The refusals are what this test asks for.
     watch.errors[:] = [e for e in watch.errors if "403" not in e]

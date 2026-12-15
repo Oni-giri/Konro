@@ -32,7 +32,7 @@ describe("computeBuildId", () => {
 describe("addBuildMeta", () => {
   it("adds the meta tag after the charset", () => {
     expect(addBuildMeta('<head><meta charset="utf-8"></head>', "abc1")).toBe(
-      '<head><meta charset="utf-8">\n  <meta name="act-ci-build" content="abc1"></head>',
+      '<head><meta charset="utf-8">\n  <meta name="konro-build" content="abc1"></head>',
     );
     expect(() => addBuildMeta('<meta charset="utf-8">', '"><script>')).toThrow();
     expect(() => addBuildMeta("<head></head>", "abc")).toThrow();

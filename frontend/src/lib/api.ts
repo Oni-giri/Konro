@@ -1,7 +1,7 @@
 // The only code that talks to /admin/api. Pages never call it directly; they use the data hooks
 // in data.ts (rule 6 of the frontend plan).
 //
-// - Every response's X-Act-CI-Build is noted (build.ts), errors included, so an old tab loads the
+// - Every response's X-Konro-Build is noted (build.ts), errors included, so an old tab loads the
 //   new app at its next navigation (buildWatch.ts).
 // - Actions (POST, PUT, DELETE) send X-CSRF-Token. The token comes from GET /session and is kept
 //   in memory only (never in the query cache). When the server answers 403 csrf_invalid (the token
@@ -36,7 +36,7 @@ export const CSRF_HEADER = "X-CSRF-Token";
 export const CSRF_INVALID = "csrf_invalid";
 export const ORIGIN_REJECTED = "origin_rejected";
 export const SIGNING_OUT = "signing_out";
-/** A successful answer that isn't the JSON Act-CI sends: a proxy's web page, or a cut-off body. */
+/** A successful answer that isn't the JSON Konro sends: a proxy's web page, or a cut-off body. */
 export const NOT_JSON = "not_json";
 
 // ---- Types generated from the server's schema (src/api/types.ts) ----
@@ -113,7 +113,7 @@ export interface ApiDeps {
 
 export const LOGIN_REDIRECT = "login_redirect";
 export const LOGIN_REQUIRED_MESSAGE = "Admin login required";
-export const LOGIN_RELOAD_KEY = "act-ci:login-redirect-reload";
+export const LOGIN_RELOAD_KEY = "konro:login-redirect-reload";
 export const LOGIN_RELOAD_INTERVAL_MS = 30_000;
 
 /**
@@ -257,7 +257,7 @@ async function readResponse<T>({ response, ticket }: Sent, method: string, init:
       0,
       reloading
         ? "Your login has expired. Reloading the page so you can sign in again."
-        : "Act-CI's address answered with a redirect, usually to a login page. Reload the page to sign in again.",
+        : "Konro's address answered with a redirect, usually to a login page. Reload the page to sign in again.",
       LOGIN_REDIRECT,
     );
   }
@@ -271,7 +271,7 @@ async function readResponse<T>({ response, ticket }: Sent, method: string, init:
 }
 
 /**
- * The body's JSON. A 200 that isn't JSON comes from something in front of Act-CI (a proxy's login
+ * The body's JSON. A 200 that isn't JSON comes from something in front of Konro (a proxy's login
  * or error page) or was cut off: say so in plain words, never the parser's message.
  */
 async function readJson(response: Response): Promise<unknown> {
@@ -285,8 +285,8 @@ async function readJson(response: Response): Promise<unknown> {
     throw new ApiError(
       response.status,
       page
-        ? "Act-CI's address answered with a web page instead of Act-CI's data, often a proxy's login page. Reload the page to sign in again, then try again."
-        : "Act-CI's answer couldn't be read: it may have been cut off on the way. Try again.",
+        ? "Konro's address answered with a web page instead of Konro's data, often a proxy's login page. Reload the page to sign in again, then try again."
+        : "Konro's answer couldn't be read: it may have been cut off on the way. Try again.",
       NOT_JSON,
     );
   }

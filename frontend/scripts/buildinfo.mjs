@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 
 export const MANIFEST_NAME = "build-manifest.json";
-export const BUILD_META = "act-ci-build";
+export const BUILD_META = "konro-build";
 export const COMPRESSIBLE = /\.(js|css)$/;
 
 /**
@@ -65,7 +65,7 @@ export function computeBuildId(files) {
 }
 
 /**
- * Adds <meta name="act-ci-build"> after <meta charset>, so the app knows which build it is.
+ * Adds <meta name="konro-build"> after <meta charset>, so the app knows which build it is.
  * @param {string} html
  * @param {string} buildId
  */

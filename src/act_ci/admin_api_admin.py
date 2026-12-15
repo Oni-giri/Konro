@@ -121,7 +121,7 @@ def admin_tokens(request: Request) -> AdminTokens:
 
 @admin_pages_router.post("/tokens", response_model=AdminCreatedToken, status_code=201)
 def admin_create_token(body: AdminTokenCreate, request: Request) -> AdminCreatedToken:
-    """Create a token. Its value is in this response only: Act-CI keeps only its hash."""
+    """Create a token. Its value is in this response only: Konro keeps only its hash."""
     svc = _service(request)
     # Check the limits first, so a bad value creates nothing.
     svc.clean_queue_limits(body.max_active_runs, body.queue_priority)
