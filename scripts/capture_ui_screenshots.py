@@ -6,13 +6,13 @@ run with live logs and the Repositories edit form, at 1440 px and 390 px wide, i
 Writes the PNGs and ``summary.html`` (a grid of every shot, with problems found: sideways scroll,
 browser console errors) to ``--out``.
 
-Safe to run anywhere: Act-CI runs inside this process with temporary data and the UI speed
+Safe to run anywhere: Konro runs inside this process with temporary data and the UI speed
 harness's realistic test data (``scripts/ui_bench/seed.py``), on a free 127.0.0.1 port, with the
 runner off and Docker pointed at a socket that doesn't exist. Needs Playwright with Chromium and a
 React build (``frontend/dist``, or ``--build``):
 
     unset DOCKER_HOST
-    PYTHONPATH=src:. python scripts/capture_ui_screenshots.py --out /tmp/actci-ui-screenshots
+    PYTHONPATH=src:. python scripts/capture_ui_screenshots.py --out /tmp/konro-ui-screenshots
 """
 
 from __future__ import annotations
@@ -126,7 +126,7 @@ def write_summary(out: Path, shots: list[dict]) -> Path:
     head = "".join(f"<th>{v} {t}</th>" for v, t in columns)
     problems = sum(1 for s in shots if s["problems"])
     page = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Act-CI screenshots</title>
+<html lang="en"><head><meta charset="utf-8"><title>Konro screenshots</title>
 <style>
 body {{ font: 14px system-ui, sans-serif; margin: 16px; }}
 table {{ border-collapse: collapse; }}
@@ -135,7 +135,7 @@ img {{ width: 260px; max-height: 420px; object-fit: cover; object-position: top;
 .meta {{ font-size: 12px; color: #555; max-width: 260px; }}
 .meta ul {{ color: #b00; margin: 4px 0; padding-left: 16px; }}
 </style></head><body>
-<h1>Act-CI screenshots</h1>
+<h1>Konro screenshots</h1>
 <p>{len(shots)} shots; {problems} with problems. Click a shot for full size.</p>
 <table><tr><th>Page</th>{head}</tr>
 {chr(10).join(rows)}
@@ -148,13 +148,13 @@ img {{ width: 260px; max-height: 420px; object-fit: cover; object-position: top;
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--out", type=Path, default=Path("/tmp/actci-ui-screenshots"))
+    parser.add_argument("--out", type=Path, default=Path("/tmp/konro-ui-screenshots"))
     parser.add_argument("--build", type=Path, help="React build folder (default: static/app, else frontend/dist)")
     args = parser.parse_args(argv)
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="act-ci-shots-") as td:
+    with tempfile.TemporaryDirectory(prefix="konro-shots-") as td:
         settings = dataclasses.replace(bench_settings(Path(td) / "data"), admin_password_env=PASSWORD)
         app = create_app(settings)
         build_id = serve_build(app, find_build(args.build))

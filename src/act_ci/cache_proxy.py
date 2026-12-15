@@ -10,19 +10,19 @@ the web app, and nothing else:
 - The web app isn't on the jobs network, so it can't find the proxy's address itself. The proxy
   writes it to the folder, and the web app gives jobs a URL with that address.
 
-Run it with ``act-ci-cache-proxy``. Settings:
+Run it with ``konro-cache-proxy``. Settings:
 
-- ``ACT_CI_CACHE_DIR``: the shared folder (default ``/var/run/actci-cache``).
-- ``ACT_CI_CACHE_SLOT``: the slot it serves, from 0 (default 0).
-- ``ACT_CI_CACHE_PROXY_PORT``: the port it listens on (default 8756).
-- ``ACT_CI_CACHE_PROXY_ADDRESS``: the IPv4 address jobs should use, if the detected one is wrong.
+- ``KONRO_CACHE_DIR``: the shared folder (default ``/var/run/actci-cache``).
+- ``KONRO_CACHE_SLOT``: the slot it serves, from 0 (default 0).
+- ``KONRO_CACHE_PROXY_PORT``: the port it listens on (default 8756).
+- ``KONRO_CACHE_PROXY_ADDRESS``: the IPv4 address jobs should use, if the detected one is wrong.
 
-The same proxy also lets jobs upload artifacts (ACT-36). Run it with ``act-ci-artifact-proxy``:
+The same proxy also lets jobs upload artifacts (ACT-36). Run it with ``konro-artifact-proxy``:
 it uses ``slot-<n>-artifacts.sock`` and ``slot-<n>-artifacts.address`` in the same folder, where
 the web app passes connections on to act's artifact server for that slot (see
-artifact_relay.py). Settings: ``ACT_CI_CACHE_DIR`` (the shared folder),
-``ACT_CI_ARTIFACT_PROXY_SLOT`` (default 0), ``ACT_CI_ARTIFACT_PROXY_PORT`` (default 8757) and
-``ACT_CI_ARTIFACT_PROXY_ADDRESS``.
+artifact_relay.py). Settings: ``KONRO_CACHE_DIR`` (the shared folder),
+``KONRO_ARTIFACT_PROXY_SLOT`` (default 0), ``KONRO_ARTIFACT_PROXY_PORT`` (default 8757) and
+``KONRO_ARTIFACT_PROXY_ADDRESS``.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ import socket
 from pathlib import Path
 
 from act_ci.admin_access import default_gateways
+from act_ci.env import env_setting
 
 logger = logging.getLogger("act_ci.cache_proxy")
 
@@ -154,7 +155,7 @@ class CacheProxy:
             address = configured or detect_address()
             if address is None:
                 logger.warning(
-                    "Can't find this container's address. Set ACT_CI_%s_PROXY_ADDRESS.",
+                    "Can't find this container's address. Set KONRO_%s_PROXY_ADDRESS.",
                     "CACHE" if self.kind == CACHE else "ARTIFACT",
                 )
             else:
@@ -191,34 +192,34 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
 
 
 def main() -> None:
-    _main(CACHE, "ACT_CI_CACHE_SLOT", "ACT_CI_CACHE_PROXY_PORT", "ACT_CI_CACHE_PROXY_ADDRESS")
+    _main(CACHE, "CACHE_SLOT", "CACHE_PROXY_PORT", "CACHE_PROXY_ADDRESS")
 
 
 def artifact_main() -> None:
-    """``act-ci-artifact-proxy``: lets jobs upload artifacts to act's artifact server (ACT-36)."""
+    """``konro-artifact-proxy``: lets jobs upload artifacts to act's artifact server (ACT-36)."""
     _main(
         ARTIFACTS,
-        "ACT_CI_ARTIFACT_PROXY_SLOT",
-        "ACT_CI_ARTIFACT_PROXY_PORT",
-        "ACT_CI_ARTIFACT_PROXY_ADDRESS",
+        "ARTIFACT_PROXY_SLOT",
+        "ARTIFACT_PROXY_PORT",
+        "ARTIFACT_PROXY_ADDRESS",
     )
 
 
 def proxy_from_env(
     kind: str, slot_var: str, port_var: str, address_var: str
 ) -> tuple[CacheProxy, str | None]:
-    folder = Path(os.environ.get("ACT_CI_CACHE_DIR", "").strip() or DEFAULT_DIR)
+    folder = Path(env_setting("CACHE_DIR", "").strip() or DEFAULT_DIR)
     default_port = DEFAULT_PORT if kind == CACHE else DEFAULT_ARTIFACT_PORT
-    slot_index = int(os.environ.get(slot_var, "").strip() or 0)
-    port = int(os.environ.get(port_var, "").strip() or default_port)
-    raw = os.environ.get(address_var, "").strip()
+    slot_index = int(env_setting(slot_var, "").strip() or 0)
+    port = int(env_setting(port_var, "").strip() or default_port)
+    raw = env_setting(address_var, "").strip()
     configured = None
     if raw:
         if parse_address(f"{raw}:{port}") is None:
-            raise SystemExit(f"{address_var} must be an IPv4 address jobs can reach.")
+            raise SystemExit(f"KONRO_{address_var} must be an IPv4 address jobs can reach.")
         configured = raw
     if slot_index < 0 or not 0 < port < 65536:
-        raise SystemExit(f"{slot_var} or {port_var} isn't valid.")
+        raise SystemExit(f"KONRO_{slot_var} or KONRO_{port_var} isn't valid.")
     return CacheProxy(folder, slot_index, port, kind), configured
 
 

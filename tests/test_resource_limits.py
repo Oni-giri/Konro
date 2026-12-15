@@ -169,7 +169,7 @@ def test_mcp_get_and_set_limits(tmp_path: Path) -> None:
         assert denied["error"]["data"]["http_status"] == 403
         too_big = _mcp(client, op, "set_resource_limits", {"repo": "app", "ram_mb": 99999})
         assert too_big["error"]["data"]["http_status"] == 422
-        assert "ACT_CI_RAM_BUDGET_MB" in too_big["error"]["message"]
+        assert "KONRO_RAM_BUDGET_MB" in too_big["error"]["message"]
         bad = _mcp(client, op, "set_resource_limits", {"repo": "app", "memory": 512})
         assert bad["error"]["data"]["http_status"] == 422
 

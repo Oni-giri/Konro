@@ -1,6 +1,6 @@
-"""Backups of the Act-CI database, and restoring them (ACT-40).
+"""Backups of the Konro database, and restoring them (ACT-40).
 
-A backup is a .tar.gz file with two entries: ``manifest.json`` (Act-CI version, schema version,
+A backup is a .tar.gz file with two entries: ``manifest.json`` (Konro version, schema version,
 time, a checksum of the database and a one-way ID of the master key) and ``act_ci.db``, a
 consistent copy of the database made with ``VACUUM INTO`` (safe while runs are writing).
 
@@ -97,7 +97,7 @@ def _iso(dt: datetime) -> str:
 
 def backup_file_name(now: datetime | None = None) -> str:
     stamp = (now or _utc_now()).strftime("%Y%m%dT%H%M%SZ")
-    return f"act-ci-backup-{stamp}.tar.gz"
+    return f"konro-backup-{stamp}.tar.gz"
 
 
 def _format_bytes(n: int) -> str:
@@ -115,7 +115,7 @@ def _format_bytes(n: int) -> str:
 def master_key_location(data_dir: Path, env_key: str | None) -> str:
     """Where this server's master key is, as shown to the admin."""
     if env_key and len(env_key.strip()) >= 16:
-        return "the ACT_CI_MASTER_KEY setting"
+        return "the KONRO_MASTER_KEY setting"
     return str(data_dir / "master.key")
 
 
@@ -129,13 +129,13 @@ def load_existing_secret_box(data_dir: Path, env_key: str | None) -> SecretBox |
     return None
 
 
-# ---- Data folder lock: tells a restore that Act-CI is running ----
+# ---- Data folder lock: tells a restore that Konro is running ----
 
 
 def hold_data_dir_lock(data_dir: Path) -> IO[bytes] | None:
     """Take a shared lock on the data folder for as long as the returned file stays open.
 
-    Any number of Act-CI processes can hold it; a restore needs it alone.
+    Any number of Konro processes can hold it; a restore needs it alone.
     """
     try:
         handle = open(data_dir / LOCK_FILE_NAME, "a+b")  # noqa: SIM115 - kept open on purpose
@@ -146,7 +146,7 @@ def hold_data_dir_lock(data_dir: Path) -> IO[bytes] | None:
     except BlockingIOError:
         handle.close()
         raise RuntimeError(
-            f"A restore is running on {data_dir}. Start Act-CI again when it has finished."
+            f"A restore is running on {data_dir}. Start Konro again when it has finished."
         ) from None
     except OSError:
         handle.close()
@@ -162,7 +162,7 @@ def _exclusive_data_dir_lock(data_dir: Path) -> Iterator[None]:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise BackupError(
-                f"Act-CI is running with the data folder {data_dir}. Stop it first "
+                f"Konro is running with the data folder {data_dir}. Stop it first "
                 "(for example `docker compose stop web`), then restore. Nothing was changed."
             ) from None
         yield
@@ -183,13 +183,13 @@ def _schema_versions(conn: sqlite3.Connection) -> list[int]:
     try:
         rows = conn.execute("SELECT version FROM schema_migrations").fetchall()
     except sqlite3.DatabaseError as exc:
-        raise BackupError(f"The database has no Act-CI schema ({exc}).") from exc
+        raise BackupError(f"The database has no Konro schema ({exc}).") from exc
     return sorted(int(r[0]) for r in rows)
 
 
 @lru_cache(maxsize=1)
 def known_schema_versions() -> frozenset[int]:
-    """The schema versions this version of Act-CI creates (its migrations)."""
+    """The schema versions this version of Konro creates (its migrations)."""
     from act_ci.db import Database
 
     with tempfile.TemporaryDirectory(prefix="act-ci-schema-") as tmp:
@@ -367,12 +367,12 @@ def write_backup(
     """
     db_path = data_dir / DB_NAME
     if not db_path.is_file():
-        raise BackupError(f"There's no Act-CI database at {db_path}.")
+        raise BackupError(f"There's no Konro database at {db_path}.")
     box = load_existing_secret_box(data_dir, env_key)
     if box is None:
         raise BackupError(
-            f"No master key found: there's no {data_dir / 'master.key'} and ACT_CI_MASTER_KEY "
-            "isn't set. Backups are signed with the master key, so start Act-CI once (it makes "
+            f"No master key found: there's no {data_dir / 'master.key'} and KONRO_MASTER_KEY "
+            "isn't set. Backups are signed with the master key, so start Konro once (it makes "
             "one) or put the key in place, then make the backup."
         )
     size = _db_size_on_disk(db_path)
@@ -520,7 +520,7 @@ def _read_archive(
         raise BackupError(f"{archive} doesn't exist.") from None
     except (tarfile.TarError, OSError, EOFError, zlib.error):
         raise BackupError(
-            f"{archive} isn't an Act-CI backup (not a .tar.gz file). To restore a database "
+            f"{archive} isn't a Konro backup (not a .tar.gz file). To restore a database "
             "copied by hand, follow the manual steps in docs/vps.md."
         ) from None
     try:
@@ -546,8 +546,8 @@ def _read_archive(
                         raise BackupError("The backup has two databases.")
                     if manifest is None:
                         raise BackupError(
-                            f"{archive} has no manifest before its database, so it isn't an "
-                            "Act-CI backup made by `act_ci backup` or the admin page."
+                            f"{archive} has no manifest before its database, so it isn't a "
+                            "Konro backup made by `konro backup` or the admin page."
                         )
                     if member.size != manifest.get("database_bytes"):
                         raise BackupError(
@@ -569,8 +569,8 @@ def _read_archive(
         raise BackupError(f"The backup file is damaged ({exc.__class__.__name__}).") from None
     if manifest is None:
         raise BackupError(
-            f"{archive} has no manifest, so it isn't an Act-CI backup made by "
-            "`act_ci backup` or the admin page."
+            f"{archive} has no manifest, so it isn't a Konro backup made by "
+            "`konro backup` or the admin page."
         )
     if db_file is None:
         raise BackupError("The backup has no database.")
@@ -579,28 +579,28 @@ def _read_archive(
 
 def _check_format(manifest: dict[str, Any]) -> None:
     if manifest.get("format") != FORMAT:
-        raise BackupError("The file isn't an Act-CI backup (unknown format).")
+        raise BackupError("The file isn't a Konro backup (unknown format).")
     version = manifest.get("format_version")
     if not isinstance(version, int) or version < 1:
         raise BackupError("The backup's format is too old or unknown, so it can't be restored.")
     if version > FORMAT_VERSION:
         made_by = manifest.get("act_ci_version", "an unknown version")
         raise BackupError(
-            f"The backup was made by a newer Act-CI ({made_by}). Update Act-CI to at least "
+            f"The backup was made by a newer Konro ({made_by}). Update Konro to at least "
             "that version, then restore."
         )
 
 
 def _check_manifest(manifest: dict[str, Any], db_file: Path, sha256: str) -> None:
     if manifest.get("format") != FORMAT:
-        raise BackupError("The file isn't an Act-CI backup (unknown format).")
+        raise BackupError("The file isn't a Konro backup (unknown format).")
     version = manifest.get("format_version")
     if not isinstance(version, int) or version < 1:
         raise BackupError("The backup's format is too old or unknown, so it can't be restored.")
     made_by = manifest.get("act_ci_version", "an unknown version")
     if version > FORMAT_VERSION:
         raise BackupError(
-            f"The backup was made by a newer Act-CI ({made_by}). Update Act-CI to at least "
+            f"The backup was made by a newer Konro ({made_by}). Update Konro to at least "
             "that version, then restore."
         )
     if manifest.get("database") != DB_NAME:
@@ -620,8 +620,8 @@ def _check_signature(manifest: dict[str, Any], box: SecretBox, key_location: str
     mac = manifest.get(MAC_FIELD)
     if not isinstance(mac, str) or not mac:
         raise BackupError(
-            "The backup isn't signed, so Act-CI can't check that nobody changed it. Make a new "
-            "backup with this version of Act-CI. Nothing was changed."
+            "The backup isn't signed, so Konro can't check that nobody changed it. Make a new "
+            "backup with this version of Konro. Nothing was changed."
         )
     fingerprint = manifest.get("master_key_fingerprint")
     if isinstance(fingerprint, str) and fingerprint:
@@ -655,15 +655,15 @@ def _check_schema(versions: list[int], manifest: dict[str, Any]) -> None:
     if unknown:
         made_by = manifest.get("act_ci_version", "an unknown version")
         raise BackupError(
-            f"The backup was made by a newer Act-CI ({made_by}, schema version "
+            f"The backup was made by a newer Konro ({made_by}, schema version "
             f"{max(versions)}), and this version ({__version__}) doesn't know its database "
-            f"changes {unknown}. Update Act-CI to at least {made_by}, then restore."
+            f"changes {unknown}. Update Konro to at least {made_by}, then restore."
         )
 
 
 @lru_cache(maxsize=1)
 def _known_schema_objects() -> frozenset[tuple[str, str]]:
-    """The triggers and views this version of Act-CI creates."""
+    """The triggers and views this version of Konro creates."""
     from act_ci.db import Database
 
     with tempfile.TemporaryDirectory(prefix="act-ci-schema-") as tmp:
@@ -684,7 +684,7 @@ def _schema_objects(conn: sqlite3.Connection) -> frozenset[tuple[str, str]]:
 
 
 def _check_schema_objects(db_file: Path) -> None:
-    """Refuse triggers and views Act-CI doesn't make: they would run inside the live app."""
+    """Refuse triggers and views Konro doesn't make: they would run inside the live app."""
     try:
         conn = _connect(db_file)
         try:
@@ -696,7 +696,7 @@ def _check_schema_objects(db_file: Path) -> None:
     if extra:
         kind, name = extra[0]
         raise BackupError(
-            f"The backup's database has a {kind} Act-CI doesn't make ({name!r}). "
+            f"The backup's database has a {kind} Konro doesn't make ({name!r}). "
             "Nothing was changed."
         )
 
@@ -718,7 +718,7 @@ def _wrong_key(key_location: str) -> BackupError:
     return BackupError(
         f"The master key in {key_location} can't decrypt this backup's secrets: it was made "
         "with another master key. Put that key in place (the master.key file, or "
-        "ACT_CI_MASTER_KEY), then restore again. Nothing was changed."
+        "KONRO_MASTER_KEY), then restore again. Nothing was changed."
     )
 
 
@@ -749,7 +749,7 @@ def _migrate_copy(db_file: Path) -> None:
     try:
         Database(db_file)
     except sqlite3.Error as exc:
-        raise BackupError(f"This version of Act-CI can't open the backup's database ({exc}).") from None
+        raise BackupError(f"This version of Konro can't open the backup's database ({exc}).") from None
     conn = _connect(db_file)
     try:
         conn.execute("PRAGMA journal_mode=DELETE;")
@@ -801,7 +801,7 @@ def restore_backup(archive: Path, data_dir: Path, *, env_key: str | None) -> dic
         if box is None:
             raise BackupError(
                 f"No master key found: there's no {data_dir / 'master.key'} and "
-                "ACT_CI_MASTER_KEY isn't set. Put the master key from the server the backup "
+                "KONRO_MASTER_KEY isn't set. Put the master key from the server the backup "
                 "was made on in place first. Nothing was changed."
             )
         work = _make_work_dir(data_dir, RESTORE_TEMP_PREFIX)
@@ -850,13 +850,17 @@ def restore_backup(archive: Path, data_dir: Path, *, env_key: str | None) -> dic
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m act_ci")
+    parser = argparse.ArgumentParser(
+        prog="konro",
+        description="Run GitHub Actions workflows with nektos/act. Run konro without arguments to start the server.",
+    )
+    parser.add_argument("--version", action="version", version=f"Konro {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     b = sub.add_parser(
         "backup",
         help="Write a consistent backup of the database (safe while runs are active).",
         description=(
-            "Write a backup of the Act-CI database. The master key is NOT included: "
+            "Write a backup of the Konro database. The master key is NOT included: "
             "back it up separately."
         ),
     )
@@ -867,9 +871,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     r = sub.add_parser(
         "restore",
-        help="Replace the database with a backup. Stop Act-CI first.",
+        help="Replace the database with a backup. Stop Konro first.",
         description=(
-            "Restore a backup made by `backup`. Act-CI must be stopped. The master key "
+            "Restore a backup made by `backup`. Konro must be stopped. The master key "
             "the backup was made with must already be in place."
         ),
     )
@@ -919,7 +923,7 @@ def _cli_backup(out: str, data_dir: Path, env_key: str | None, key_location: str
         raise
     record_backup_event(db_path, CLI_ACTOR, "backup.create", "ok")
     print(
-        f"Backup written to {where} (Act-CI {manifest['act_ci_version']}, schema "
+        f"Backup written to {where} (Konro {manifest['act_ci_version']}, schema "
         f"{manifest['schema_version']}).\n"
         f"The master key is NOT in the backup. Keep a copy of it somewhere safe: {key_location}.",
         file=sys.stderr,
@@ -931,7 +935,7 @@ def _cli_restore(path: Path, data_dir: Path, env_key: str | None) -> int:
     result = restore_backup(path, data_dir, env_key=env_key)
     lines = [
         f"Restored the backup from {result.get('created_at', '?')} "
-        f"(Act-CI {result.get('act_ci_version', '?')}) into {data_dir / DB_NAME}.",
+        f"(Konro {result.get('act_ci_version', '?')}) into {data_dir / DB_NAME}.",
     ]
     if result["previous_database"]:
         lines.append(
@@ -943,6 +947,6 @@ def _cli_restore(path: Path, data_dir: Path, env_key: str | None) -> int:
             f"{result['artifact_files_dropped']} kept artifact file(s) aren't in this data folder "
             "(backups don't include them), so they were removed from the run pages."
         )
-    lines.append("Start Act-CI again. Runs that were active when the backup was made show as failed.")
+    lines.append("Start Konro again. Runs that were active when the backup was made show as failed.")
     print("\n".join(lines), file=sys.stderr)
     return 0

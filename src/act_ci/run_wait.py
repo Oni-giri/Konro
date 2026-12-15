@@ -42,10 +42,10 @@ HINTS: dict[str, str] = {
         "Check again later with get_run_status or wait_for_run."
     ),
     "draining": (
-        "Act-CI is draining, so this queued run won't start until drain mode ends. "
+        "Konro is draining, so this queued run won't start until drain mode ends. "
         "Check again later."
     ),
-    "shutting_down": "Act-CI is shutting down. Check again after it restarts.",
+    "shutting_down": "Konro is shutting down. Check again after it restarts.",
 }
 
 PARTIAL_HINT = (

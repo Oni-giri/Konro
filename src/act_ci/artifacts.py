@@ -1,7 +1,7 @@
 """Keep the files a run uploads with ``actions/upload-artifact`` (ACT-36).
 
 act's artifact server writes uploads into the run's temporary folder, which is deleted when the
-run ends. When the run ends (passed, failed, cancelled or timed out), Act-CI copies them into
+run ends. When the run ends (passed, failed, cancelled or timed out), Konro copies them into
 ``<data dir>/artifacts/<run id>/`` and lists them in the database, so people can download them
 later.
 
@@ -48,6 +48,7 @@ from typing import IO, Any, Iterator
 
 from act_ci.config import Settings
 from act_ci.db import Database, utc_now_iso
+from act_ci.env import env_setting
 
 logger = logging.getLogger("act_ci.artifacts")
 
@@ -89,8 +90,8 @@ def _truthy(value: str | None) -> bool:
 
 
 def artifact_server_requested() -> bool:
-    """``ACT_CI_ARTIFACT_SERVER=1``: the admin asked for act's artifact server explicitly."""
-    return _truthy(os.environ.get("ACT_CI_ARTIFACT_SERVER"))
+    """``KONRO_ARTIFACT_SERVER=1``: the admin asked for act's artifact server explicitly."""
+    return _truthy(env_setting("ARTIFACT_SERVER"))
 
 
 def artifact_server_enabled(settings: Settings, *, untrusted: bool = False) -> bool:
@@ -104,7 +105,7 @@ def artifact_server_enabled(settings: Settings, *, untrusted: bool = False) -> b
 
 
 def upload_allowance(run_max_bytes: int) -> int:
-    """Bytes jobs may send to act's artifact server in one run (ACT_CI_ARTIFACTS_RUN_MAX_MB
+    """Bytes jobs may send to act's artifact server in one run (KONRO_ARTIFACTS_RUN_MAX_MB
     plus a little for the HTTP around the uploads)."""
     return run_max_bytes + UPLOAD_MARGIN_BYTES + run_max_bytes // 20
 
@@ -371,7 +372,7 @@ class ArtifactStore:
                     if result.bytes + extra > self.run_max_bytes:
                         raise _LimitReached(
                             f"Stopped at the limit of {_mb(self.run_max_bytes)} per run "
-                            "(ACT_CI_ARTIFACTS_RUN_MAX_MB)."
+                            "(KONRO_ARTIFACTS_RUN_MAX_MB)."
                         )
 
                 def make_room(extra: int) -> None:
@@ -384,7 +385,7 @@ class ArtifactStore:
                         if evicted is None:
                             raise _LimitReached(
                                 f"Stopped at the total limit of {_mb(self.total_max_bytes)} "
-                                "(ACT_CI_ARTIFACTS_MAX_MB)."
+                                "(KONRO_ARTIFACTS_MAX_MB)."
                             )
                         result.evicted_runs.append(evicted)
                         others = self.total_bytes()

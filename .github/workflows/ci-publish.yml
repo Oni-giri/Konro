@@ -1,4 +1,4 @@
-name: CI and Publish Multi-Arch Image
+name: CI and Publish Konro Multi-Arch Image
 
 on:
   push:
@@ -14,12 +14,22 @@ on:
 
 permissions:
   contents: read
-  packages: write
+
+env:
+  KONRO_IMAGE_REPO: ghcr.io/oni-giri/konro
+  KONRO_COMPAT_IMAGE_REPO: ghcr.io/oni-giri/act-ci
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release-guard:
     name: "Release Guard: Version & Duplicate Publish Check"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
@@ -48,7 +58,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 scripts/ci_release_guard.py check-not-published \
-            --image ghcr.io/oni-giri/act-ci \
+            --image "${KONRO_IMAGE_REPO}" --image "${KONRO_COMPAT_IMAGE_REPO}" \
             --version "${{ steps.ver.outputs.version }}" \
             --repo "${{ github.repository }}"
 
@@ -62,7 +72,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Act-CI and test dependencies
+      - name: Install Konro and test dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
@@ -124,14 +134,14 @@ jobs:
           done
       - name: Install Python dependencies and run Level 2 runner suite
         env:
-          ACT_CI_TEST_DOCKER_HOST: tcp://127.0.0.1:23750
-          ACT_CI_TEST_DOCKER_HOST_2: tcp://127.0.0.1:23751
-          ACT_CI_ACT_BINARY: /usr/local/bin/act
+          KONRO_TEST_DOCKER_HOST: tcp://127.0.0.1:23750
+          KONRO_TEST_DOCKER_HOST_2: tcp://127.0.0.1:23751
+          KONRO_ACT_BINARY: /usr/local/bin/act
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
           # Jobs run in nested containers, so use this machine's own address, not the Docker bridge.
-          ACT_CI_TEST_CACHE_ADDRESS="$(hostname -I | awk '{print $1}')" pytest -m "docker" -v -s
+          KONRO_TEST_CACHE_ADDRESS="$(hostname -I | awk '{print $1}')" pytest -m "docker" -v -s
       - name: Stop Level 2 DinD containers
         if: always()
         run: docker rm -f -v actci-test-dind actci-test-dind-2 || true
@@ -158,9 +168,11 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name != 'workflow_dispatch'
     needs: [release-guard, level1-tests, frontend, level2-and-level3-tests]
+    permissions:
+      contents: read
+      packages: write
     outputs:
-      digest: ${{ steps.build.outputs.digest }}
-      image_ref: ghcr.io/oni-giri/act-ci:${{ needs.release-guard.outputs.version }}@${{ steps.build.outputs.digest }}
+      image_ref: ${{ steps.verify.outputs.image_ref }}
     steps:
       - uses: actions/checkout@v4
       - name: Set up QEMU
@@ -178,17 +190,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 scripts/ci_release_guard.py check-not-published \
-            --image ghcr.io/oni-giri/act-ci \
+            --image "${KONRO_IMAGE_REPO}" --image "${KONRO_COMPAT_IMAGE_REPO}" \
             --version "${{ needs.release-guard.outputs.version }}" \
             --repo "${{ github.repository }}"
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/oni-giri/act-ci
+          images: |
+            ${{ env.KONRO_IMAGE_REPO }}
+            ${{ env.KONRO_COMPAT_IMAGE_REPO }}
           tags: |
             type=semver,pattern={{version}}
             type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.title=Konro
+            org.opencontainers.image.source=https://github.com/Oni-giri/Konro
       - name: Build and push multi-arch image
         id: build
         uses: docker/build-push-action@v6
@@ -198,12 +215,16 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-      - name: Verify multi-arch manifest list with imagetools inspect
+      - name: Verify both published multi-arch images
+        id: verify
+        env:
+          VERSION: ${{ needs.release-guard.outputs.version }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          echo "Published digest: ${{ steps.build.outputs.digest }}"
-          echo "Published image_ref: ghcr.io/oni-giri/act-ci:${{ needs.release-guard.outputs.version }}@${{ steps.build.outputs.digest }}"
-          docker buildx imagetools inspect "ghcr.io/oni-giri/act-ci@${{ steps.build.outputs.digest }}"
+          python3 scripts/ci_release_guard.py verify-image --digest "${DIGEST}" \
+            --ref "${KONRO_IMAGE_REPO}:${VERSION}" --ref "${KONRO_COMPAT_IMAGE_REPO}:${VERSION}"
           docker buildx imagetools inspect "docker:27.2.0-dind@sha256:d1d6d5265119696d8fa9b883f813953c560c5d87ea128a57681239b576f62997"
+          echo "image_ref=${KONRO_IMAGE_REPO}:${VERSION}@${DIGEST}" >> "${GITHUB_OUTPUT}"
 
   level4-umbrel-package-checks:
     name: "Level 4: Umbrel Package Static & Containerized umbrelOS Verification"
@@ -211,10 +232,10 @@ jobs:
     if: always() && needs.release-guard.result == 'success' && (inputs.only_level4 == 'true' || (needs.level1-tests.result == 'success' && needs.frontend.result == 'success' && needs.level2-and-level3-tests.result == 'success' && (needs.publish-multiarch.result == 'success' || needs.publish-multiarch.result == 'skipped')))
     needs: [release-guard, level1-tests, frontend, level2-and-level3-tests, publish-multiarch]
     steps:
-      - name: Check out Act-CI verification scripts
+      - name: Check out Konro verification scripts
         uses: actions/checkout@v4
         with:
-          path: act-ci-repo
+          path: konro-repo
       - name: Check out Umbrel store repository
         uses: actions/checkout@v4
         with:
@@ -226,6 +247,11 @@ jobs:
         with:
           repository: getumbrel/umbrel-apps
           path: umbrel-lint
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Umbrel Compose validation dependency
+        run: python3 -m pip install ./konro-repo PyYAML
       - name: Prepare newly built image, run official Umbrel linter, and validate compose
         id: target
         env:
@@ -238,7 +264,7 @@ jobs:
 
           if [[ -n "${PUBLISHED_IMAGE_REF}" ]]; then
             TARGET_IMAGE="${PUBLISHED_IMAGE_REF}"
-            python3 act-ci-repo/scripts/ci_release_guard.py patch-umbrel-package \
+            python3 konro-repo/scripts/ci_release_guard.py patch-umbrel-package \
               --package-dir store/yakitori-act-ci \
               --image "${TARGET_IMAGE}" \
               --version "${TARGET_VERSION}"
@@ -260,18 +286,18 @@ jobs:
               sleep 1
             done
 
-            LOCAL_TAG="127.0.0.1:5000/oni-giri/act-ci:level4-test"
+            LOCAL_TAG="127.0.0.1:5000/oni-giri/konro:level4-test"
             docker build \
               --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
               -t "${LOCAL_TAG}" \
-              act-ci-repo
+              konro-repo
             docker push "${LOCAL_TAG}"
             REPO_DIGEST="$(docker inspect --format '{{index .RepoDigests 0}}' "${LOCAL_TAG}")"
             DIGEST="${REPO_DIGEST##*@}"
             test -n "${DIGEST}"
             TARGET_IMAGE="${LOCAL_TAG}@${DIGEST}"
 
-            python3 act-ci-repo/scripts/ci_release_guard.py patch-umbrel-package \
+            python3 konro-repo/scripts/ci_release_guard.py patch-umbrel-package \
               --package-dir store/yakitori-act-ci \
               --image "${TARGET_IMAGE}" \
               --version "${TARGET_VERSION}"
@@ -312,7 +338,7 @@ jobs:
             fi
             sleep 2
           done
-          python3 act-ci-repo/scripts/level4_umbrelos_verify.py \
+          python3 konro-repo/scripts/level4_umbrelos_verify.py \
             --store-dir store \
             --expected-image "${{ steps.target.outputs.image_ref }}" \
             --expected-version "${{ needs.release-guard.outputs.version }}" \

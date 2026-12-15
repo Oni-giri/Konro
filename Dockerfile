@@ -13,6 +13,9 @@ FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1
 
 ARG TARGETARCH
 
+LABEL org.opencontainers.image.title="Konro" \
+      org.opencontainers.image.source="https://github.com/Oni-giri/Konro"
+
 # Pinned nektos/act v0.2.98 and static Docker CLI v27.5.1 with verified SHA-256 digests
 ENV ACT_VERSION=0.2.98 \
     ACT_SHA256_AMD64=d3344bd0810c04b000d2444030b08c90ab9fbf905bbe2c3e26298be00c620d65 \
@@ -83,4 +86,4 @@ EXPOSE 8080
 USER 1000:1000
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["act-ci"]
+CMD ["konro"]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install or update Act-CI's copy of the Omakase design system from one Omakase commit.
+"""Install or update Konro's copy of the Omakase design system from one Omakase commit.
 
     python3 scripts/update_omakase.py https://github.com/Oni-giri/omakase-design --ref v0.3.0
     python3 scripts/update_omakase.py ../omakase-design --ref v0.3.0
@@ -15,7 +15,7 @@ copy is byte-identical to that commit. It replaces two folders completely:
 
 Each folder gets a VERSION file, the same in both: "<version> (<repo url>@<commit>, <ref>)".
 Files from an older copy that aren't in the new one are removed. Running it twice with the same
-commit changes nothing. Never edit the copied files; put Act-CI's adjustments in its own CSS.
+commit changes nothing. Never edit the copied files; put Konro's adjustments in its own CSS.
 
 Left out to keep the repo and the wheel small: docs/screenshots (2 MB; see them in the Omakase
 repo at the commit in VERSION), the Tailwind token files, the build and test scripts, logos and

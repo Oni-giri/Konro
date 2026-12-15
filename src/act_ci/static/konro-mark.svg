@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 30 30">
+  <title>Konro</title>
+  <rect width="30" height="30" rx="8" fill="#18181B"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#FDE047" d="M10 9 11.5 6 M14.25 9 15.75 6 M18.5 9 20 6"/>
+    <path d="M5.75 12h18.5 M7.25 12l1.12 8.03A2 2 0 0 0 10.35 21.75h9.3a2 2 0 0 0 1.98-1.72L22.75 12 M10.75 21.75V24 M19.25 21.75V24"/>
+    <path d="m11.75 15 2.25 2-2.25 2 M15.75 19h2.75"/>
+  </g>
+</svg>

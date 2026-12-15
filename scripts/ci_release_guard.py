@@ -6,6 +6,7 @@ Subcommands:
                        and (when --tag is passed) match the release tag vX.Y.Z.
   check-not-published  Refuse to publish if the target version tag already exists
                        in GHCR or as a GitHub Release. Fails closed on errors.
+  verify-image         Verify published tags resolve to the build digest and both platforms.
   patch-umbrel-package Rewrite services.web.image (and optionally umbrel-app.yml
                        version) in a checked-out Umbrel package directory while
                        preserving comments and formatting.
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import os
 import re
 import subprocess
@@ -25,6 +27,8 @@ from typing import Callable, Sequence
 
 SEMVER_TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+)$")
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+RELEASE_PLATFORMS = {("linux", "amd64"), ("linux", "arm64")}
 
 CmdRunner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
@@ -84,13 +88,14 @@ def check_version(
     return py_ver
 
 
-def _is_registry_not_found(output: str) -> bool:
+def _is_registry_not_found(output: str, image_tag: str) -> bool:
     lower = output.lower()
     return (
-        "not found" in lower
-        or "manifest unknown" in lower
-        or "name unknown" in lower
-        or "no such manifest" in lower
+        lower in {"not found", "manifest unknown", "name unknown"}
+        or lower.endswith(f"{image_tag.lower()}: not found")
+        or lower.endswith(": manifest unknown")
+        or lower.endswith(": name unknown")
+        or lower.endswith(": no such manifest")
     )
 
 
@@ -101,27 +106,28 @@ def _is_gh_release_not_found(output: str) -> bool:
 
 def check_not_published(
     *,
-    image: str,
+    images: Sequence[str],
     version: str,
     repo: str | None = None,
     runner: CmdRunner = _default_runner,
 ) -> None:
-    if not SEMVER_RE.match(version):
+    if not SEMVER_RE.fullmatch(version):
         raise ValueError(f"Version '{version}' must be X.Y.Z semver")
 
-    image_tag = f"{image}:{version}"
-    inspect_res = runner(["docker", "buildx", "imagetools", "inspect", image_tag])
-    if inspect_res.returncode == 0:
-        raise RuntimeError(
-            f"Refusing to publish: {image_tag} already exists in the container registry. "
-            f"Bump the version and push a new tag instead of reusing v{version}."
-        )
-    combined = f"{inspect_res.stdout}\n{inspect_res.stderr}".strip()
-    if not _is_registry_not_found(combined):
-        raise RuntimeError(
-            f"Failed to verify whether {image_tag} already exists "
-            f"(exit {inspect_res.returncode}): {combined}"
-        )
+    for image in images:
+        image_tag = f"{image}:{version}"
+        inspect_res = runner(["docker", "buildx", "imagetools", "inspect", image_tag])
+        if inspect_res.returncode == 0:
+            raise RuntimeError(
+                f"Refusing to publish: {image_tag} already exists in the container registry. "
+                f"Bump the version and push a new tag instead of reusing v{version}."
+            )
+        combined = f"{inspect_res.stdout}\n{inspect_res.stderr}".strip()
+        if not _is_registry_not_found(combined, image_tag):
+            raise RuntimeError(
+                f"Failed to verify whether {image_tag} already exists "
+                f"(exit {inspect_res.returncode}): {combined}"
+            )
 
     if repo:
         tag = f"v{version}"
@@ -137,6 +143,32 @@ def check_not_published(
                 f"Failed to verify whether GitHub Release '{tag}' exists in {repo} "
                 f"(exit {rel_res.returncode}): {rel_combined}"
             )
+
+
+def verify_image(
+    ref: str, *, digest: str, runner: CmdRunner = _default_runner
+) -> None:
+    if not DIGEST_RE.fullmatch(digest):
+        raise ValueError("Expected a complete sha256 build digest")
+    result = runner([
+        "docker", "buildx", "imagetools", "inspect", ref,
+        "--format", "{{json .Manifest}}",
+    ])
+    if result.returncode:
+        raise RuntimeError(f"Could not inspect {ref}: {result.stderr.strip()}")
+
+    index = json.loads(result.stdout)
+    if index.get("digest") != digest:
+        raise RuntimeError(f"{ref} resolves to {index.get('digest')!r}, expected {digest}")
+    platforms = {
+        (platform.get("os"), platform.get("architecture"))
+        for manifest in index.get("manifests", [])
+        if (platform := manifest.get("platform"))
+    }
+    missing = RELEASE_PLATFORMS - platforms
+    if missing:
+        formatted = ", ".join("/".join(platform) for platform in sorted(missing))
+        raise RuntimeError(f"{ref} is missing the following platforms: {formatted}")
 
 
 def _replace_web_image_in_compose(raw_compose: str, image_ref: str) -> str:
@@ -249,7 +281,7 @@ def _write_github_output(path: Path, key: str, value: str) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Act-CI release guard and Level 4 helpers")
+    parser = argparse.ArgumentParser(description="Konro release guard and Level 4 helpers")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_ver = sub.add_parser("check-version", help="Validate package version and optional release tag")
@@ -266,9 +298,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         "check-not-published",
         help="Fail if version tag already exists in GHCR or GitHub Releases",
     )
-    p_pub.add_argument("--image", required=True, help="Container image repository (e.g. ghcr.io/oni-giri/act-ci)")
+    p_pub.add_argument(
+        "--image", action="append", required=True,
+        help="Container image repository (repeat for each destination)",
+    )
     p_pub.add_argument("--version", required=True, help="Semver version (e.g. 0.1.7)")
     p_pub.add_argument("--repo", default=None, help="GitHub owner/repo to check for existing Release")
+
+    p_verify = sub.add_parser("verify-image", help="Verify the multi-platform build at each published tag")
+    p_verify.add_argument("--ref", action="append", required=True, help="Published image reference")
+    p_verify.add_argument("--digest", required=True, help="Buildx output digest")
 
     p_patch = sub.add_parser(
         "patch-umbrel-package",
@@ -292,8 +331,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "check-not-published":
-            check_not_published(image=args.image, version=args.version, repo=args.repo)
-            print(f"Confirmed {args.image}:{args.version} is not yet published.")
+            check_not_published(images=args.image, version=args.version, repo=args.repo)
+            for image in args.image:
+                print(f"Confirmed {image}:{args.version} is not yet published.")
+            return 0
+
+        if args.command == "verify-image":
+            for ref in args.ref:
+                verify_image(ref, digest=args.digest)
+                print(f"Verified {ref} resolves to {args.digest} (linux/amd64, linux/arm64).")
             return 0
 
         if args.command == "patch-umbrel-package":

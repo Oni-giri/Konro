@@ -6,10 +6,10 @@ network (ACT-23). So, as for the dependency cache:
 - act's artifact server listens on ``127.0.0.1`` in the web app's container, on a port fixed per
   slot (``artifact_server_port``).
 - This relay listens on ``slot-<n>-artifacts.sock`` in the folder shared with the proxies
-  (``ACT_CI_CACHE_DIR``), and passes each connection on to that port, and nowhere else.
+  (``KONRO_CACHE_DIR``), and passes each connection on to that port, and nowhere else.
 - The slot's artifact proxy (``act-ci-artifact-proxy``, see cache_proxy.py) sits on the slot's
   jobs network, passes bytes between jobs and that socket, and writes the address jobs use.
-- Act-CI gives act that address as ``ACTIONS_RUNTIME_URL``, and the run's job firewall lets
+- Konro gives act that address as ``ACTIONS_RUNTIME_URL``, and the run's job firewall lets
   jobs reach it on its one TCP port.
 
 act checks each request itself: everything but v4 upload and download URLs needs the run's

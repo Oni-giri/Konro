@@ -1,4 +1,4 @@
-"""Pydantic models and exceptions for Act-CI."""
+"""Pydantic models and exceptions for Konro."""
 
 from __future__ import annotations
 
@@ -111,7 +111,7 @@ class RegisterRepoRequest(BaseModel):
     git_url: str = Field(..., min_length=1, max_length=2048)
     credential_type: Literal["global", "none", "token", "deploy_key"] = Field(
         default="global",
-        description="Clone credential mode. 'global' (default) uses the account-wide Git credential configured in Act-CI settings.",
+        description="Clone credential mode. 'global' (default) uses the account-wide Git credential configured in Konro settings.",
     )
     credential_value: str | None = Field(
         default=None,
@@ -387,7 +387,7 @@ class RunArtifactFileView(BaseModel):
 class RunArtifactsView(BaseModel):
     run_id: str
     keeping_enabled: bool = Field(
-        description="Whether this server keeps new runs' artifacts (ACT_CI_ARTIFACTS_MAX_MB)."
+        description="Whether this server keeps new runs' artifacts (KONRO_ARTIFACTS_MAX_MB)."
     )
     files: list[RunArtifactFileView]
     total_bytes: int = 0
@@ -400,7 +400,7 @@ class RunArtifactsView(BaseModel):
         default=True,
         description=(
             "Whether this token may download the files. Viewer tokens can only list them unless "
-            "the server sets ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD=1, because Act-CI can't hide "
+            "the server sets KONRO_ARTIFACTS_VIEWER_DOWNLOAD=1, because Konro can't hide "
             "secrets inside artifact files."
         ),
     )

@@ -33,6 +33,10 @@ CONTAINER_ENV_VARS = (
     "ACT_CI_DOCKER_HOSTS",
     "ACT_CI_DOCKER_BINARY",
     "ACT_CI_CGROUP_CTL_DIRS",
+    "KONRO_DOCKER_HOST",
+    "KONRO_DOCKER_HOSTS",
+    "KONRO_DOCKER_BINARY",
+    "KONRO_CGROUP_CTL_DIRS",
 )
 
 
@@ -53,9 +57,9 @@ def keep_tests_away_from_the_users_containers(
     monkeypatch: pytest.MonkeyPatch,
     blocked_container_clis: Path,
 ) -> None:
-    """Act-CI deletes every container on its Docker, so tests must never use the user's.
+    """Konro deletes every container on its Docker, so tests must never use the user's.
 
-    Tests marked ``docker`` use the real command, but only with ACT_CI_TEST_DOCKER_HOST.
+    Tests marked ``docker`` use the real command, but only with KONRO_TEST_DOCKER_HOST or its legacy alias.
     """
     for name in CONTAINER_ENV_VARS:
         monkeypatch.delenv(name, raising=False)

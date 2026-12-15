@@ -482,8 +482,8 @@ def main(argv: list[str] | None = None) -> None:
         "app = create_app(s)\n"
         "meta, raw = app.state.service.create_token(name='umbrel-agent', role='operator')\n"
         "app.state.service.create_repo_admin(\n"
-        "    name='act-ci-self',\n"
-        "    git_url='https://github.com/Oni-giri/act-ci.git',\n"
+        "    name='konro-self',\n"
+        "    git_url='https://github.com/Oni-giri/Konro.git',\n"
         "    credential_type='none',\n"
         "    default_image='node:20-bookworm-slim',\n"
         "    timeout_seconds=180,\n"
@@ -516,7 +516,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     assert api_200 == 200, f"Expected 200 on /api/v1/repos with token, got {api_200}: {api_repos_body}"
     repos_list = json.loads(api_repos_body)
-    assert any(r["name"] == "act-ci-self" for r in repos_list)
+    assert any(r["name"] == "konro-self" for r in repos_list)
     print("  GET :8755/api/v1/repos (with token) -> 200 OK")
     print("==> Checklist 2b: a bearer token doesn't open the pages or the admin API...")
     check_umbrel_login_gate(gated_paths(None), auth_hdrs)
@@ -560,7 +560,7 @@ def main(argv: list[str] | None = None) -> None:
             headers=auth_hdrs,
             body=json.dumps(
                 {
-                    "repo": "act-ci-self",
+                    "repo": "konro-self",
                     "ref": "main",
                     "overlay": {"admin-probe.js": ADMIN_PROBE_JS},
                     "replacement_workflow": (
@@ -621,7 +621,7 @@ def main(argv: list[str] | None = None) -> None:
             "POST",
             f"http://127.0.0.1:{APP_PORT}/api/v1/runs",
             headers=auth_hdrs,
-            body=json.dumps({"repo": "act-ci-self", "ref": "main"}).encode("utf-8"),
+            body=json.dumps({"repo": "konro-self", "ref": "main"}).encode("utf-8"),
         )
         if trig_code == 201:
             created_run_id = json.loads(trig_body)["id"]
@@ -637,7 +637,7 @@ def main(argv: list[str] | None = None) -> None:
     r_code, _, r_body = http_req(
         "GET", f"http://127.0.0.1:{APP_PORT}/api/v1/repos", headers=auth_hdrs
     )
-    assert r_code == 200 and "act-ci-self" in r_body, f"Repos/token lost after restart: {r_code} {r_body}"
+    assert r_code == 200 and "konro-self" in r_body, f"Repos/token lost after restart: {r_code} {r_body}"
     runs_code, _, runs_body = http_req(
         "GET", f"http://127.0.0.1:{APP_PORT}/api/v1/runs", headers=auth_hdrs
     )
@@ -700,7 +700,7 @@ def main(argv: list[str] | None = None) -> None:
     upd_200, _, upd_repos = http_req(
         "GET", f"http://127.0.0.1:{APP_PORT}/api/v1/repos", headers=auth_hdrs
     )
-    assert upd_200 == 200 and "act-ci-self" in upd_repos, "Token or repos lost after apps.update.mutate!"
+    assert upd_200 == 200 and "konro-self" in upd_repos, "Token or repos lost after apps.update.mutate!"
     upd_runs_code, _, upd_runs = http_req(
         "GET", f"http://127.0.0.1:{APP_PORT}/api/v1/runs", headers=auth_hdrs
     )

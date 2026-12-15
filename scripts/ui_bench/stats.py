@@ -115,7 +115,7 @@ def markdown_report(result: dict[str, Any]) -> str:
         lines.append("")
     rss = result["measures"].get("rss")
     if rss:
-        lines += ["## Act-CI process memory while idle", "", "| When | RSS (MiB, median) |", "| --- | --- |"]
+        lines += ["## Konro process memory while idle", "", "| When | RSS (MiB, median) |", "| --- | --- |"]
         for when, data in rss.items():
             lines.append(f"| {when} | {data['rss_mib_median']} |")
         lines.append("")

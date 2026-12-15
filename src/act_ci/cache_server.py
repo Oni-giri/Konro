@@ -2,7 +2,7 @@
 
 Each slot has one server. It listens either on a unix socket, which a small cache proxy on the
 slot's jobs network forwards to (see cache_proxy.py), or on a TCP address that jobs can reach.
-It only serves the cache API: it can't reach the admin pages or anything else in Act-CI.
+It only serves the cache API: it can't reach the admin pages or anything else in Konro.
 
 Each run gets a random token, which must start every request's path. The token picks the run, so
 a run only sees its own repository's entries. Job code can send anything, so the size of every
