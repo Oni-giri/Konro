@@ -452,7 +452,7 @@ function TokensForm({ settings }: { settings: GitHubSettings }) {
             />
             <span className="om-hint" id="gh-base-url-hint">
               The address people use to open Konro. If set, results on GitHub link to the run page. Leave blank for no
-              link, for example when Act-CI is only on your private network.
+              link, for example when Konro is only on your private network.
             </span>
           </div>
           <ActionError error={save.error} />
