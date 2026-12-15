@@ -808,6 +808,8 @@ PYTHONPATH=src python -m scripts.ui_bench --out /tmp/ui-bench/run1
 
 To look at every page, `scripts/capture_ui_screenshots.py` takes screenshots at desktop and phone width, in light and dark, with the same test data, and writes `summary.html` (needs the build and Playwright).
 
+The picture at the top of this README comes from the same script: `PYTHONPATH=src:. python scripts/capture_ui_screenshots.py --readme --out assets` replaces `assets/run-detail.png` with a failed run's page, drawn from a few generic repositories.
+
 `frontend/route-map.json` says where each old UI route went in the React UI; `tests/test_ui_route_inventory.py` fails when a route is missing from it.
 
 See [releasing Konro](docs/releasing.md) for image publishing and package checks.
