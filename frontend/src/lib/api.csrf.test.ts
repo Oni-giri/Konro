@@ -240,9 +240,9 @@ describe("signed out (401) and refused (403)", () => {
 
   it("403 access_refused blocks the app with the server's message, and only the probe gets through", async () => {
     let refused = true;
-    const s = server(() => apiError(403, "access_refused", "Set ACT_CI_ADMIN_PASSWORD"));
+    const s = server(() => apiError(403, "access_refused", "Set KONRO_ADMIN_PASSWORD"));
     await expect(apiRequest("/shell", {}, s.deps)).rejects.toMatchObject({ status: 403, code: "access_refused" });
-    expect(appBlock()).toEqual({ code: "access_refused", message: "Set ACT_CI_ADMIN_PASSWORD" });
+    expect(appBlock()).toEqual({ code: "access_refused", message: "Set KONRO_ADMIN_PASSWORD" });
     const before = s.log.length;
     await expect(apiRequest("/runs", { method: "POST" }, s.deps)).rejects.toMatchObject({ code: "access_refused" });
     await expect(apiRequest("/shell", {}, s.deps)).rejects.toMatchObject({ code: "access_refused" });

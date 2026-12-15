@@ -207,7 +207,7 @@ describe("server stylesheets", () => {
   it("finds the stylesheets index.html loads from the server, not the app's own", () => {
     const html =
       '<link rel="stylesheet" href="/ui-assets/omakase/css/omakase.css?v=3">' +
-      '<link rel="icon" href="/ui-assets/act-ci-mark.svg">' +
+      '<link rel="icon" href="/ui-assets/konro-favicon.svg">' +
       '<link rel="stylesheet" crossorigin href="/ui-assets/app/assets/index-AbCd1234.css">';
     expect(externalStylesheets(html)).toEqual(["/ui-assets/omakase/css/omakase.css?v=3"]);
   });

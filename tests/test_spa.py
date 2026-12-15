@@ -435,7 +435,7 @@ def test_other_assets(spa_client: TestClient) -> None:
         "/ui-assets/app/assets/..%2findex.html",
         "/ui-assets/app/assets/%2e%2e/index.html",
         "/ui-assets/app/assets/..%2f..%2fomakase%2fcss%2fomakase.css",
-        "/ui-assets/app/..%2fact-ci-mark.svg",
+        "/ui-assets/app/..%2fkonro-mark.svg",
         "/ui-assets/app/assets/%2e%2e%2f%2e%2e%2f%2e%2e%2fspa.py",
         "/ui-assets/app/assets/index-AbCd1234.js%00.png",
     ],
@@ -458,7 +458,11 @@ def test_existing_ui_assets_still_work(spa_client: TestClient) -> None:
     resp = spa_client.get("/ui-assets/omakase/css/omakase.css")
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/css")
-    assert spa_client.get("/ui-assets/act-ci-mark.svg").status_code == 200
+    # The app's mark and favicon, and the old mark main kept for existing installations.
+    for name in ("konro-mark.svg", "konro-favicon.svg", "act-ci-mark.svg"):
+        resp = spa_client.get(f"/ui-assets/{name}")
+        assert resp.status_code == 200, name
+        assert resp.headers["content-type"].startswith("image/svg+xml"), name
     assert spa_client.get("/ui-assets/..%2f..%2fpyproject.toml").status_code == 404
     assert spa_client.get("/ui-assets/%2e%2e/spa.py").status_code == 404
 
