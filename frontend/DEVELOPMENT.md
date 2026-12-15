@@ -18,7 +18,7 @@ when a change needs it, and never one that injects `<style>` tags (the CSP forbi
 ```text
 index.html          the page, with the inline theme script (the only inline script allowed)
 vite.config.ts      build (base /ui-assets/app/, first-load chunks) and dev-server proxy
-scripts/            postbuild.mjs (gzip copies, build manifest), check-size.mjs, tests
+scripts/            postbuild.mjs (gzip copies, build manifest), check-size.mjs, check-brand.mjs, tests
 src/main.tsx        router, QueryClient, LinkProvider; imports Omakase's CSS and app.css
 src/app.css         the shell's styles (sidebar, phone bar and menu, messages); no inline styles
 src/routePaths.ts   the route tree as plain data (ids, paths, nesting), with no imports
@@ -103,6 +103,8 @@ npm run typecheck   # tsconfig.json (the app, browser types only) and tsconfig.n
 npm test            # Vitest
 npm run build       # dist/: Vite build, then scripts/postbuild.mjs
 npm run size        # fails above the size limits
+npm run brand       # fails if dist/ says Act-CI (the product is Konro); tests/test_konro_brand.py
+                    # checks the server's pages, errors and schema
 npm run api-types   # src/api/types.ts from src/api/openapi.json (add -- --check to only check)
 npm run dev         # dev server, see below
 ```

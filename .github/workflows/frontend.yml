@@ -35,6 +35,8 @@ jobs:
         run: npm run build
       - name: Size check (first load and each page chunk, gzipped)
         run: npm run size
+      - name: Name check (the build says Konro, never Act-CI)
+        run: npm run brand
       - name: Keep the build for the browser tests
         uses: actions/upload-artifact@v4
         with:
