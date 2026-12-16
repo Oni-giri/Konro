@@ -70,7 +70,7 @@ Use these flags in `jobs.<job>.container.options` or a service's `options`. Konr
 | Filesystem | `--read-only`, `--tmpfs` except over `/`, `/proc`, `/sys`, `/dev`, `/run`, or `/var/run` |
 | Interprocess communication | `--ipc` with `host`, `private`, `shareable`, or `none` |
 
-For Chromium tests, `--ipc=host` refers to the Docker sidecar's IPC namespace. The server has its own separate namespace.
+`--ipc=host`, which Playwright recommends for Chromium, is fine: jobs run on the slot's Docker sidecar, so `host` is the sidecar's own IPC namespace, not the server's.
 
 ### Other workflow checks
 
