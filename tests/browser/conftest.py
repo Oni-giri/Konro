@@ -198,8 +198,8 @@ def browser(browser_name: str) -> Iterator[Any]:
 # ``ariaLabelledByElements`` after Playwright's role queries (get_by_role with a name) read it from
 # their isolated world. The app never reads these properties, but axe and Playwright's main-world
 # helpers do; without them both fall back to the ``aria-*`` id attributes. Playwright's isolated
-# world still sees the browser's own properties. Only ``browser.new_context`` is patched: the tests
-# make every page from a context.
+# world still sees the browser's own properties. Only ``browser.new_context`` is patched:
+# ``browser.new_page`` makes its context through it (``_watch_for_the_old_name``).
 _NO_ARIA_ELEMENTS = """for (const k of Object.getOwnPropertyNames(Element.prototype)) {
   if (/^aria[A-Z]\\w*Elements?$/.test(k)) delete Element.prototype[k];
 }"""
@@ -217,63 +217,153 @@ def _hide_aria_element_reflection(browser: Any) -> None:
 
 
 # The old name never shows (ACT-54), in any state a test reaches: dialogs, menus, toasts, error
-# states and anything else that only shows after an action, not just a page's first render. Every
-# page of every context watches itself: after each change to the page, the next frame reads what a
-# person would see or hear (the title, the rendered text, the names and hints in attributes, and
-# alert, confirm and prompt messages), where a name the code split across elements or strings is
-# whole again, and reports any spelling of the old name. A test fails when one of its pages showed
-# it. check-brand.mjs reads the build's code; this reads what it renders. Its globals are named
-# __test*, outside the app's __konro* names (test_web_names.py).
-_OLD_NAME_WATCH = """((pattern) => {
-  if (!/^https?:$/.test(location.protocol)) return;
+# states and anything else that only shows after an action, not just a page's first render.
+# Every frame of every page of every context reads, as the page changes, the text that changed
+# (its nearest enclosing block's text, so a name split across inline elements is whole again;
+# hidden text too), the title, the user-visible attributes the app sets (names, hints, button and
+# input values, and every attribute the built CSS shows with attr()), and alert, confirm and
+# prompt messages. A MutationObserver runs the old-name pattern over those strings and keeps only
+# the hits in the page: no layout, no timers, no work per frame. The hits are collected once,
+# when the test ends, or before a test closes the page; a page that navigates away hands its hits
+# to the next one in sessionStorage (only when it has some). check-brand.mjs reads the build's
+# code and CSS; this reads what it renders. Its globals are named __test*, outside the app's
+# __konro* names (test_web_names.py).
+_OLD_NAME_WATCH = """((pattern, kept, attributes) => {
+  if (Object.hasOwn(window, "__testOldNamesShown")) return;  // WebKit runs it again in a reused window
   const oldName = new RegExp(pattern, "g");
-  const ATTRIBUTES = ["aria-label", "aria-description", "alt", "title", "placeholder"];
-  const seen = new Set();
-  const found = [];
-  const scan = (text) => {
-    for (const m of text.matchAll(oldName)) {
-      const around = text.slice(Math.max(0, m.index - 40), m.index + m[0].length + 40);
-      if (seen.has(around)) continue;
-      seen.add(around);
-      found.push(around);
-      Promise.resolve(window.__testSawTheOldName?.(around)).catch(() => {});
-    }
+  // Their text runs on with the text around them, so the text recorded is their parent's.
+  const INLINE = new Set(["A", "ABBR", "B", "BDI", "BDO", "CITE", "CODE", "DATA", "DEL", "DFN", "EM",
+    "I", "INS", "KBD", "LABEL", "MARK", "Q", "S", "SAMP", "SMALL", "SPAN", "STRONG", "SUB", "SUP",
+    "TIME", "U", "VAR"]);
+  const NOT_SHOWN = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+  const blockOf = (node) => {
+    let el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    while (el && INLINE.has(el.tagName) && el.parentElement) el = el.parentElement;
+    return el;
   };
-  const shown = () => {
-    const parts = [document.title];
-    if (document.body) {
-      parts.push(document.body.innerText);
-      for (const el of document.body.querySelectorAll(ATTRIBUTES.map((a) => `[${a}]`).join(","))) {
-        for (const a of ATTRIBUTES) parts.push(el.getAttribute(a) ?? "");
+  // An element's text as it reads: inline text runs on, a line break between blocks.
+  const textOf = (root) => {
+    const parts = [];
+    let last = null;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const block = blockOf(node);
+      if (!block || NOT_SHOWN.has(block.tagName)) continue;
+      if (block !== last) parts.push("\\n");
+      last = block;
+      parts.push(node.data);
+    }
+    return parts.join("");
+  };
+  const selector = attributes.map((a) => `[${a}]`).join(",");
+  const STASH = "__testOldNamesShown";
+  const hits = new Set();
+  // Text is checked as it's recorded and only hits are kept: the page's memory holds no copy of
+  // what it showed (test_repos looks for secrets there).
+  const record = (text) => {
+    if (!text) return;
+    let spans;
+    for (const m of text.matchAll(oldName)) {
+      const end = m.index + m[0].length;
+      spans ??= kept.flatMap((k) => {
+        const found = [];
+        for (let at = text.indexOf(k); at !== -1; at = text.indexOf(k, at + 1)) found.push([at, at + k.length]);
+        return found;
+      });
+      if (!spans.some(([from, to]) => from <= m.index && end <= to)) {
+        hits.add(text.slice(Math.max(0, m.index - 40), end + 40));
       }
     }
-    return parts.join("\\n");
   };
-  let queued = false;
-  const check = () => {
-    queued = false;
-    scan(shown());
+  // The last string a regular expression matched stays readable (RegExp.input): make it this.
+  const forget = () => /-/.exec("-");
+  const recordAttribute = (el, a) => {
+    if (a !== "value" || el.tagName === "INPUT" || el.tagName === "BUTTON") record(el.getAttribute(a));
   };
-  new MutationObserver(() => {
-    if (!queued) {
-      queued = true;
-      requestAnimationFrame(check);
+  const recordAttributes = (el) => {
+    for (const a of attributes) recordAttribute(el, a);
+  };
+  const recordPage = () => {
+    record(document.title);
+    if (document.body) {
+      record(textOf(document.body));
+      for (const el of document.body.querySelectorAll(selector)) recordAttributes(el);
     }
-  }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+  };
+  const observer = new MutationObserver((records) => {
+    const blocks = new Set();
+    for (const r of records) {
+      if (r.type === "attributes") {
+        recordAttribute(r.target, r.attributeName);
+        continue;
+      }
+      const block = blockOf(r.target);
+      if (block) blocks.add(block);
+      for (const node of r.addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        recordAttributes(node);
+        for (const el of node.querySelectorAll(selector)) recordAttributes(el);
+      }
+    }
+    for (const block of blocks) {
+      if (block.tagName === "HEAD" || block.tagName === "HTML") record(document.title);
+      else if (!NOT_SHOWN.has(block.tagName)) record(textOf(block));
+    }
+    forget();
+  });
+  const observe = () => observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: attributes });
+  let observed = document;
+  observe();
+  // A popup or frame that leaves its first about:blank for a same-origin page keeps this window,
+  // and these listeners, for the new document, but the browser doesn't run this script again.
+  addEventListener("DOMContentLoaded", () => {
+    if (document === observed) return;
+    observed = document;
+    observe();
+    recordPage();
+    forget();
+  });
   for (const name of ["alert", "confirm", "prompt"]) {
     const native = window[name];
-    window[name] = function (message, ...rest) {
-      scan(String(message ?? ""));
-      return native.call(this, message, ...rest);
+    window[name] = function (...args) {
+      try {
+        record(args.slice(0, name === "prompt" ? 2 : 1).map((v) => (v === undefined ? "" : String(v))).join("\\n"));
+        forget();
+      } catch {}
+      return native.apply(this, args);
     };
   }
-  Object.defineProperty(window, "__testOldNamesShown", { value: () => (check(), found) });
+  addEventListener("pagehide", () => {
+    if (!hits.size) return;
+    try {
+      sessionStorage.setItem(STASH, JSON.stringify([...JSON.parse(sessionStorage.getItem(STASH) ?? "[]"), ...hits]));
+      hits.clear();
+    } catch {}
+  });
+  Object.defineProperty(window, "__testOldNamesShown", {
+    value: () => {
+      recordPage();
+      forget();
+      try {
+        for (const hit of JSON.parse(sessionStorage.getItem(STASH) ?? "[]")) hits.add(hit);
+        sessionStorage.removeItem(STASH);
+      } catch {}
+      const shown = [...hits];
+      hits.clear();
+      return shown;
+    },
+  });
 })"""
+# Attributes whose value a person sees or hears; the built CSS's attr() names are added.
+WATCHED_ATTRIBUTES = ("aria-label", "aria-description", "aria-placeholder", "aria-roledescription",
+                      "aria-valuetext", "alt", "title", "placeholder", "value")
 # Rendered names main's rebrand kept, beyond test_konro_brand.ALLOWED: API tokens keep their
 # actci_ prefix, which the new-token dialog and the token list show.
 RENDERED_KEPT = ("actci_",)
 OLD_NAMES_SHOWN: list[str] = []
 _watched_contexts: list[Any] = []
+_watched_browsers: list[Any] = []
+_in_a_test = False
 
 
 def _note_old_names(url: str, text: str) -> None:
@@ -282,23 +372,73 @@ def _note_old_names(url: str, text: str) -> None:
     OLD_NAMES_SHOWN.extend(f"{url}: {hit!r}" for hit in old_names(text, also_allowed=RENDERED_KEPT))
 
 
+def _check_page(page: Any) -> None:
+    """Checks what each frame of the page recorded, once."""
+    from playwright.sync_api import Error
+
+    for frame in page.frames:
+        try:
+            shown = frame.evaluate("() => window.__testOldNamesShown?.() ?? []")
+        except Error:
+            continue  # gone or navigating: a navigation carries its hits to the next page
+        for text in shown:
+            _note_old_names(frame.url, text)
+
+
+def css_attributes(build: Path) -> set[str]:
+    """The attributes the build's CSS shows as text, with ``attr()``."""
+    import re
+
+    return {m for css in build.rglob("*.css") for m in re.findall(r"attr\(\s*([\w-]+)", css.read_text(encoding="utf-8"))}
+
+
+def _check_before_close(close: Any, pages: Any) -> Any:
+    def checked_close(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if _in_a_test:
+            for page in pages(self):
+                _check_page(page)
+        return close(self, *args, **kwargs)
+
+    checked_close.__wrapped__ = close  # type: ignore[attr-defined]
+    return checked_close
+
+
 def _watch_for_the_old_name(browser: Any) -> None:
     import json
 
-    from tests.test_konro_brand import OLD_NAME
+    from playwright.sync_api import BrowserContext, Page
 
-    script = f"{_OLD_NAME_WATCH}({json.dumps(OLD_NAME.pattern)})"
+    from tests.test_konro_brand import ALLOWED, OLD_NAME
+
+    build = find_build()
+    assert build is not None
+    attributes = sorted({*WATCHED_ATTRIBUTES, *css_attributes(build)})
+    script = f"{_OLD_NAME_WATCH}({json.dumps(OLD_NAME.pattern)}, {json.dumps([*ALLOWED, *RENDERED_KEPT])}, {json.dumps(attributes)})"
+    if not hasattr(Page.close, "__wrapped__"):
+        # A page or context a test closes is checked first.
+        Page.close = _check_before_close(Page.close, lambda page: [page])
+        BrowserContext.close = _check_before_close(BrowserContext.close, lambda context: context.pages)
     new_context = browser.new_context
 
     def watched_new_context(*args: Any, **kwargs: Any) -> Any:
         context = new_context(*args, **kwargs)
-        context.expose_binding("__testSawTheOldName", lambda source, text: _note_old_names(source["frame"].url, text))
         context.add_init_script(script)
         _watched_contexts.append(context)
         context.on("close", lambda _: _watched_contexts.remove(context))
         return context
 
+    def watched_new_page(**kwargs: Any) -> Any:
+        # As Playwright's own new_page, but through new_context; closing the page closes its context.
+        context = browser.new_context(**kwargs)
+        page = context.new_page()
+        page._impl_obj._owned_context = context._impl_obj
+        context._impl_obj._owner_page = page._impl_obj
+        return page
+
     browser.new_context = watched_new_context
+    browser.new_page = watched_new_page
+    _watched_browsers.append(browser)
+    browser.on("disconnected", lambda _: _watched_browsers.remove(browser))
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
@@ -307,19 +447,18 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
-    result = yield
-    if item.get_closest_marker("browser") is not None:
-        from playwright.sync_api import Error
-
-        # What the open pages show now, frames not yet checked included.
+    global _in_a_test
+    browser_test = item.get_closest_marker("browser") is not None
+    _in_a_test = browser_test
+    try:
+        result = yield
+    finally:
+        _in_a_test = False
+    if browser_test:
+        unwatched = [c for b in _watched_browsers for c in b.contexts if c not in _watched_contexts]
+        assert unwatched == [], "a context not made by browser.new_context or browser.new_page isn't name-checked"
         for context in list(_watched_contexts):
             for page in context.pages:
-                try:
-                    shown = page.evaluate("() => window.__testOldNamesShown?.() ?? []")
-                except Error:
-                    continue  # closed or navigating: what it showed was reported as it showed it
-                for text in shown:
-                    _note_old_names(page.url, text)
+                _check_page(page)
         assert OLD_NAMES_SHOWN == [], "a page showed the old name"
     return result
-
