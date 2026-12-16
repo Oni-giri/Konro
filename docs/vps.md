@@ -28,7 +28,7 @@ Konro was called Act-CI until 0.4.1. There are two ways to run it:
 | How to install | [Install from source](#install-from-source) (recommended) | [Install with the published image](#install-with-the-published-image) |
 | Folder | `~/konro-src`, your clone of the repository (or wherever you cloned it) | `~/konro` (an existing installation keeps its own, such as `~/act-ci`) |
 | Compose command | `docker compose -p act-ci …` | `docker compose -p act-ci -f docker-compose.vps.yml …` |
-| Backup and restore command | `konro` (`act-ci` in a clone still on an Act-CI tag, such as `v0.4.1`) | `act-ci` (Act-CI 0.4.1 has no `konro` command; Konro accepts both) |
+| Backup and restore command | `konro` (`act-ci` in a clone on Act-CI 0.4.0 or 0.4.1; older Act-CI has neither command) | `act-ci` (Act-CI 0.4.1 has no `konro` command; Konro accepts both) |
 
 To run Konro today, build from source. Every block of commands in this guide is for one of the two, and says which just above it. Use only your install's commands: a clone of the repository also contains `docker-compose.vps.yml`, so a published-image command run there would switch your server to Act-CI 0.4.1, on the same data.
 
@@ -187,8 +187,8 @@ Konro encrypts saved Git credentials, workflow secrets, and private overlays wit
 ### Make a backup
 
 - **Admin pages:** open **Backup** and select **Download backup**. Only one backup is made at a time.
-- **Command line:** `konro backup --out FILE`, or `act-ci backup --out FILE` on Act-CI 0.4.1 (Konro accepts both names). `--out -` writes to standard output. For example, from cron:
-  - Built from source (a clone still on an Act-CI tag has no `konro` command: use the next block):
+- **Command line:** `konro backup --out FILE`, or `act-ci backup --out FILE` on Act-CI 0.4.0 and 0.4.1 (Konro accepts both names; older Act-CI has no `backup` command, see [Upgrade from Act-CI](#upgrade-from-act-ci)). `--out -` writes to standard output. For example, from cron:
+  - Built from source (a clone on Act-CI 0.4.0 or 0.4.1 has no `konro` command: use the next block):
     ```bash
     BACKUP_DIR="$HOME/konro-backups"
     mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR"
@@ -197,7 +197,7 @@ Konro encrypts saved Git credentials, workflow secrets, and private overlays wit
       konro backup --out - > "$FILE.partial" && mv "$FILE.partial" "$FILE"
     chmod 600 "$BACKUP_DIR"/*.tar.gz
     ```
-  - Published image, and any Act-CI install (it runs `act-ci backup` in the running container, so it also works in an Act-CI clone):
+  - Published image, and Act-CI 0.4.0 or 0.4.1 however you run it (it runs `act-ci backup` in the running container, so it also works in an Act-CI clone):
     ```bash
     BACKUP_DIR="$HOME/konro-backups"
     mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR"
@@ -220,7 +220,7 @@ It includes schedules, rerun links and the other settings in the database. It do
 
 ## Restore a backup
 
-`konro restore FILE` (`act-ci restore FILE` on Act-CI 0.4.1) checks everything before it changes anything:
+`konro restore FILE` (`act-ci restore FILE` on Act-CI 0.4.0 and 0.4.1) checks everything before it changes anything:
 
 - the file is a Konro backup, signed with the master key in place (a backup changed after it was made, or made before backups were signed, is refused), and the database matches its checksum,
 - the database has no triggers or views Konro doesn't make,
@@ -410,7 +410,37 @@ The admin pages are built into the image (the React pages came after 0.4.1), so 
 
 Konro was called Act-CI until 0.4.1. An existing installation keeps its names: the Compose project `act-ci`, its volumes and data paths, `ACT_CI_*` settings, `actci_` tokens and the master key all keep working.
 
-1. Follow [Before you update](#before-you-update): drain, then back up the database and the master key. Act-CI has no `konro` command, so make the backup with the [Make a backup](#make-a-backup) block that runs `act-ci backup` (the published-image one), whichever way you run Act-CI. Then check `.env` (step 3 there): Konro's Compose files pass on settings Act-CI's ignored, such as `PRUNE_UNTIL`, `ENABLE_WORKER`, `GITHUB_POLL_SECONDS`, `METRICS_SAMPLE_INTERVAL_SECONDS`, `RUN_WAIT_MAX_SECONDS`, `RUN_WAIT_MAX_WAITERS`, `ARTIFACT_SERVER`, `RAM_BUDGET_MB`, `CPU_BUDGET`, `DEFAULT_RUN_RAM_MB`, `DEFAULT_RUN_CPUS`, `MAX_SKIP_WAIT_SECONDS` and `DEFAULT_RUNNER_IMAGE`, and in `docker-compose.yml` the master key and CSRF secret. `RAM_BUDGET_MB` needs `CPU_BUDGET`, and `DEFAULT_RUN_RAM_MB` and `DEFAULT_RUN_CPUS` must fit within them, or `web` won't start.
+1. Follow [Before you update](#before-you-update): drain, then back up the database and the master key. How you back up the database depends on your Act-CI version. This prints it, and as it only runs something in the running `web` container, it's the same for both installs:
+   ```bash
+   docker compose -p act-ci exec -T web python3 -c 'from importlib.metadata import version; print(version("act-ci"))'
+   ```
+   Don't use `act-ci --version` for this: Act-CI has no such option, and it starts a second Act-CI server in the container instead.
+   - **Act-CI 0.4.0 or 0.4.1:** make the backup with the [Make a backup](#make-a-backup) block that runs `act-ci backup` (the published-image one), whichever way you run Act-CI, as Act-CI has no `konro` command.
+   - **Act-CI 0.3.0 or older:** it has no `backup` command and no **Backup** page (there, `act-ci backup` would start a second server too, and write nothing). Copy the database with SQLite's online backup instead, which is safe while Act-CI runs. It writes a plain copy of `act_ci.db`, which you'd put back by hand if you go back to Act-CI (step 5). The same for both installs:
+     ```bash
+     BACKUP_DIR="$HOME/konro-backups"
+     mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR"
+     FILE="$BACKUP_DIR/act-ci-backup-$(date -u +%Y%m%dT%H%M%SZ).db"
+     docker compose -p act-ci exec -T web python3 -c '
+     import os, shutil, sqlite3, sys, tempfile
+     fd, copy = tempfile.mkstemp(suffix=".db")
+     os.close(fd)
+     try:
+         src = sqlite3.connect("file:/data/act_ci.db?mode=rw", uri=True)
+         dst = sqlite3.connect(copy)
+         src.backup(dst)
+         dst.close()
+         src.close()
+         with open(copy, "rb") as f:
+             shutil.copyfileobj(f, sys.stdout.buffer)
+     finally:
+         os.remove(copy)
+     ' > "$FILE.partial" && mv "$FILE.partial" "$FILE"
+     chmod 600 "$BACKUP_DIR"/*.db
+     ```
+     The copy is made in the container's temporary folder and deleted once it's sent. This also works on 0.4.0 and 0.4.1, if you'd rather have a plain copy.
+
+   Then check `.env` (step 3 there): Konro's Compose files pass on settings Act-CI's ignored, such as `PRUNE_UNTIL`, `ENABLE_WORKER`, `GITHUB_POLL_SECONDS`, `METRICS_SAMPLE_INTERVAL_SECONDS`, `RUN_WAIT_MAX_SECONDS`, `RUN_WAIT_MAX_WAITERS`, `ARTIFACT_SERVER`, `RAM_BUDGET_MB`, `CPU_BUDGET`, `DEFAULT_RUN_RAM_MB`, `DEFAULT_RUN_CPUS`, `MAX_SKIP_WAIT_SECONDS` and `DEFAULT_RUNNER_IMAGE`, and in `docker-compose.yml` the master key and CSRF secret. `RAM_BUDGET_MB` needs `CPU_BUDGET`, and `DEFAULT_RUN_RAM_MB` and `DEFAULT_RUN_CPUS` must fit within them, or `web` won't start.
 2. Keep the same project name (`-p act-ci`, or whatever yours is), volumes and `.env`, including the password, CSRF secret and master key values. Both setting prefixes work in Konro, so rename settings to `KONRO_*` only after the upgrade works, keeping the values identical.
 3. Get Konro, depending on how you run Act-CI:
    - **Act-CI built from source:** in your clone, follow [Update a source build](#update-a-source-build) from its step 2. Note the tag or commit you're on first (`git describe --tags`, such as `v0.4.1`): that's your way back.
@@ -430,8 +460,8 @@ Konro was called Act-CI until 0.4.1. An existing installation keeps its names: t
    - **Once a Konro image is published**, Act-CI published-image installs can instead follow [Update the published image](#update-the-published-image): replace the Compose file, keeping your local changes, set the image, then check what runs.
 4. Reload any open admin tab: the pages change from the old server-rendered ones to Konro's.
 5. **To go back to Act-CI**, drain, then start your Act-CI install again:
-   - If it was built from source, follow [Roll back an update](#roll-back-an-update) with the tag or commit you noted.
-   - If it ran the published image and you moved to a source build, start it again from its own folder, which you left as it was. It recreates `web` and the other services from Act-CI's Compose file and image, on the same volumes.
+   - If it was built from source, follow [Roll back an update](#roll-back-an-update) with the tag or commit you noted. From Act-CI 0.3.0 or older, its step 3 puts the backup from step 1 back.
+   - If it ran the published image and you moved to a source build, start it again from its own folder, which you left as it was. It recreates `web` and the other services from Act-CI's Compose file and image, on the same volumes. From Act-CI 0.3.0 or older, put the backup from step 1 back first, before Act-CI starts on the upgraded database: stop Konro's `web` (**Built from source**, in `~/konro-src`: `docker compose -p act-ci stop web`), then, in your Act-CI folder, copy the backup in with the published-image command of step 3 of [Roll back an update](#roll-back-an-update). Then start Act-CI:
 
      **Published image**, in your Act-CI folder:
      ```bash
@@ -440,7 +470,7 @@ Konro was called Act-CI until 0.4.1. An existing installation keeps its names: t
      curl -fsS http://127.0.0.1:8755/healthz
      ```
 
-   From Act-CI 0.4.0 or 0.4.1, no database restore is needed: their database schema is version 22, the same as Konro's, so Act-CI reads the database as Konro left it, with the runs made since. From an older Act-CI, Konro upgraded the database when it first started: restore the backup from step 1 with Act-CI, as in step 3 of [Roll back an update](#roll-back-an-update); runs made since are lost.
+   From Act-CI 0.4.0 or 0.4.1, no database restore is needed: their database schema is version 22, the same as Konro's, so Act-CI reads the database as Konro left it, with the runs made since. From Act-CI 0.3.0 or older, Konro upgraded the database when it first started, and that Act-CI wasn't made for the new schema (from 0.2.1 or older, every run's log would show empty), so you go back to the copy from step 1: runs made since are lost.
 
 ## Roll back an update
 
@@ -463,7 +493,7 @@ If an update misbehaves, wait for active runs to finish. Rollback to a version w
    - Moved from an Act-CI published image to a source build: see step 5 of [Upgrade from Act-CI](#upgrade-from-act-ci) instead.
 
    Use the same project name and volumes.
-3. **If the upgrade ran a schema migration**, restore the pre-upgrade database backup with that previous version. Don't restore with the new one: it would upgrade the database again. If the previous version has the `restore` command, follow step 2 of [Restore a backup](#restore-a-backup); in a clone back on an Act-CI tag, write `act-ci restore` in place of `konro restore`. Otherwise copy the database in by hand. Set `BACKUP` to your backup: a `.tar.gz` backup, whose `act_ci.db` is extracted, or a plain copy of `act_ci.db`. Like a restore, the command sends it into the container on standard input:
+3. **If the upgrade ran a schema migration**, restore the pre-upgrade database backup with that previous version. Don't restore with the new one: it would upgrade the database again. If the previous version has the `restore` command (Act-CI 0.4.0 and later) and your backup is a `.tar.gz`, follow step 2 of [Restore a backup](#restore-a-backup); in a clone back on Act-CI 0.4.0 or 0.4.1, write `act-ci restore` in place of `konro restore`. Otherwise copy the database in by hand. Set `BACKUP` to your backup: a `.tar.gz` backup, whose `act_ci.db` is extracted, or a plain copy of `act_ci.db`, such as the `act-ci-backup-….db` file [Upgrade from Act-CI](#upgrade-from-act-ci) makes for Act-CI 0.3.0 or older. Like a restore, the command sends it into the container on standard input:
    - Built from source:
      ```bash
      BACKUP="$HOME/konro-backups/konro-backup-20261209T101500Z.tar.gz"
