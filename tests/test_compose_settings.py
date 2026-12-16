@@ -6,12 +6,14 @@ must be passed by each Compose file, as `ACT_CI_X: "${KONRO_X:-${ACT_CI_X:-defau
 name first, then the old one, then the code's own default), or be in that file's exclusion list
 below with the reason. Each setting the code reads is in the table or in `NOT_DOCUMENTED`.
 Each value a file sets itself (paths, sidecar sockets, budgets) is pinned exactly, no slot may be
-the host's Docker, and the table's Default column must match both the files and the code.
+the host's Docker, no service may mount the host's sockets, `web` is published only at the address
+it's told it's on, and the table's Default column must match both the files and the code.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import posixpath
 import re
 from pathlib import Path
 
@@ -83,6 +85,15 @@ SECRET_SHAPE = {
         f"KONRO_{n}": f"${{KONRO_{n}:-}}", f"ACT_CI_{n}": f"${{ACT_CI_{n}:-${{KONRO_{n}:-}}}}"},
 }
 PUBLISHED_HOST = "${KONRO_LISTEN_HOST:-${ACT_CI_LISTEN_HOST:-127.0.0.1}}"
+# web's one published port: at PUBLISHED_HOST, the address web is told it's on (ACT_CI_PUBLISHED_HOST),
+# so Konro asks for the admin password whenever it's published outside loopback.
+WEB_PORTS = [PUBLISHED_HOST + ":${KONRO_LISTEN_PORT:-${ACT_CI_LISTEN_PORT:-8755}}:8080"]
+
+# The host's run folders, where its Docker or Podman socket lives (/var/run is a link to /run).
+HOST_RUN_FOLDERS = ("/run", "/var/run")
+# What a top-level volume may set: anything else (driver_opts, another driver, external) could
+# make it the host's own folder or socket.
+PLAIN_VOLUME_KEYS = {"name", "labels"}
 
 # Act-CI 0.4.1 (the published image the VPS file pins, and the multi-slot file can run) reads
 # these with no fall-back for an empty value: int("") crashes, and an empty ENABLE_WORKER or
@@ -224,16 +235,36 @@ def compose_data(compose_file: str) -> dict:
     return yaml.safe_load((ROOT / compose_file).read_text(encoding="utf-8"))
 
 
-def mounts(service: dict) -> dict[str, str]:
-    """A service's volumes as {path in the container: source}."""
-    found = {}
+def volume_entries(service: dict) -> list[tuple[str, str, str]]:
+    """A service's volumes as (type, source, target), from the short or the long syntax, with
+    each ${VAR:-default} read as its default. A short entry whose source is a path is a bind,
+    as Compose reads it; one with no source is an anonymous volume."""
+    found = []
     for entry in service.get("volumes", []):
         if isinstance(entry, dict):
-            source, target = str(entry.get("source", "")), str(entry["target"])
+            kind = str(entry.get("type", "volume"))
+            source, target = compose_default(str(entry.get("source", ""))), str(entry["target"])
         else:
-            source, target = entry.split(":")[:2]
-        found[target] = source
+            parts = compose_default(str(entry)).split(":")
+            source, target = ("", parts[0]) if len(parts) == 1 else parts[:2]
+            kind = "bind" if source.startswith(("/", ".", "~")) else "volume"
+        found.append((kind, source, target))
     return found
+
+
+def mounts(service: dict) -> dict[str, str]:
+    """A service's volumes as {path in the container: source}."""
+    return {target: source for _, source, target in volume_entries(service)}
+
+
+def reaches_host_sockets(path: str) -> bool:
+    """Whether a bind of this host path hands over a socket: a .sock file, or the host's run
+    folder, a folder in it, or a folder that holds it (such as /var or /)."""
+    path = posixpath.normpath(path)
+    if path.endswith(".sock") or ".." in path.split("/"):
+        return True
+    return any(path == run or path.startswith(run + "/") or run.startswith(path.rstrip("/") + "/")
+               for run in HOST_RUN_FOLDERS)
 
 
 def composed_settings(compose_file: str, monkeypatch):
@@ -334,11 +365,21 @@ def test_web_never_gets_the_hosts_docker(compose_file, monkeypatch):
     # own Docker-in-Docker sidecar, and no service may mount the host's Docker socket.
     data = compose_data(compose_file)
     services = data["services"]
+    volumes = data.get("volumes") or {}
+    for name, spec in volumes.items():
+        assert set(spec or {}) <= PLAIN_VOLUME_KEYS, (
+            f"{compose_file}: volume {name} sets {sorted(set(spec) - PLAIN_VOLUME_KEYS)}, which can "
+            "make it a folder of the host, such as the one that holds its Docker socket"
+        )
     for name, service in services.items():
-        for target, source in mounts(service).items():
-            assert "docker.sock" not in source and "docker.sock" not in target, (
-                f"{compose_file}: {name} mounts a Docker socket ({source}:{target}), "
-                "which would hand Konro or a job the host's own Docker"
+        assert "volumes_from" not in service, f"{compose_file}: {name} takes another container's mounts"
+        for kind, source, target in volume_entries(service):
+            if kind == "volume":
+                assert source == "" or source in volumes, f"{compose_file}: {name} mounts {source!r}, not a volume of the file"
+                continue
+            assert not reaches_host_sockets(source) and not target.endswith(".sock"), (
+                f"{compose_file}: {name} binds {source} at {target}, which can hand Konro or a job "
+                "the host's own Docker or Podman"
             )
     _, _, composed = composed_settings(compose_file, monkeypatch)
     web = mounts(services["web"])
@@ -366,6 +407,21 @@ def test_web_never_gets_the_hosts_docker(compose_file, monkeypatch):
         assert mounts(services[sidecar]).get("/var/run/actci-ctl") == volume, (
             f"{compose_file}: {ctl} isn't shared with {sidecar}, the sidecar of its slot"
         )
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_web_is_published_only_at_the_address_it_is_told(compose_file):
+    # Konro refuses to start without an admin password when ACT_CI_PUBLISHED_HOST is outside
+    # loopback. That only protects it if Compose publishes it at that same address and nowhere
+    # else: one mapping in web, from the same KONRO_LISTEN_HOST expression, and no other way in.
+    services = compose_data(compose_file)["services"]
+    assert services["web"].get("ports") == WEB_PORTS, (
+        f"{compose_file}: web must publish exactly {WEB_PORTS}, the address it's told it's on"
+    )
+    assert web_environment(compose_file)["ACT_CI_PUBLISHED_HOST"] == PUBLISHED_HOST
+    assert compose_default(PUBLISHED_HOST) == "127.0.0.1"
+    assert {name for name, s in services.items() if name != "web" and "ports" in s} == set()
+    assert {name for name, s in services.items() if s.get("network_mode") == "host"} == set()
 
 
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES)
