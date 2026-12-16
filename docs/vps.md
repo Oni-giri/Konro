@@ -284,7 +284,7 @@ Konro was called Act-CI until 0.4.1. An existing installation keeps its names: t
      docker compose -p act-ci up -d --build
      docker compose -p act-ci exec -T web konro --version
      ```
-     Use your installation's folder in place of `~/act-ci`. `docker-compose.yml` turns Docker inside jobs on unless `.env` says `KONRO_ALLOW_DIND_JOBS=0` (or `ACT_CI_ALLOW_DIND_JOBS=0`), so add that line if it isn't there. From now on, use the source-build commands in this guide.
+     Use your installation's folder in place of `~/act-ci`. `docker-compose.yml` lets you allow Docker inside workflow jobs (the per-repository switch) unless `.env` says `KONRO_ALLOW_DIND_JOBS=0` (or `ACT_CI_ALLOW_DIND_JOBS=0`), so add that line unless a repository you fully trust needs Docker in its jobs. From now on, use the source-build commands in this guide.
    - **Once a Konro image is published**, follow [Update the published image](#update-the-published-image): replace the Compose file, keeping your local changes, set the image, then check what runs.
 4. Reload any open admin tab: the pages change from the old server-rendered ones to Konro's.
 
