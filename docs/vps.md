@@ -26,11 +26,11 @@ Konro was called Act-CI until 0.4.1. There are two ways to run it:
 | --- | --- | --- |
 | What runs | Konro, as of the commit you checked out | **Act-CI 0.4.1** for now, the previous release: older admin pages under the old name, with the same data and settings. A Konro image isn't published yet. |
 | How to install | [Install from source](#install-from-source) (recommended) | [Install with the published image](#install-with-the-published-image) |
-| Folder | `~/konro-src`, your clone of the repository | `~/konro` (an existing installation keeps its own, such as `~/act-ci`) |
+| Folder | `~/konro-src`, your clone of the repository (or wherever you cloned it) | `~/konro` (an existing installation keeps its own, such as `~/act-ci`) |
 | Compose command | `docker compose -p act-ci …` | `docker compose -p act-ci -f docker-compose.vps.yml …` |
 | Backup and restore command | `konro` | `act-ci` (Act-CI 0.4.1 has no `konro` command; Konro accepts both) |
 
-To run Konro today, build from source. Every command in this guide is for one of the two, and says which just above it. Use only your install's commands: a clone of the repository also contains `docker-compose.vps.yml`, so a published-image command run there would switch your server to Act-CI 0.4.1, on the same data.
+To run Konro today, build from source. Every block of commands in this guide is for one of the two, and says which just above it. Use only your install's commands: a clone of the repository also contains `docker-compose.vps.yml`, so a published-image command run there would switch your server to Act-CI 0.4.1, on the same data.
 
 Run each command from the install's folder, where its `.env` file is. Both use the Compose project name `act-ci`, which existing installations already have, so keep it. An installation started without `-p` is named after its folder instead (`docker compose ls` lists the names): put that name after `-p` in every command.
 
