@@ -222,7 +222,8 @@ def _hide_aria_element_reflection(browser: Any) -> None:
 # person would see or hear (the title, the rendered text, the names and hints in attributes, and
 # alert, confirm and prompt messages), where a name the code split across elements or strings is
 # whole again, and reports any spelling of the old name. A test fails when one of its pages showed
-# it. check-brand.mjs reads the build's code; this reads what it renders.
+# it. check-brand.mjs reads the build's code; this reads what it renders. Its globals are named
+# __test*, outside the app's __konro* names (test_web_names.py).
 _OLD_NAME_WATCH = """((pattern) => {
   if (!/^https?:$/.test(location.protocol)) return;
   const oldName = new RegExp(pattern, "g");
@@ -235,7 +236,7 @@ _OLD_NAME_WATCH = """((pattern) => {
       if (seen.has(around)) continue;
       seen.add(around);
       found.push(around);
-      Promise.resolve(window.__konroSawTheOldName?.(around)).catch(() => {});
+      Promise.resolve(window.__testSawTheOldName?.(around)).catch(() => {});
     }
   };
   const shown = () => {
@@ -266,7 +267,7 @@ _OLD_NAME_WATCH = """((pattern) => {
       return native.call(this, message, ...rest);
     };
   }
-  Object.defineProperty(window, "__konroOldNamesShown", { value: () => (check(), found) });
+  Object.defineProperty(window, "__testOldNamesShown", { value: () => (check(), found) });
 })"""
 # Rendered names main's rebrand kept, beyond test_konro_brand.ALLOWED: API tokens keep their
 # actci_ prefix, which the new-token dialog and the token list show.
@@ -291,7 +292,7 @@ def _watch_for_the_old_name(browser: Any) -> None:
 
     def watched_new_context(*args: Any, **kwargs: Any) -> Any:
         context = new_context(*args, **kwargs)
-        context.expose_binding("__konroSawTheOldName", lambda source, text: _note_old_names(source["frame"].url, text))
+        context.expose_binding("__testSawTheOldName", lambda source, text: _note_old_names(source["frame"].url, text))
         context.add_init_script(script)
         _watched_contexts.append(context)
         context.on("close", lambda _: _watched_contexts.remove(context))
@@ -314,7 +315,7 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
         for context in list(_watched_contexts):
             for page in context.pages:
                 try:
-                    shown = page.evaluate("() => window.__konroOldNamesShown?.() ?? []")
+                    shown = page.evaluate("() => window.__testOldNamesShown?.() ?? []")
                 except Error:
                     continue  # closed or navigating: what it showed was reported as it showed it
                 for text in shown:
