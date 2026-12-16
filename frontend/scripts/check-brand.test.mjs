@@ -34,6 +34,10 @@ describe("oldNames", () => {
     ];
     for (const text of cases) expect(oldNames(text), text).toHaveLength(1);
     expect(oldNames('content:"Act\\2011 CI"', { css: true })).toHaveLength(1);
+    // A content value's strings show as one (rv-rb-3's R3 probe: the dist scan missed this).
+    expect(oldNames('.a:hover:after{content:"Ac" "t-CI"}', { css: true })).toHaveLength(1);
+    expect(oldNames(".a:after{content: 'A' \"ct CI\";}", { css: true })).toHaveLength(1);
+    expect(oldNames('.a{grid-template-areas:"x ac" "t ci"}', { css: true })).toEqual([]);
   });
 
   it("ignores longer words and Konro", () => {

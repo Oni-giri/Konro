@@ -75,7 +75,8 @@ BINARY_SUFFIXES = {".woff2", ".png", ".ico", ".jpg", ".webp"}
 
 def decode_escapes(text: str, css: bool = False) -> str:
     """Text with its escapes written out (\\u00a0, \\xA0, \\u{2011}, &nbsp;, &#8209;; in CSS
-    also \\2011), so a hidden spelling reads as the characters a person sees."""
+    also \\2011, and a ``content`` value's strings joined: ``"Ac" "t-CI"``), so a hidden spelling
+    reads as the characters a person sees. Same rule as check-brand.mjs."""
 
     def char(hex_digits: str) -> str:
         code = int(hex_digits, 16)
@@ -87,6 +88,7 @@ def decode_escapes(text: str, css: bool = False) -> str:
     text = html.unescape(text)
     if css:
         text = re.sub(r"\\([0-9a-fA-F]{1,6}) ?", lambda m: char(m[1]), text)
+        text = re.sub(r"content\s*:[^;}]*", lambda m: re.sub(r"[\"']\s*[\"']", "", m[0]), text, flags=re.I)
     return text
 
 
@@ -143,6 +145,8 @@ def test_the_check_ignores_longer_words_and_allows_only_the_kept_names() -> None
     assert len(old_names("copy it to act_ci/static/app")) == 1
     assert len(old_names("act_ci_csrf_sid is a cookie")) == 1
     assert len(old_names('content: "Act\\2011 CI"', css=True)) == 1
+    assert len(old_names('.a:hover:after{content:"Ac" "t-CI"}', css=True)) == 1
+    assert old_names('.a{grid-template-areas:"x ac" "t ci"}', css=True) == []
 
 
 def test_the_admin_api_schema_says_konro() -> None:

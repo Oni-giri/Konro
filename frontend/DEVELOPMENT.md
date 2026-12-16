@@ -103,10 +103,12 @@ npm run typecheck   # tsconfig.json (the app, browser types only) and tsconfig.n
 npm test            # Vitest
 npm run build       # dist/: Vite build, then scripts/postbuild.mjs
 npm run size        # fails above the size limits
-npm run brand       # fails if dist/ uses the old product name; tests/test_konro_brand.py
-                    # checks every server route, the MCP tools, static files and server
-                    # strings, and the browser tests everything a page shows in any state
-                    # they reach (dialogs and menus too)
+npm run brand       # fails if dist/ uses the old product name (JS, HTML, and CSS text such
+                    # as content: and :hover tips); tests/test_konro_brand.py checks every
+                    # server route, the MCP tools, static files and server strings; the
+                    # browser tests check the text, titles, labels, hints, button and input
+                    # values and dialog messages of every page and frame they open, in any
+                    # state they reach (menus, toasts and dialogs too; not shadow roots)
 npm run api-types   # src/api/types.ts from src/api/openapi.json (add -- --check to only check)
 npm run dev         # dev server, see below
 ```

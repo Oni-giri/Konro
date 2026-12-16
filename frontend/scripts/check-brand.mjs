@@ -27,7 +27,8 @@ export const OLD_NAME = new RegExp(
 
 /**
  * Text with its escapes written out, so "Act\u00a0CI" in a JS string or "Act&#8209;CI" in HTML
- * reads as the characters a person sees. In CSS, also "\2011 ".
+ * reads as the characters a person sees. In CSS, also "\2011 ", and a `content` value's strings
+ * joined as the browser shows them (`content: "Ac" "t-CI"` reads "Act-CI").
  * @param {string} text
  * @param {boolean} [css]
  */
@@ -44,7 +45,11 @@ export function decodeEscapes(text, css = false) {
     .replace(/&#x([0-9a-fA-F]{1,6});/gi, (_, hex) => char(hex))
     .replace(/&#([0-9]{1,7});/g, (_, dec) => char(Number(dec).toString(16)))
     .replace(/&(nbsp|shy|hyphen|dash|ndash|mdash|minus|middot);/g, (_, name) => NAMED[name] ?? "");
-  if (css) out = out.replace(/\\([0-9a-fA-F]{1,6}) ?/g, (_, hex) => char(hex));
+  if (css) {
+    out = out
+      .replace(/\\([0-9a-fA-F]{1,6}) ?/g, (_, hex) => char(hex))
+      .replace(/content\s*:[^;}]*/gi, (value) => value.replace(/["']\s*["']/g, ""));
+  }
   return out;
 }
 
