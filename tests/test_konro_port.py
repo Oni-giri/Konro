@@ -260,7 +260,10 @@ KEPT = {
     "README.md": (
         "containing `yakitori-act-ci` (or open it directly once synced)",  # the Umbrel app id
         "Store releases before the rename list the app as **Act-CI**.",  # store releases before the rename
-        "Its default pin is the last Act-CI release until a Konro image is available.",  # the VPS Compose pin
+        "The published image still runs **Act-CI 0.4.1**, the previous release:",  # the VPS Compose pin
+        "Konro was called Act-CI until 0.4.1, and existing installations keep their names (the `act-ci` "
+        "Compose project, `ACT_CI_*` settings, `actci_` tokens): see [Upgrade from Act-CI]"
+        "(docs/vps.md#upgrade-from-act-ci).",  # the rename (ACT-55)
         "docker compose -p act-ci -f docker-compose.vps.yml up -d\n",  # the Compose project
         "docker compose -p act-ci up -d --build\n",
     ),

@@ -14,15 +14,15 @@ Set `KONRO_*` variables in the environment, or in a `.env` file beside your Comp
 
 Konro accepts `KONRO_*` environment settings and the corresponding `ACT_CI_*` aliases. The application uses the first nonblank value in that order. Unset, empty and whitespace-only application values fall through to the other name or the default. Explicit values such as `0` still take precedence. For example, `KONRO_CACHE_MAX_MB=0` overrides `ACT_CI_CACHE_MAX_MB=5120`, while an empty `KONRO_ADMIN_PASSWORD` leaves a configured `ACT_CI_ADMIN_PASSWORD` in use. The aliases are there so existing installations keep working: you can rename their settings later, keeping passwords and keys identical.
 
-If you set `KONRO_MASTER_KEY` or `KONRO_CSRF_SECRET`, use a separate random value for each, at least 16 characters long excluding surrounding whitespace; Konro refuses to start with a shorter one. With legacy settings shorter than 16 characters, Konro continues to use the file-based master key or derived CSRF secret. [Back up the master key separately](vps.md#3-backups-database-and-master-key).
+If you set `KONRO_MASTER_KEY` or `KONRO_CSRF_SECRET`, use a separate random value for each, at least 16 characters long excluding surrounding whitespace; Konro refuses to start with a shorter one. With legacy settings shorter than 16 characters, Konro continues to use the file-based master key or derived CSRF secret. [Back up the master key separately](vps.md#back-up-konro).
 
-The Compose files also accept both names. Use an empty value to fall back during Compose interpolation. See [setting precedence with Docker Compose](vps.md#setting-precedence-with-docker-compose).
+The Compose files also accept both names. Use an empty value to fall back during Compose interpolation. See [how Compose combines the two names](vps.md#how-compose-combines-the-two-setting-names).
 
 ## Python CLI
 
 Install the Python package (Python 3.11 or newer) in a virtual environment with `python -m pip install .`, after [building the web app](development.md#web-app-frontend) into it. Run `konro` to start the server, or `konro --help` for help. It listens on every network interface at port 8080 (`0.0.0.0:8080`), not at the `127.0.0.1:8755` the examples use, so set `KONRO_HOST=127.0.0.1` unless a proxy in front of it needs another address, and `KONRO_PORT` for another port. The API and MCP accept bearer tokens from any address that can reach it. The `act-ci` command and `python -m act_ci` still work. Before you run the server directly, give it a [dedicated Docker daemon](security.md#dedicated-docker-daemon).
 
-`konro backup --out FILE` writes a backup of the database (`--out -` writes it to standard output), and `konro restore FILE` restores one; see [backups and restore](vps.md#3-backups-database-and-master-key).
+`konro backup --out FILE` writes a backup of the database (`--out -` writes it to standard output), and `konro restore FILE` restores one; see [backups and restore](vps.md#back-up-konro).
 
 For a Python installation upgrade, use a fresh virtual environment and point Konro to the same data directory and isolated Docker sidecar.
 
@@ -61,13 +61,13 @@ Optional settings for standalone Linux and Docker Compose installations. Leave t
 | `KONRO_METRICS_SAMPLE_INTERVAL_SECONDS` | `2` | How often Konro samples the RAM and CPU of a run's containers. See [where time and RAM go](api.md#where-time-and-ram-go). |
 | `KONRO_ENABLE_WORKER` | `1` | `0` turns off the worker that starts queued runs and schedules. |
 | `KONRO_ARTIFACT_SERVER` | unset | `1` starts `act`'s artifact server without keeping artifacts. See [Run artifacts](storage.md#run-artifacts). |
-| `KONRO_MASTER_KEY` | unset | The key that encrypts saved credentials and secrets. Without it, Konro makes `master.key` in the data folder. See [Setting values](#setting-values) and [backups](vps.md#3-backups-database-and-master-key). |
+| `KONRO_MASTER_KEY` | unset | The key that encrypts saved credentials and secrets. Without it, Konro makes `master.key` in the data folder. See [Setting values](#setting-values) and [backups](vps.md#back-up-konro). |
 | `KONRO_CSRF_SECRET` | unset | The secret for the admin pages' CSRF tokens. Without it, Konro derives one. |
 | `KONRO_DATA_DIR` | `/data` in Compose / `./data` | Where Konro keeps its database, `master.key`, kept artifacts and the dependency cache. |
 | `KONRO_DOCKER_HOST`, `KONRO_DOCKER_HOSTS` | the sidecar's socket in Compose | The Docker daemon of each slot, one address per slot in `KONRO_DOCKER_HOSTS`. Only ever a [dedicated daemon](security.md#dedicated-docker-daemon): Konro deletes every container on it. |
 
 The three Compose files pass every setting above to Konro, under either name, except the ones that describe the stack itself, which they set: `KONRO_HOST`, `KONRO_PORT`, `KONRO_DATA_DIR`, `KONRO_CACHE_DIR`, `KONRO_PUBLISHED_HOST`, `KONRO_DOCKER_HOST` and `KONRO_DOCKER_HOSTS` (always the stack's own private sidecars), plus `KONRO_CACHE_ADDRESS`. To change one of those, edit the `web` service's `environment` in your copy of the file. An empty value in `.env` counts as unset, so the file's default applies.
 
-Compose itself also reads `KONRO_LISTEN_HOST` (default `127.0.0.1`) and `KONRO_LISTEN_PORT` (default `8755`) for the address it publishes, and `docker-compose.vps.yml` and `docker-compose.multi.yml` read `KONRO_IMAGE` for the image to run. See [setting precedence with Docker Compose](vps.md#setting-precedence-with-docker-compose).
+Compose itself also reads `KONRO_LISTEN_HOST` (default `127.0.0.1`) and `KONRO_LISTEN_PORT` (default `8755`) for the address it publishes, and `docker-compose.vps.yml` and `docker-compose.multi.yml` read `KONRO_IMAGE` for the image to run. See [how Compose combines the two names](vps.md#how-compose-combines-the-two-setting-names).
 
 On Linux with glibc (as in the image), Konro fixes glibc's `malloc` mmap and trim thresholds at 128 KiB when it starts, so memory freed after reading large logs goes back to the system. `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` or those `GLIBC_TUNABLES`, if set, are kept instead.

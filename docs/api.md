@@ -216,7 +216,7 @@ curl -sS -OJ -H "Authorization: Bearer $KONRO_TOKEN" \
   "$KONRO_URL/api/v1/runs/run_0123456789abcdef/artifacts/12"
 ```
 
-Each step keeps up to 2 MiB of log text. Konro stores it in small pieces, so saving new output takes the same time however long the log is. Upgrading from 0.2.1 or older moves existing logs into this format once: see [the upgrade notes](vps.md#4-updates).
+Each step keeps up to 2 MiB of log text. Konro stores it in small pieces, so saving new output takes the same time however long the log is. Upgrading from 0.2.1 or older moves existing logs into this format once: see [the upgrade notes](vps.md#before-you-update).
 
 ## Where time and RAM go
 
