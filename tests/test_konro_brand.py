@@ -90,10 +90,12 @@ def decode_escapes(text: str, css: bool = False) -> str:
     return text
 
 
-def old_names(raw: str, css: bool = False) -> list[str]:
+def old_names(raw: str, css: bool = False, also_allowed: tuple[str, ...] = ()) -> list[str]:
     """Each place the old name appears outside the allowed strings, with text around it."""
     text = decode_escapes(raw, css)
-    allowed = [(m.start(), m.end()) for literal in ALLOWED for m in re.finditer(re.escape(literal), text)]
+    allowed = [
+        (m.start(), m.end()) for literal in (*ALLOWED, *also_allowed) for m in re.finditer(re.escape(literal), text)
+    ]
     return [
         text[max(0, m.start() - 30):m.end() + 30]
         for m in OLD_NAME.finditer(text)

@@ -233,9 +233,35 @@ def test_settings_new_since_0_4_1_take_only_the_konro_name(monkeypatch, tmp_path
     assert shell_screenshots() == str(tmp_path / "shots")
 
 
-def test_react_ui_docs_call_the_product_konro():
-    # The React UI's own docs came after the rename's base, so main's rebrand never saw them.
+# Docs that name the old product on purpose, as main's rebrand wrote them: how existing
+# installations keep working (its Compose project, image, settings, database and commands keep
+# their names), and the project's history. Every other doc, a new one included, must say Konro.
+DOCS_THAT_NAME_THE_OLD_PRODUCT = {
+    "README.md",
+    "docs/github.md",
+    "docs/releasing.md",
+    "docs/runner-images.md",
+    "docs/vps.md",
+    "EVIDENCE.md",
+    "PLAN.md",
+    "REVIEW_ISSUES.md",
+    "REVIEWER_NOTES.md",
+    "ideas.md",
+}
+# Kept names the other docs may mention: Python code by its import path (the package stays
+# act_ci, as in src/act_ci/, which test_konro_brand allows everywhere).
+DOC_ALLOWED = ("`act_ci.spa.build_id(app)`", "`act_ci.app:create_app`")
+
+
+def test_docs_call_the_product_konro():
+    # The React UI's docs came after the rename's base, so main's rebrand never saw them. Found
+    # by listing the repository's Markdown files, so a new doc is checked too.
+    from tests.test_konro_brand import old_names
+
     root = Path(__file__).resolve().parents[1]
-    for doc in ("frontend/README.md", "frontend/DEVELOPMENT.md"):
-        text = (root / doc).read_text(encoding="utf-8")
-        assert "Act-CI" not in text and "act-ci " not in text, doc
+    listed = subprocess.run(["git", "ls-files", "*.md"], cwd=root, capture_output=True, text=True, check=True)
+    docs = sorted(set(listed.stdout.split()) - DOCS_THAT_NAME_THE_OLD_PRODUCT)
+    assert {"frontend/README.md", "frontend/DEVELOPMENT.md", "scripts/ui_bench/README.md", "docs/act50-test-map.md"} <= set(docs)
+    assert DOCS_THAT_NAME_THE_OLD_PRODUCT <= set(listed.stdout.split()), "remove docs that are gone"
+    found = {doc: hits for doc in docs if (hits := old_names((root / doc).read_text(encoding="utf-8"), also_allowed=DOC_ALLOWED))}
+    assert found == {}
