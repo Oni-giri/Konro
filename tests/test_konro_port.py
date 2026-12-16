@@ -259,17 +259,18 @@ DOC_ALLOWED = ("`act_ci.spa.build_id(app)`", "`act_ci.app:create_app`")
 # README phrases (three facts) left with the facts they belonged to for docs that may name the old
 # product: the two commit status contexts (docs/github.md), the 0.2.1 log upgrade's `act_ci.db`
 # size and the restore's `act_ci.db.before-restore-<time>` (docs/vps.md). The only new ones are
-# the sentences that say what the old name was (ACT-55): in the README and in docs/history/.
+# the sentences that say what the old name was, and where it still shows until a Konro release
+# (ACT-55): in the README and in docs/history/.
 KEPT = {
     "README.md": (
         "containing `yakitori-act-ci` (or open it directly once synced)",  # the Umbrel app id
-        "Store releases before the rename list the app as **Act-CI**.",  # store releases before the rename
+        "the store lists the app as **Act-CI** and it runs Act-CI 0.4.1, with the older admin pages under the "
+        "old name.",  # the store's app until a Konro release reaches it
         "The published image still runs **Act-CI 0.4.1**, the previous release:",  # the VPS Compose pin
         "Konro was called Act-CI until 0.4.1, and existing installations keep their names (the `act-ci` "
         "Compose project, `ACT_CI_*` settings, `actci_` tokens): see [Upgrade from Act-CI]"
         "(docs/vps.md#upgrade-from-act-ci).",  # the rename (ACT-55)
-        "docker compose -p act-ci -f docker-compose.vps.yml up -d\n",  # the Compose project
-        "docker compose -p act-ci up -d --build\n",
+        "docker compose -p act-ci up -d --build\n",  # the Compose project
     ),
     "docs/configuration.md": (
         "and the corresponding `ACT_CI_*` aliases.",  # setting aliases

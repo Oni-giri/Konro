@@ -29,28 +29,24 @@ Konro clones the revision you ask for and uses [`nektos/act`](https://github.com
 On a Linux machine with Git, Docker, and Docker Compose, build Konro from source:
 
 ```bash
-git clone https://github.com/Oni-giri/Konro.git
-cd Konro
+git clone https://github.com/Oni-giri/Konro.git ~/konro-src
+cd ~/konro-src
 docker compose -p act-ci up -d --build
 ```
 
-Use this project name for a new installation too: the update, backup and restore commands in these guides use it. Konro was called Act-CI until 0.4.1, and existing installations keep their names (the `act-ci` Compose project, `ACT_CI_*` settings, `actci_` tokens): see [Upgrade from Act-CI](docs/vps.md#upgrade-from-act-ci). To update a source build later, see [Update a source build](docs/vps.md#update-a-source-build).
+Open [http://127.0.0.1:8755](http://127.0.0.1:8755) on the Docker host. The first build takes a few minutes: `curl -fsS http://127.0.0.1:8755/healthz` answers once Konro is up. On a server without a browser, run `ssh -L 8755:127.0.0.1:8755 <server>` on your computer and open the same address there. On a server, [Install from source](docs/vps.md#install-from-source) also sets an admin password; for remote access, [configure HTTPS or Tailscale](docs/vps.md#allow-remote-access).
 
-This Compose file lets you allow Docker inside workflow jobs (`KONRO_ALLOW_DIND_JOBS` is `1` in it): the **Allow Docker inside workflow jobs (risky)** switch then appears on the **Repositories** page, off for each repository until you turn it on. Jobs with it can probably take over the server. To remove the switch, put `KONRO_ALLOW_DIND_JOBS=0` in a `.env` file next to `docker-compose.yml` and run the command above again (see [`KONRO_ALLOW_DIND_JOBS`](docs/configuration.md#environment-variables)).
+Keep the project name: the update, backup and restore commands in these guides use it. Konro was called Act-CI until 0.4.1, and existing installations keep their names (the `act-ci` Compose project, `ACT_CI_*` settings, `actci_` tokens): see [Upgrade from Act-CI](docs/vps.md#upgrade-from-act-ci). To update later, see [Update Konro](docs/vps.md#update-konro).
 
-Open [http://127.0.0.1:8755](http://127.0.0.1:8755) on the Docker host. On a server without a browser, run `ssh -L 8755:127.0.0.1:8755 <server>` on your computer and open the same address there. The Compose files bind to loopback by default. For remote access, [set an admin password and configure HTTPS or Tailscale](docs/vps.md#allow-remote-access).
+This Compose file lets you allow Docker inside workflow jobs (the **Allow Docker inside workflow jobs (risky)** switch on the **Repositories** page), and jobs with it can probably take over the server: to remove the switch, put `KONRO_ALLOW_DIND_JOBS=0` in a `.env` file next to `docker-compose.yml` and run the last command again.
 
-The published image still runs **Act-CI 0.4.1**, the previous release: older admin pages under the old name, with the same data and settings. For Konro today, build from source as above. To run the published image anyway, start [`docker-compose.vps.yml`](docker-compose.vps.yml) from the folder that contains it; [Install with the published image](docs/vps.md#install-with-the-published-image) has the full setup.
-
-```bash
-docker compose -p act-ci -f docker-compose.vps.yml up -d
-```
+The published image still runs **Act-CI 0.4.1**, the previous release: see [Install with the published image](docs/vps.md#install-with-the-published-image).
 
 ### On [umbrelOS](https://umbrel.com/)
 
 1. On your Umbrel, open the **App Store**, click the **⋯** button at the top right and choose **Community App Stores**.
-2. Paste `https://github.com/Oni-giri/yakitoris-app-store`, click **Add**, then open the community app store containing `yakitori-act-ci` (or open it directly once synced).
-3. Install **Konro** and click **Open**. Store releases before the rename list the app as **Act-CI**.
+2. Paste `https://github.com/Oni-giri/yakitoris-app-store`, click **Add**, then open the community app store **Yakitori's**, containing `yakitori-act-ci` (or open it directly once synced).
+3. Install the app and click **Open**. Until a Konro release reaches the store, the store lists the app as **Act-CI** and it runs Act-CI 0.4.1, with the older admin pages under the old name. With that release it becomes **Konro** and keeps its data.
 
 Umbrel's own login protects the admin pages. See [Konro on Umbrel](docs/security.md#on-umbrel) for what that covers.
 
@@ -68,7 +64,7 @@ Choose a repository you trust with a Linux workflow that runs on `push`. The exa
    | Event name | `push` | Tells `act` which event to simulate. This doesn't push anything to Git. |
    | Workflow path | `.github/workflows/ci.yml` | Selects one workflow file. Leave it blank to let `act` find the workflows for the event. |
 
-4. Open the run in **Runs** to follow its logs live. If a job fails, expand the failed step to read its output.
+4. Konro opens the run's page, where its logs follow live; later you'll find it under **Runs**. If a job fails, expand the failed step to read its output.
 
 For a quick repeat on the latest default branch, **Run HEAD** next to the repository queues a run without choosing a workflow. To start runs from scripts or agents, [create an operator token](docs/repositories.md#api-tokens). An operator token can run any code with the repository's regular secrets, so it can read them: give agents a viewer token unless they must start runs, and keep deploy keys in [default branch only secrets](docs/repositories.md#secrets-only-for-the-default-branch).
 
