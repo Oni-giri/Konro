@@ -223,13 +223,15 @@ def _hide_aria_element_reflection(browser: Any) -> None:
 # hidden text too), the title, the user-visible attributes the app sets (names, hints, button and
 # input values, and every attribute the built CSS shows with attr()), and alert, confirm and
 # prompt messages. A MutationObserver runs the old-name pattern over those strings and keeps only
-# the hits in the page: no layout, no timers, no work per frame. The hits are collected once,
-# when the test ends, or before a test closes the page; a page that navigates away hands its hits
-# to the next one in sessionStorage (only when it has some). check-brand.mjs reads the build's
+# the hits: no layout, no timers, no work per frame. Each new hit goes to the test process at
+# once, through a binding, so a page that navigates away, to any origin, has already reported it
+# (WebKit still drops the report of a popup that closes itself; the app opens none). The test
+# checks the hits when it ends, after each page reads its text a last time and its reports have
+# arrived, or before a test closes the page. check-brand.mjs reads the build's
 # code and CSS; this reads what it renders. Its globals are named __test*, outside the app's
 # __konro* names (test_web_names.py).
 _OLD_NAME_WATCH = """((pattern, kept, attributes) => {
-  if (Object.hasOwn(window, "__testOldNamesShown")) return;  // WebKit runs it again in a reused window
+  if (Object.hasOwn(window, "__testFlushOldNames")) return;  // WebKit runs it again in a reused window
   const oldName = new RegExp(pattern, "g");
   // Their text runs on with the text around them, so the text recorded is their parent's.
   const INLINE = new Set(["A", "ABBR", "B", "BDI", "BDO", "CITE", "CODE", "DATA", "DEL", "DFN", "EM",
@@ -256,8 +258,14 @@ _OLD_NAME_WATCH = """((pattern, kept, attributes) => {
     return parts.join("");
   };
   const selector = attributes.map((a) => `[${a}]`).join(",");
-  const STASH = "__testOldNamesShown";
   const hits = new Set();
+  const reports = new Set();
+  // Looked up each time: a window reused for a new document gets that document's binding.
+  const report = (hit) => {
+    const sent = (async () => window.__testSawTheOldName(location.href, hit))().catch(() => {});
+    reports.add(sent);
+    sent.then(() => reports.delete(sent));
+  };
   // Text is checked as it's recorded and only hits are kept: the page's memory holds no copy of
   // what it showed (test_repos looks for secrets there).
   const record = (text) => {
@@ -270,8 +278,10 @@ _OLD_NAME_WATCH = """((pattern, kept, attributes) => {
         for (let at = text.indexOf(k); at !== -1; at = text.indexOf(k, at + 1)) found.push([at, at + k.length]);
         return found;
       });
-      if (!spans.some(([from, to]) => from <= m.index && end <= to)) {
-        hits.add(text.slice(Math.max(0, m.index - 40), end + 40));
+      const hit = text.slice(Math.max(0, m.index - 40), end + 40);
+      if (!hits.has(hit) && !spans.some(([from, to]) => from <= m.index && end <= to)) {
+        hits.add(hit);
+        report(hit);
       }
     }
   };
@@ -333,24 +343,11 @@ _OLD_NAME_WATCH = """((pattern, kept, attributes) => {
       return native.apply(this, args);
     };
   }
-  addEventListener("pagehide", () => {
-    if (!hits.size) return;
-    try {
-      sessionStorage.setItem(STASH, JSON.stringify([...JSON.parse(sessionStorage.getItem(STASH) ?? "[]"), ...hits]));
-      hits.clear();
-    } catch {}
-  });
-  Object.defineProperty(window, "__testOldNamesShown", {
-    value: () => {
+  Object.defineProperty(window, "__testFlushOldNames", {
+    value: async () => {
       recordPage();
       forget();
-      try {
-        for (const hit of JSON.parse(sessionStorage.getItem(STASH) ?? "[]")) hits.add(hit);
-        sessionStorage.removeItem(STASH);
-      } catch {}
-      const shown = [...hits];
-      hits.clear();
-      return shown;
+      await Promise.all(reports);
     },
   });
 })"""
@@ -373,16 +370,14 @@ def _note_old_names(url: str, text: str) -> None:
 
 
 def _check_page(page: Any) -> None:
-    """Checks what each frame of the page recorded, once."""
+    """Has each frame of the page read its text a last time and wait for its reports."""
     from playwright.sync_api import Error
 
     for frame in page.frames:
         try:
-            shown = frame.evaluate("() => window.__testOldNamesShown?.() ?? []")
+            frame.evaluate("() => window.__testFlushOldNames?.()")
         except Error:
-            continue  # gone or navigating: a navigation carries its hits to the next page
-        for text in shown:
-            _note_old_names(frame.url, text)
+            continue  # gone or navigating: it reported each hit as it saw it
 
 
 def css_attributes(build: Path) -> set[str]:
@@ -422,6 +417,7 @@ def _watch_for_the_old_name(browser: Any) -> None:
 
     def watched_new_context(*args: Any, **kwargs: Any) -> Any:
         context = new_context(*args, **kwargs)
+        context.expose_binding("__testSawTheOldName", lambda source, url, hit: _note_old_names(url, hit))
         context.add_init_script(script)
         _watched_contexts.append(context)
         context.on("close", lambda _: _watched_contexts.remove(context))
