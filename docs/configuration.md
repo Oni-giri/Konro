@@ -10,7 +10,7 @@ For a new installation, start with the [quickstart](../README.md#quickstart). Fo
 
 ## Setting values
 
-Set `KONRO_*` variables in the environment, or in a `.env` file beside your Compose file. Leave optional settings unset to use their defaults, and use `0` to turn off a numeric option that allows it.
+Set `KONRO_*` variables in the environment, or in a `.env` file beside your Compose file. The Compose files pass every setting in the [table below](#environment-variables) on to Konro, except the few they set themselves (listed under the table). Leave optional settings unset to use their defaults, and use `0` to turn off a numeric option that allows it.
 
 Konro accepts `KONRO_*` environment settings and the corresponding `ACT_CI_*` aliases. The application uses the first nonblank value in that order. Unset, empty and whitespace-only application values fall through to the other name or the default. Explicit values such as `0` still take precedence. For example, `KONRO_CACHE_MAX_MB=0` overrides `ACT_CI_CACHE_MAX_MB=5120`, while an empty `KONRO_ADMIN_PASSWORD` leaves a configured `ACT_CI_ADMIN_PASSWORD` in use. The aliases are there so existing installations keep working: you can rename their settings later, keeping passwords and keys identical.
 
@@ -20,7 +20,7 @@ The Compose files also accept both names. Use an empty value to fall back during
 
 ## Python CLI
 
-Install the Python package (Python 3.11 or newer) in a virtual environment with `python -m pip install .`, after [building the web app](development.md#web-app-frontend) into it. Run `konro` to start the server, or `konro --help` for help. The `act-ci` command and `python -m act_ci` still work. Before you run the server directly, give it a [dedicated Docker daemon](security.md#dedicated-docker-daemon).
+Install the Python package (Python 3.11 or newer) in a virtual environment with `python -m pip install .`, after [building the web app](development.md#web-app-frontend) into it. Run `konro` to start the server, or `konro --help` for help. It listens on every network interface at port 8080 (`0.0.0.0:8080`), not at the `127.0.0.1:8755` the examples use, so set `KONRO_HOST=127.0.0.1` unless a proxy in front of it needs another address, and `KONRO_PORT` for another port. The API and MCP accept bearer tokens from any address that can reach it. The `act-ci` command and `python -m act_ci` still work. Before you run the server directly, give it a [dedicated Docker daemon](security.md#dedicated-docker-daemon).
 
 `konro backup --out FILE` writes a backup of the database (`--out -` writes it to standard output), and `konro restore FILE` restores one; see [backups and restore](vps.md#3-backups-database-and-master-key).
 
@@ -32,10 +32,12 @@ Optional settings for standalone Linux and Docker Compose installations. Leave t
 
 | Variable | Default (Compose / Python) | Purpose |
 | --- | --- | --- |
+| `KONRO_HOST` | `0.0.0.0` | The address the server listens on. With the Python CLI, use `127.0.0.1` unless a proxy needs another. Compose always listens on `0.0.0.0` inside the container and publishes `KONRO_LISTEN_HOST` instead (see below). |
+| `KONRO_PORT` | `8080` | The port the server listens on. Compose publishes it at `KONRO_LISTEN_PORT` (`8755`). |
 | `KONRO_ADMIN_PASSWORD` | unset | **Recommended.** Requires a password to open the admin pages. `/api/*` and `/mcp` still use bearer tokens, and `/healthz` stays open. Without a password, see [Who can open the admin pages](security.md#who-can-open-the-admin-pages). |
 | `KONRO_LOGIN_PROXIES` | unset | Only used without a password. Proxies that **check logins themselves**, as a comma-separated list of IP addresses, networks such as `10.0.0.0/24`, or `gateway` for the container's default gateway. **Every request from these addresses can open the admin pages**, so never include an address that jobs can use. If the proxy runs on this computer, make sure jobs can't reach Konro through another one there. |
 | `KONRO_PUBLISHED_HOST` | `KONRO_LISTEN_HOST` (`127.0.0.1`) in Compose / unset on Umbrel | Host address published by Compose. If set to a non-loopback address without `KONRO_ADMIN_PASSWORD`, Konro refuses to start. |
-| `KONRO_ALLOW_DIND_JOBS` | `0` in `docker-compose.vps.yml`, `docker-compose.multi.yml` and when unset / `1` in `docker-compose.yml` | Enables the per-repository **Allow Docker inside workflow jobs** switch on the **Repositories** page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). **Jobs of a repository with it on can probably take over the server**, including the master key, the database and every repository's secrets, because the sidecar is privileged. Only allow it for repositories you fully trust. Disabled (`0`) when omitted on Umbrel. `docker-compose.multi.yml` set it to `1` up to 0.2.1, so check this when you update. |
+| `KONRO_ALLOW_DIND_JOBS` | `0` in `docker-compose.vps.yml`, `docker-compose.multi.yml` and when unset / `1` in `docker-compose.yml` | Enables the per-repository **Allow Docker inside workflow jobs** switch on the **Repositories** page (exposing the isolated DinD sidecar daemon and shared temp mounts to workflow steps). **Jobs of a repository with it on can probably take over the server**, including the master key, the database and every repository's secrets, because the sidecar is privileged. Only allow it for repositories you fully trust. Disabled (`0`) when omitted on Umbrel. `docker-compose.vps.yml` and `docker-compose.multi.yml` set it to `1` up to 0.2.1, so check this when you update. |
 | `KONRO_JOB_ALLOWED_NETWORKS` | unset | Private IP addresses or networks that **every** repository's jobs may reach, separated by commas, such as `192.168.1.20, 10.0.5.0/24`. See [What jobs can reach on the network](security.md#what-jobs-can-reach-on-the-network). |
 | `KONRO_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
 | `KONRO_CONCURRENT_JOBS` | `1` | How many jobs of one run `act` runs at the same time. Each extra job needs its own RAM, so measure first: see [Parallel jobs](queue.md#parallel-jobs). |
@@ -49,7 +51,7 @@ Optional settings for standalone Linux and Docker Compose installations. Leave t
 | `KONRO_CACHE_DIR` | `/var/run/actci-cache` in Compose / unset | Folder shared only between `web` and the cache and artifact proxies. `web`'s cache server and artifact relay listen there, and each proxy writes the address jobs use to reach it. |
 | `KONRO_RUN_WAIT_MAX_SECONDS` | `300` | The longest one [wait for a run](api.md#wait-for-a-run-to-finish) call may wait, in seconds. Longer requests are lowered to this. |
 | `KONRO_RUN_WAIT_MAX_WAITERS` | `100` | How many wait calls may wait at the same time (each token at most 10). Calls over the limit return the current status at once. `0` turns waiting off. |
-| `KONRO_CACHE_ADDRESS` | unset | Only for setups without a cache proxy. An IPv4 address on the server running Konro that jobs can reach, but that isn't public. Konro's cache server listens there, on a random port, instead of in `KONRO_CACHE_DIR`. |
+| `KONRO_CACHE_ADDRESS` | unset | Only for setups without a cache proxy, so the Compose files don't pass it. An IPv4 address on the server running Konro that jobs can reach, but that isn't public. Konro's cache server listens there, on a random port, instead of in `KONRO_CACHE_DIR`. |
 | `KONRO_ARTIFACTS_MAX_MB` | `0` (off) | Keep the files runs upload with `actions/upload-artifact`, up to this many MiB in total, for example `2048`. Also starts `act`'s artifact server. In Compose, also set `COMPOSE_PROFILES=artifacts`. See [Run artifacts](storage.md#run-artifacts). |
 | `KONRO_ARTIFACTS_RUN_MAX_MB` | `100` | The most one run can keep, in MiB. Never more than `KONRO_ARTIFACTS_MAX_MB`. |
 | `KONRO_ARTIFACTS_DAYS` | `7` | Days after a run ends that its artifacts are deleted. `0` keeps them until newer runs need the room. |
@@ -63,6 +65,8 @@ Optional settings for standalone Linux and Docker Compose installations. Leave t
 | `KONRO_CSRF_SECRET` | unset | The secret for the admin pages' CSRF tokens. Without it, Konro derives one. |
 | `KONRO_DATA_DIR` | `/data` in Compose / `./data` | Where Konro keeps its database, `master.key`, kept artifacts and the dependency cache. |
 | `KONRO_DOCKER_HOST`, `KONRO_DOCKER_HOSTS` | the sidecar's socket in Compose | The Docker daemon of each slot, one address per slot in `KONRO_DOCKER_HOSTS`. Only ever a [dedicated daemon](security.md#dedicated-docker-daemon): Konro deletes every container on it. |
+
+The three Compose files pass every setting above to Konro, under either name, except the ones that describe the stack itself, which they set: `KONRO_HOST`, `KONRO_PORT`, `KONRO_DATA_DIR`, `KONRO_CACHE_DIR`, `KONRO_PUBLISHED_HOST`, `KONRO_DOCKER_HOST` and `KONRO_DOCKER_HOSTS` (always the stack's own private sidecars), plus `KONRO_CACHE_ADDRESS`. To change one of those, edit the `web` service's `environment` in your copy of the file. An empty value in `.env` counts as unset, so the file's default applies.
 
 Compose itself also reads `KONRO_LISTEN_HOST` (default `127.0.0.1`) and `KONRO_LISTEN_PORT` (default `8755`) for the address it publishes, and `docker-compose.vps.yml` and `docker-compose.multi.yml` read `KONRO_IMAGE` for the image to run. See [setting precedence with Docker Compose](vps.md#setting-precedence-with-docker-compose).
 
