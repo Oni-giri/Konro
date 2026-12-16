@@ -209,6 +209,8 @@ Konro encrypts saved Git credentials, workflow secrets, and private overlays wit
 
   `--out` also takes a file or folder path inside the container, such as `--out /data/backups/` (the folder must exist). An existing installation can keep its backup folder, such as `~/act-ci-backups`; use it in place of `~/konro-backups` below.
 
+  The backups folder stays private to you. The container runs as uid 1000, which may not be your user, so the restore commands below don't mount the folder: they send the backup into the container on standard input.
+
 The backup is a `.tar.gz` file with:
 
 - `act_ci.db`: a consistent copy of the database made with SQLite's `VACUUM INTO`, while runs keep writing. Secrets in it stay encrypted.
@@ -237,40 +239,46 @@ The signature is checked before the database is copied out of the file. It refus
      ```bash
      docker compose -p act-ci -f docker-compose.vps.yml stop web
      ```
-2. **Restore** (the backup's folder is mounted read-only at `/backup`):
+2. **Restore.** Put the name of your backup in place of `konro-backup-20261209T101500Z.tar.gz`. The command copies it into the container's own temporary folder, which is deleted with the container, and restores from there:
    - Built from source:
      ```bash
-     docker compose -p act-ci run --rm -T --no-deps \
-       -v "$HOME/konro-backups:/backup:ro" web \
-       konro restore /backup/konro-backup-20261209T101500Z.tar.gz
+     docker compose -p act-ci run --rm -T --no-deps --entrypoint /bin/sh web -ec '
+         cat > /tmp/backup.tar.gz
+         konro restore /tmp/backup.tar.gz
+       ' < "$HOME/konro-backups/konro-backup-20261209T101500Z.tar.gz"
      ```
    - Published image:
      ```bash
-     docker compose -p act-ci -f docker-compose.vps.yml run --rm -T --no-deps \
-       -v "$HOME/konro-backups:/backup:ro" web \
-       act-ci restore /backup/konro-backup-20261209T101500Z.tar.gz
+     docker compose -p act-ci -f docker-compose.vps.yml run --rm -T --no-deps --entrypoint /bin/sh web -ec '
+         cat > /tmp/backup.tar.gz
+         act-ci restore /tmp/backup.tar.gz
+       ' < "$HOME/konro-backups/konro-backup-20261209T101500Z.tar.gz"
      ```
 
    **On a new server**, put the old master key in place first, in one of two ways:
    - If it was the `KONRO_MASTER_KEY` value in `.env`, set the same value in the new `.env`, then restore as above.
-   - If it was `/data/master.key`, save the key you backed up in a file of its own, outside the backups folder: `~/master.key`, with `chmod 600 ~/master.key`. Restore with the command below instead, which writes that key to `/data/master.key` first. Then delete `~/master.key`: your saved copy stays where you keep it.
+   - If it was `/data/master.key`, save the key you backed up in a file of its own: `~/master.key`, with `chmod 600 ~/master.key`. Write it to `/data/master.key` with the first command below, then restore with the second. Then delete `~/master.key`: your saved copy stays where you keep it.
      - Built from source:
        ```bash
-       docker compose -p act-ci run --rm -T --no-deps \
-         -v "$HOME/konro-backups:/backup:ro" --entrypoint /bin/sh web -ec '
+       docker compose -p act-ci run --rm -T --no-deps --entrypoint /bin/sh web -ec '
            umask 077
            cat > /data/master.key
-           konro restore /backup/konro-backup-20261209T101500Z.tar.gz
          ' < "$HOME/master.key"
+       docker compose -p act-ci run --rm -T --no-deps --entrypoint /bin/sh web -ec '
+           cat > /tmp/backup.tar.gz
+           konro restore /tmp/backup.tar.gz
+         ' < "$HOME/konro-backups/konro-backup-20261209T101500Z.tar.gz"
        ```
      - Published image:
        ```bash
-       docker compose -p act-ci -f docker-compose.vps.yml run --rm -T --no-deps \
-         -v "$HOME/konro-backups:/backup:ro" --entrypoint /bin/sh web -ec '
+       docker compose -p act-ci -f docker-compose.vps.yml run --rm -T --no-deps --entrypoint /bin/sh web -ec '
            umask 077
            cat > /data/master.key
-           act-ci restore /backup/konro-backup-20261209T101500Z.tar.gz
          ' < "$HOME/master.key"
+       docker compose -p act-ci -f docker-compose.vps.yml run --rm -T --no-deps --entrypoint /bin/sh web -ec '
+           cat > /tmp/backup.tar.gz
+           act-ci restore /tmp/backup.tar.gz
+         ' < "$HOME/konro-backups/konro-backup-20261209T101500Z.tar.gz"
        ```
 3. **Start `web`:**
    - Built from source:
@@ -284,7 +292,41 @@ The signature is checked before the database is copied out of the file. It refus
      curl -fsS http://127.0.0.1:8755/healthz
      ```
 
-Runs that were active when the backup was made show as failed (`Run interrupted by service restart`), and runs that were queued start again. Artifacts whose files aren't in the data folder are removed from the run pages. Once everything works, delete `/data/act_ci.db.before-restore-<time>`. To undo the restore, stop `web` and move that file back to `/data/act_ci.db`.
+Runs that were active when the backup was made show as failed (`Run interrupted by service restart`), and runs that were queued start again. Artifacts whose files aren't in the data folder are removed from the run pages.
+
+The restore printed where it kept the old database, such as `/data/act_ci.db.before-restore-20261209T103000Z`, with its `-wal` and `-shm` files if there were any. Use that name in place of the example in the commands below.
+
+**Once everything works**, delete the old database. This runs in the running `web` container, so the command is the same for both installs:
+```bash
+docker compose -p act-ci exec -T web sh -ec '
+    old=/data/act_ci.db.before-restore-20261209T103000Z
+    rm -f "$old" "$old-wal" "$old-shm"
+  '
+```
+
+**To undo the restore**, stop `web` as in step 1, put the old database back with the command for your install, which also drops the restored database's `-wal` and `-shm` files, then start `web` as in step 3:
+- Built from source:
+  ```bash
+  docker compose -p act-ci run --rm -T --no-deps --entrypoint /bin/sh web -ec '
+      old=/data/act_ci.db.before-restore-20261209T103000Z
+      rm -f /data/act_ci.db-wal /data/act_ci.db-shm
+      mv "$old" /data/act_ci.db
+      for side in -wal -shm; do
+        if [ -e "$old$side" ]; then mv "$old$side" "/data/act_ci.db$side"; fi
+      done
+    '
+  ```
+- Published image:
+  ```bash
+  docker compose -p act-ci -f docker-compose.vps.yml run --rm -T --no-deps --entrypoint /bin/sh web -ec '
+      old=/data/act_ci.db.before-restore-20261209T103000Z
+      rm -f /data/act_ci.db-wal /data/act_ci.db-shm
+      mv "$old" /data/act_ci.db
+      for side in -wal -shm; do
+        if [ -e "$old$side" ]; then mv "$old$side" "/data/act_ci.db$side"; fi
+      done
+    '
+  ```
 
 ## Update Konro
 
@@ -420,26 +462,32 @@ If an update misbehaves, wait for active runs to finish. Rollback to a version w
    - Moved from an Act-CI published image to a source build: see step 5 of [Upgrade from Act-CI](#upgrade-from-act-ci) instead.
 
    Use the same project name and volumes.
-3. **If the upgrade ran a schema migration**, restore the pre-upgrade database backup with that previous version. Don't restore with the new one: it would upgrade the database again. If the previous version has the `restore` command, follow step 2 of [Restore a backup](#restore-a-backup). Otherwise copy the database in by hand (from a `.tar.gz` backup, `act_ci.db` is extracted first):
+3. **If the upgrade ran a schema migration**, restore the pre-upgrade database backup with that previous version. Don't restore with the new one: it would upgrade the database again. If the previous version has the `restore` command, follow step 2 of [Restore a backup](#restore-a-backup). Otherwise copy the database in by hand. Set `BACKUP` to your backup: a `.tar.gz` backup, whose `act_ci.db` is extracted, or a plain copy of `act_ci.db`. Like a restore, the command sends it into the container on standard input:
    - Built from source:
      ```bash
+     BACKUP="$HOME/konro-backups/konro-backup-20261209T101500Z.tar.gz"
      docker compose -p act-ci run --rm -T --no-deps --entrypoint /bin/sh \
-       -v "$HOME/konro-backups:/backup:ro" web -ec '
+       -e BACKUP="$BACKUP" web -ec '
          rm -f /data/act_ci.db-wal /data/act_ci.db-shm
-         if [ -f /backup/act_ci.db ]; then cp /backup/act_ci.db /data/act_ci.db
-         else tar -xzf /backup/konro-backup-20261209T101500Z.tar.gz -C /data act_ci.db; fi
+         case "$BACKUP" in
+           *.tar.gz) tar -xzf - -C /data act_ci.db ;;
+           *) cat > /data/act_ci.db ;;
+         esac
          chmod 600 /data/act_ci.db
-       '
+       ' < "$BACKUP"
      ```
    - Published image:
      ```bash
+     BACKUP="$HOME/konro-backups/konro-backup-20261209T101500Z.tar.gz"
      docker compose -p act-ci -f docker-compose.vps.yml run --rm -T --no-deps --entrypoint /bin/sh \
-       -v "$HOME/konro-backups:/backup:ro" web -ec '
+       -e BACKUP="$BACKUP" web -ec '
          rm -f /data/act_ci.db-wal /data/act_ci.db-shm
-         if [ -f /backup/act_ci.db ]; then cp /backup/act_ci.db /data/act_ci.db
-         else tar -xzf /backup/konro-backup-20261209T101500Z.tar.gz -C /data act_ci.db; fi
+         case "$BACKUP" in
+           *.tar.gz) tar -xzf - -C /data act_ci.db ;;
+           *) cat > /data/act_ci.db ;;
+         esac
          chmod 600 /data/act_ci.db
-       '
+       ' < "$BACKUP"
      ```
 4. **Start every service** and check it:
    - Built from source:
