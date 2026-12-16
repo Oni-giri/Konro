@@ -117,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
     from .seed import LIVE_STEP_MAX_CHARS
     from .server import check_build, find_build, idle_rss
 
-    out = args.out or Path(tempfile.gettempdir()) / "act-ci-ui-bench" / time.strftime("%Y%m%d-%H%M%S")
+    out = args.out or Path(tempfile.gettempdir()) / "konro-ui-bench" / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     pages_file = args.pages_file or PAGES_DIR / f"{args.ui}.json"
     started = time.monotonic()

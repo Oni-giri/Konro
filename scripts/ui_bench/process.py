@@ -40,7 +40,7 @@ class ServerProcess:
         self.call_timeout = call_timeout
         self.appended_chars = 0
         self._proc: subprocess.Popen[str] | None = None
-        self._tmp = tempfile.TemporaryDirectory(prefix="act-ci-ui-bench-")
+        self._tmp = tempfile.TemporaryDirectory(prefix="konro-ui-bench-")
         try:
             data_dir = Path(self._tmp.name) / "data"
             factory = _absolute_factory(app_factory)

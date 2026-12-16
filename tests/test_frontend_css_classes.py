@@ -14,7 +14,7 @@ FRONTEND = ROOT / "frontend" / "src"
 OMAKASE_CSS = ROOT / "src" / "act_ci" / "static" / "omakase" / "css" / "omakase.css"
 
 # Classes that only mark elements for scripts and tests, and prefixes finished at runtime.
-HOOKS = {"act-ci", "act-ci-backup", "act-log-pre", "act-signout", "act-step", "om-theme"}
+HOOKS = {"act-log-pre", "act-signout", "act-step", "om-theme"}
 PREFIXES = ("act-ansi-f", "act-ansi-g", "act-proj-", "act-rp-proj-", "om-mk-", "om-st-")
 
 
