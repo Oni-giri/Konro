@@ -76,7 +76,7 @@ This builds Konro on the server from a clone of the repository, with [`docker-co
    ```
 4. [Back up the master key](#back-up-konro), which Konro made when it first started.
 
-Then [open Konro](#allow-remote-access) and [run your first workflow](../README.md#run-your-first-workflow). Every setting in the [configuration reference](configuration.md#environment-variables) can go in `.env`, except the few the Compose file sets itself (listed under the table). To change something in the Compose file itself, such as its ports, put the change in a `docker-compose.override.yml` next to it rather than editing `docker-compose.yml`: Compose reads that file whenever you don't pass `-f`, and [updates](#update-a-source-build) leave it alone.
+Then [open Konro](#allow-remote-access) and [run your first workflow](../README.md#run-your-first-workflow). Every setting in the [configuration reference](configuration.md#environment-variables) can go in `.env`, except the few the Compose file sets itself (listed under the table). To change something in the Compose file itself, such as an extra mount, put the change in a `docker-compose.override.yml` next to it rather than editing `docker-compose.yml`: Compose reads that file whenever you don't pass `-f`, and [updates](#update-a-source-build) leave it alone. The address and port are the exception: set them with `KONRO_LISTEN_HOST` and `KONRO_LISTEN_PORT` in `.env`, as [Publish on another address](#publish-on-another-address) explains.
 
 ## Install with the published image
 
@@ -167,7 +167,9 @@ To publish Konro on another address, such as the server's Tailscale IP or `0.0.0
 - **Built from source**, in your clone: `docker compose -p act-ci up -d`
 - **Published image**, in `~/konro`: `docker compose -p act-ci -f docker-compose.vps.yml up -d`
 
-`KONRO_LISTEN_PORT` changes the port the same way. Konro refuses to start without an admin password when the published address is outside loopback.
+`KONRO_LISTEN_PORT` changes the port the same way. Konro refuses to start without an admin password when `KONRO_LISTEN_HOST` is outside loopback.
+
+Change the address and port only with these two settings, not with `ports` in a `docker-compose.override.yml`: Compose adds an override's ports to the file's own `127.0.0.1:8755` instead of replacing them, and Konro learns the address only from `KONRO_LISTEN_HOST`, so it would start on the extra address without asking for a password.
 
 How this works: the app always listens on `0.0.0.0:8080` inside its container. The Compose files publish it at `KONRO_LISTEN_HOST` (then `ACT_CI_LISTEN_HOST`, default `127.0.0.1`) and pass that address to the `web` container as `ACT_CI_PUBLISHED_HOST`, so the pinned pre-Konro image enforces the same safeguard. Konro accepts either `KONRO_PUBLISHED_HOST` or `ACT_CI_PUBLISHED_HOST`.
 
@@ -326,7 +328,7 @@ Keep the same Compose project name, volume names and mount paths. Leave existing
    ```
    `git switch main` takes the clone back to the main branch after a rollback. `git log` shows the commit you built, and `ps` should show `web` up for only a few seconds, as it was started again from the new build. (`konro --version` can't tell you: it prints 0.4.1 until the first Konro release, like the last Act-CI release.)
 
-If `git pull` stops because you changed a tracked file such as `docker-compose.yml`, move your changes into a `docker-compose.override.yml` next to it (Compose reads it whenever you don't pass `-f`; with `-f docker-compose.multi.yml`, add `-f docker-compose.override.yml` after it), then run `git checkout docker-compose.yml` and the steps again.
+If `git pull` stops because you changed a tracked file such as `docker-compose.yml`, move your changes into a `docker-compose.override.yml` next to it (Compose reads it whenever you don't pass `-f`; with `-f docker-compose.multi.yml`, add `-f docker-compose.override.yml` after it), then run `git checkout docker-compose.yml` and the steps again. A changed address or port goes in `.env` instead, as `KONRO_LISTEN_HOST` and `KONRO_LISTEN_PORT` (see [Publish on another address](#publish-on-another-address)).
 
 There's no Konro release tag yet: the tags so far, up to `v0.4.1`, are Act-CI releases, so checking one out goes back to Act-CI. Once Konro releases are tagged, you can update to one with `git fetch --tags && git checkout <tag>` in place of the `git switch` and `git pull` lines.
 
@@ -381,7 +383,7 @@ Konro was called Act-CI until 0.4.1. An existing installation keeps its names: t
      curl -fsS http://127.0.0.1:8755/healthz
      docker compose -p act-ci exec -T web konro --version
      ```
-     The last line prints `Konro …` (Act-CI has no `konro` command). `docker-compose.yml` lets you allow Docker inside workflow jobs (the per-repository switch) unless `.env` says `KONRO_ALLOW_DIND_JOBS=0` (or `ACT_CI_ALLOW_DIND_JOBS=0`), so add that line unless a repository you fully trust needs Docker in its jobs. If you changed your Act-CI Compose file (ports, extra mounts), make the same changes in a `docker-compose.override.yml` in `~/konro-src`. From now on, use the source-build commands in this guide.
+     The last line prints `Konro …` (Act-CI has no `konro` command). `docker-compose.yml` lets you allow Docker inside workflow jobs (the per-repository switch) unless `.env` says `KONRO_ALLOW_DIND_JOBS=0` (or `ACT_CI_ALLOW_DIND_JOBS=0`), so add that line unless a repository you fully trust needs Docker in its jobs. If you changed your Act-CI Compose file, carry the changes over: a different address or port as `KONRO_LISTEN_HOST` and `KONRO_LISTEN_PORT` in `~/konro-src/.env` (not as `ports` in an override file, see [Publish on another address](#publish-on-another-address)), and anything else, such as extra mounts, in a `docker-compose.override.yml` in `~/konro-src`. From now on, use the source-build commands in this guide.
    - **Once a Konro image is published**, Act-CI published-image installs can instead follow [Update the published image](#update-the-published-image): replace the Compose file, keeping your local changes, set the image, then check what runs.
 4. Reload any open admin tab: the pages change from the old server-rendered ones to Konro's.
 5. **To go back to Act-CI**, drain, then start your Act-CI install again:
