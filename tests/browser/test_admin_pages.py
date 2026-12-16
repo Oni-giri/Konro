@@ -1,6 +1,6 @@
 """ACT-49's pages in a real browser: API tokens, Activity log, Backup, GitHub and Impact.
 
-Each page: its checklist (see FRONTEND_PLAN.md), axe in light and dark, no console errors, and
+Each page: its checklist (the tests below), axe in light and dark, no console errors, and
 no sideways page scroll at 390 px (tables scroll inside their own box). Secrets: a new API token
 is shown once and is in no browser storage or later response, and is gone after leaving the page;
 GitHub tokens and the webhook secret are never sent back, only "saved".

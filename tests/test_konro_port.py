@@ -235,28 +235,27 @@ def test_settings_new_since_0_4_1_take_only_the_konro_name(monkeypatch, tmp_path
 
 # Docs that name the old product on purpose, as main's rebrand wrote them: how existing
 # installations keep working (its Compose project, image, settings, database and commands keep
-# their names), and the project's history. Every other doc, a new one included, must say Konro.
+# their names). Every other doc, a new one included, must say Konro.
 DOCS_THAT_NAME_THE_OLD_PRODUCT = {
     "docs/github.md",
     "docs/releasing.md",
     "docs/runner-images.md",
     "docs/vps.md",
-    "EVIDENCE.md",
-    "PLAN.md",
-    "REVIEW_ISSUES.md",
-    "REVIEWER_NOTES.md",
-    "ideas.md",
 }
+# The project's history from the Act-CI days (plans, review notes, evidence, the ACT-50 test map),
+# kept as written: every file in this folder except its README, which must say Konro.
+HISTORY = "docs/history/"
 # Kept names the other docs may mention: Python code by its import path (the package stays
 # act_ci, as in src/act_ci/, which test_konro_brand allows everywhere).
 DOC_ALLOWED = ("`act_ci.spa.build_id(app)`", "`act_ci.app:create_app`")
 # The README and the guides it was split into (ACT-55) keep main's mentions of the old names, and
 # only those. Each entry is the exact text around a name existing installations still use, as
 # main's rebrand wrote it in the README, under the doc that has it now, and must appear exactly
-# once there: a kept name can't be reused in new text, nor a kept phrase copied elsewhere. Three
-# README phrases left with the facts they belonged to for docs that may name the old product:
-# the commit status contexts (docs/github.md), the 0.2.1 log upgrade's `act_ci.db` size and the
-# restore's `act_ci.db.before-restore-<time>` (docs/vps.md).
+# once there: a kept name can't be reused in new text, nor a kept phrase copied elsewhere. Four
+# README phrases (three facts) left with the facts they belonged to for docs that may name the old
+# product: the two commit status contexts (docs/github.md), the 0.2.1 log upgrade's `act_ci.db`
+# size and the restore's `act_ci.db.before-restore-<time>` (docs/vps.md). The only new ones are
+# the sentences that say what the old name was (ACT-55): in the README and in docs/history/.
 KEPT = {
     "README.md": (
         "containing `yakitori-act-ci` (or open it directly once synced)",  # the Umbrel app id
@@ -285,6 +284,9 @@ KEPT = {
     "docs/mcp.md": (
         '"Authorization": "Bearer actci_..."\n',
     ),
+    "docs/history/README.md": (
+        "the project's history from the Act-CI days, before it was renamed Konro.",  # what the folder is
+    ),
     "docs/runners.md": (
         "the image is tagged `act-ci-runner/<repository id>:<hash>`, where",  # the repository runner image's tag
     ),
@@ -298,8 +300,10 @@ def test_docs_call_the_product_konro():
 
     root = Path(__file__).resolve().parents[1]
     listed = subprocess.run(["git", "ls-files", "*.md"], cwd=root, capture_output=True, text=True, check=True)
-    docs = sorted(set(listed.stdout.split()) - DOCS_THAT_NAME_THE_OLD_PRODUCT)
-    assert {"README.md", "frontend/README.md", "frontend/DEVELOPMENT.md", "scripts/ui_bench/README.md", "docs/act50-test-map.md",
+    history = {d for d in listed.stdout.split() if d.startswith(HISTORY) and d != HISTORY + "README.md"}
+    assert {HISTORY + name for name in ("PLAN.md", "EVIDENCE.md", "ideas.md", "act50-test-map.md")} <= history
+    docs = sorted(set(listed.stdout.split()) - DOCS_THAT_NAME_THE_OLD_PRODUCT - history)
+    assert {"README.md", "frontend/README.md", "frontend/DEVELOPMENT.md", "scripts/ui_bench/README.md", HISTORY + "README.md",
             "docs/README.md", "docs/api.md", "docs/configuration.md", "docs/development.md", "docs/mcp.md", "docs/queue.md",
             "docs/repositories.md", "docs/runners.md", "docs/runs.md", "docs/security.md", "docs/storage.md"} <= set(docs)
     assert DOCS_THAT_NAME_THE_OLD_PRODUCT <= set(listed.stdout.split()), "remove docs that are gone"

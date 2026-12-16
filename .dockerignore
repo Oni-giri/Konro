@@ -10,10 +10,7 @@ __pycache__
 *.db-wal
 master.key
 tests
-PLAN.md
-EVIDENCE.md
-REVIEWER_NOTES.md
-REVIEW_ISSUES.md
+docs/history
 frontend/node_modules
 frontend/dist
 src/act_ci/static/app
