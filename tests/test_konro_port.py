@@ -235,46 +235,70 @@ def test_settings_new_since_0_4_1_take_only_the_konro_name(monkeypatch, tmp_path
 
 # Docs that name the old product on purpose, as main's rebrand wrote them: how existing
 # installations keep working (its Compose project, image, settings, database and commands keep
-# their names), and the project's history. Every other doc, a new one included, must say Konro.
+# their names). Every other doc, a new one included, must say Konro.
 DOCS_THAT_NAME_THE_OLD_PRODUCT = {
     "docs/github.md",
     "docs/releasing.md",
     "docs/runner-images.md",
     "docs/vps.md",
-    "EVIDENCE.md",
-    "PLAN.md",
-    "REVIEW_ISSUES.md",
-    "REVIEWER_NOTES.md",
-    "ideas.md",
+}
+# The project's history from the Act-CI days (plans, review notes, evidence), kept as written.
+# Only these files: the folder's README, the ACT-50 test map (written after the rename) and any file
+# added there later must say Konro.
+HISTORY = "docs/history/"
+HISTORY_THAT_NAMES_THE_OLD_PRODUCT = {
+    HISTORY + name for name in ("PLAN.md", "EVIDENCE.md", "REVIEWER_NOTES.md", "REVIEW_ISSUES.md", "ideas.md")
 }
 # Kept names the other docs may mention: Python code by its import path (the package stays
 # act_ci, as in src/act_ci/, which test_konro_brand allows everywhere).
 DOC_ALLOWED = ("`act_ci.spa.build_id(app)`", "`act_ci.app:create_app`")
-# The README keeps main's mentions of the old names, and only those. Each entry is the exact text
-# around a name existing installations still use, as main's rebrand wrote it, and must appear
-# exactly once: a kept name can't be reused in new text, nor a kept phrase copied elsewhere.
-README_KEPT = (
-    "containing `yakitori-act-ci` (or open it directly once synced)",  # the Umbrel app id
-    "Store releases before the rename list the app as **Act-CI**.",  # store releases before the rename
-    "Its default pin is the last Act-CI release until a Konro image is available.",  # the VPS Compose pin
-    "docker compose -p act-ci -f docker-compose.vps.yml up -d\n",  # the Compose project
-    "docker compose -p act-ci up -d --build\n",
-    "and the corresponding `ACT_CI_*` aliases.",  # setting aliases
-    "overrides `ACT_CI_CACHE_MAX_MB=5120`, while",
-    "leaves a configured `ACT_CI_ADMIN_PASSWORD` in use.",
-    "The `act-ci` command and `python -m act_ci` still work.",  # the old commands
-    "| `/var/run/actci-cache` in Compose / unset |",  # the cache folder in Compose
-    "the part between `# >>> act-ci job firewall` and `# <<< act-ci job firewall`.",  # the sidecar script's markers
-    "copy the `actci_...` token immediately.",  # the API tokens' prefix
-    'export KONRO_TOKEN="actci_..."\n',
-    '"Authorization": "Bearer actci_..."\n',
-    "the same pull request context (`act-ci/pr/...`) as the run it reruns",  # commit status contexts
-    "to the tested commit as `act-ci/<workflow>` (`act-ci/pr/<workflow>` for PR runs).",
-    "A run of only one job reports as `act-ci/<workflow>/<job>`, so",
-    "(the size of `act_ci.db` is an upper bound)",  # the database file
-    "keeps the old database as `act_ci.db.before-restore-<time>` (",
-    "the image is tagged `act-ci-runner/<repository id>:<hash>`, where",  # the repository runner image's tag
-)
+# The README and the guides it was split into (ACT-55) keep main's mentions of the old names, and
+# only those. Each entry is the exact text around a name existing installations still use, as
+# main's rebrand wrote it in the README, under the doc that has it now, and must appear exactly
+# once there: a kept name can't be reused in new text, nor a kept phrase copied elsewhere. Four
+# README phrases (three facts) left with the facts they belonged to for docs that may name the old
+# product: the two commit status contexts (docs/github.md), the 0.2.1 log upgrade's `act_ci.db`
+# size and the restore's `act_ci.db.before-restore-<time>` (docs/vps.md). The only new ones are
+# the sentences that say what the old name was, and where it still shows until a Konro release
+# (ACT-55): in the README and in docs/history/.
+KEPT = {
+    "README.md": (
+        "containing `yakitori-act-ci` (or open it directly once synced)",  # the Umbrel app id
+        "the store lists the app as **Act-CI** and it runs Act-CI 0.4.1, with the older admin pages under the "
+        "old name.",  # the store's app until a Konro release reaches it
+        "The published image still runs **Act-CI 0.4.1**, the previous release:",  # the VPS Compose pin
+        "Konro was called Act-CI until 0.4.1, and existing installations keep their names (the `act-ci` "
+        "Compose project, `ACT_CI_*` settings, `actci_` tokens): see [Upgrade from Act-CI]"
+        "(docs/vps.md#upgrade-from-act-ci).",  # the rename (ACT-55)
+        "docker compose -p act-ci up -d --build\n",  # the Compose project
+    ),
+    "docs/configuration.md": (
+        "and the corresponding `ACT_CI_*` aliases.",  # setting aliases
+        "overrides `ACT_CI_CACHE_MAX_MB=5120`, while",
+        "leaves a configured `ACT_CI_ADMIN_PASSWORD` in use.",
+        "The `act-ci` command and `python -m act_ci` still work.",  # the old commands
+        "| `/var/run/actci-cache` in Compose / unset |",  # the cache folder in Compose
+    ),
+    "docs/security.md": (
+        "the part between `# >>> act-ci job firewall` and `# <<< act-ci job firewall`.",  # the sidecar script's markers
+    ),
+    "docs/repositories.md": (
+        "copy the `actci_...` token immediately.",  # the API tokens' prefix
+    ),
+    "docs/api.md": (
+        'export KONRO_TOKEN="actci_..."\n',
+        "the same pull request context (`act-ci/pr/...`) as the run it reruns",  # commit status contexts
+    ),
+    "docs/mcp.md": (
+        '"Authorization": "Bearer actci_..."\n',
+    ),
+    "docs/history/README.md": (
+        "the project's history from the Act-CI days, before it was renamed Konro.",  # what the folder is
+    ),
+    "docs/runners.md": (
+        "the image is tagged `act-ci-runner/<repository id>:<hash>`, where",  # the repository runner image's tag
+    ),
+}
 
 
 def test_docs_call_the_product_konro():
@@ -284,14 +308,21 @@ def test_docs_call_the_product_konro():
 
     root = Path(__file__).resolve().parents[1]
     listed = subprocess.run(["git", "ls-files", "*.md"], cwd=root, capture_output=True, text=True, check=True)
-    docs = sorted(set(listed.stdout.split()) - DOCS_THAT_NAME_THE_OLD_PRODUCT)
-    assert {"README.md", "frontend/README.md", "frontend/DEVELOPMENT.md", "scripts/ui_bench/README.md", "docs/act50-test-map.md"} <= set(docs)
+    assert HISTORY_THAT_NAMES_THE_OLD_PRODUCT <= set(listed.stdout.split()), "remove history files that are gone"
+    docs = sorted(set(listed.stdout.split()) - DOCS_THAT_NAME_THE_OLD_PRODUCT - HISTORY_THAT_NAMES_THE_OLD_PRODUCT)
+    assert {"README.md", "frontend/README.md", "frontend/DEVELOPMENT.md", "scripts/ui_bench/README.md", HISTORY + "README.md",
+            HISTORY + "act50-test-map.md",
+            "docs/README.md", "docs/api.md", "docs/configuration.md", "docs/development.md", "docs/mcp.md", "docs/queue.md",
+            "docs/repositories.md", "docs/runners.md", "docs/runs.md", "docs/security.md", "docs/storage.md"} <= set(docs)
     assert DOCS_THAT_NAME_THE_OLD_PRODUCT <= set(listed.stdout.split()), "remove docs that are gone"
+    assert set(KEPT) <= set(docs), "a doc with kept phrases is missing or excluded"
     found = {}
+    counts = {}
     for doc in docs:
-        kept = DOC_ALLOWED + (README_KEPT if doc == "README.md" else ())
-        if hits := old_names((root / doc).read_text(encoding="utf-8"), also_allowed=kept):
+        text = (root / doc).read_text(encoding="utf-8")
+        kept = DOC_ALLOWED + KEPT.get(doc, ())
+        if hits := old_names(text, also_allowed=kept):
             found[doc] = hits
+        counts.update({(doc, phrase): text.count(phrase) for phrase in KEPT.get(doc, ())})
     assert found == {}
-    readme = (root / "README.md").read_text(encoding="utf-8")
-    assert {kept: readme.count(kept) for kept in README_KEPT} == dict.fromkeys(README_KEPT, 1)
+    assert counts == {(doc, phrase): 1 for doc, phrases in KEPT.items() for phrase in phrases}

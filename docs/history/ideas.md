@@ -1,3 +1,5 @@
+> Project history, kept as written: not current documentation. For that, see the [documentation](../README.md).
+
 # ideas.md — Act-CI
 
 Loose notes and "would be nice" items that are **not** committed work. Nothing here is a

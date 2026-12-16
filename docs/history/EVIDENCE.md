@@ -1,3 +1,5 @@
+> Project history, kept as written: not current documentation. For that, see the [documentation](../README.md).
+
 # Act-CI — Verification Evidence & Architecture Report
 
 ## 1. Latest Release (v0.1.6)

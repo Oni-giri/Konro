@@ -94,6 +94,9 @@ export function Component() {
   );
 }
 
+// An installation started without -p is named after its folder instead.
+const OTHER_PROJECT = " (if your Compose project has another name, put it after -p)";
+
 function MasterKey({ data }: { data: BackupStatus }) {
   return (
     <AdminCard title="Back up the master key separately" label="Master key">
@@ -108,7 +111,8 @@ function MasterKey({ data }: { data: BackupStatus }) {
           <>
             {" "}
             With Docker Compose, print it with{" "}
-            <span className="om-mono">docker compose exec web cat {data.key_location}</span>
+            <span className="om-mono">docker compose -p act-ci exec -T web cat {data.key_location}</span>
+            {OTHER_PROJECT}
           </>
         )}
       </p>
@@ -174,7 +178,8 @@ function Download({
           <p>Not included: {data.not_included.join(", ")}.</p>
           <p className="om-hint act-adm-wrap">
             Only one backup is made at a time. From the command line:{" "}
-            <span className="om-mono">docker compose exec -T web konro backup --out - &gt; konro-backup.tar.gz</span>
+            <span className="om-mono">docker compose -p act-ci exec -T web konro backup --out - &gt; konro-backup.tar.gz</span>
+            {OTHER_PROJECT}
           </p>
           <ActionError error={error} />
           <p className="om-sr" role="status">
@@ -200,7 +205,10 @@ function Restore({ data }: { data: BackupStatus }) {
         <span className="om-mono">konro restore FILE</span> with the same data folder (
         <span className="om-mono">{data.data_dir}</span>). It checks the file and the key before changing anything, and
         keeps the old database next to the new one. Then start Konro again. The steps for Docker Compose are in{" "}
-        <span className="om-mono">docs/vps.md</span>.
+        <a className="om-link act-link-inline" href="https://github.com/Oni-giri/Konro/blob/main/docs/vps.md#restore-a-backup" target="_blank" rel="noopener">
+          Restore a backup
+        </a>
+        .
       </p>
     </AdminCard>
   );

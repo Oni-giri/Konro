@@ -441,9 +441,12 @@ def test_screenshot_script_makes_the_readme_picture_from_generic_data(tmp_path: 
     # Loading the script mustn't need Playwright: Level 1 has none.
     from scripts import capture_ui_screenshots as shots
 
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[1]
+    readme = (root / "README.md").read_text(encoding="utf-8")
     assert f"](assets/{shots.README_SHOT})" in readme
-    assert "capture_ui_screenshots.py --readme --out assets" in readme
+    # How to make it again is in the development guide (ACT-55).
+    guide = (root / "docs" / "development.md").read_text(encoding="utf-8")
+    assert "capture_ui_screenshots.py --readme --out assets" in guide
     app = create_app(bench_settings(tmp_path / "data"))
     run_id = shots.seed_readme(app)
     db = app.state.db

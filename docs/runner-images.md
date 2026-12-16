@@ -1,3 +1,5 @@
+[Konro](../README.md) / [Documentation](README.md)
+
 # Runner images with tools preinstalled
 
 Konro deletes every volume on a slot's Docker after each run, including `act`'s tool cache
@@ -81,10 +83,10 @@ the slow part.
 
 > **Or let Konro build it.** Put the Dockerfile at `.act-ci/runner.Dockerfile` in the
 > repository, and turn on **Build the runner image from the repository** when editing the
-> repository on the **Repos** page. Konro then builds it on the slot before each run and
+> repository on the **Repositories** page. Konro then builds it on the slot before each run and
 > rebuilds it only when a file in `.act-ci` changes, so you can skip steps 2 and 3. The build
 > context is the `.act-ci` folder only, and Docker's classic builder is used. See
-> [Build the runner image from the repository](../README.md#build-the-runner-image-from-the-repository).
+> [Build the runner image from the repository](runners.md#build-the-runner-image-from-the-repository).
 
 Each slot's Docker downloads the image itself the first time a run needs it, so publish it to a
 registry. A public image is simplest: Konro has no setting for registry logins, so private
@@ -108,9 +110,9 @@ slot's Docker, and anything built there is subject to image cleanup.
 Konro maps the `ubuntu-latest`, `ubuntu-24.04`, `ubuntu-22.04` and `ubuntu-20.04` labels to the
 repository's default image.
 
-- **Existing repository:** on the **Repos** page, click **Edit**, set **Default Runner Image**
-  to your image's full name and tag, and save.
-- **New repository:** set **Default Runner Image** when you add it, or pass `default_image` when
+- **Existing repository:** on the **Repositories** page, click **Edit**, set **Default runner container image**
+  to your image's full name and tag, and click **Save changes**.
+- **New repository:** set **Default runner container image** when you add it, or pass `default_image` when
   registering it over the API or MCP. Registering a repository that already exists doesn't
   change its image.
 - **All new repositories:** set `KONRO_DEFAULT_RUNNER_IMAGE`. This only fills in the form; it
