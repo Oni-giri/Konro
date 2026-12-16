@@ -2,7 +2,7 @@
 
 Docker's own ``until`` filter uses an image's build date, so it deletes an older image even if
 it was only just downloaded. This uses the last time a run used the image on the slot instead,
-or, for an image no run has used yet, the time Act-CI first saw it.
+or, for an image no run has used yet, the time Konro first saw it.
 """
 
 from __future__ import annotations
@@ -53,11 +53,11 @@ class Image:
 
 
 def parse_max_age(value: str) -> float:
-    """Parse a duration such as ``168h`` or ``1h30m``, as used by ``ACT_CI_PRUNE_UNTIL``."""
+    """Parse a duration such as ``168h`` or ``1h30m``, as used by ``KONRO_PRUNE_UNTIL``."""
     cleaned = value.strip()
     if not _DURATION_RE.fullmatch(cleaned):
         logger.warning(
-            "ACT_CI_PRUNE_UNTIL=%r is not a duration such as 168h; keeping images for 168h",
+            "KONRO_PRUNE_UNTIL=%r is not a duration such as 168h; keeping images for 168h",
             value,
         )
         return DEFAULT_MAX_AGE_SECONDS

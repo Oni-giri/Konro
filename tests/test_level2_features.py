@@ -19,20 +19,20 @@ Covered:
 Run (never against a Docker daemon that holds anything you want to keep: Act-CI removes every
 container and volume on it):
 
-    ACT_CI_TEST_DOCKER_HOST=tcp://127.0.0.1:2375 \\
-    ACT_CI_TEST_CACHE_ADDRESS=<IPv4 of this machine that jobs on that daemon can reach> \\
-    ACT_CI_ACT_BINARY=/path/to/act-0.2.98 \\
+    KONRO_TEST_DOCKER_HOST=tcp://127.0.0.1:2375 \\
+    KONRO_TEST_CACHE_ADDRESS=<IPv4 of this machine that jobs on that daemon can reach> \\
+    KONRO_ACT_BINARY=/path/to/act-0.2.98 \\
     pytest -m docker tests/test_level2_features.py -rs
 
-- ``ACT_CI_TEST_DOCKER_HOST`` (required): the isolated Docker/DinD daemon; ``docker`` and ``act``
-  must be on PATH (or ``ACT_CI_ACT_BINARY``). Without it, everything here is skipped.
-- ``ACT_CI_TEST_CACHE_ADDRESS`` (artifact tests 1 to 3): as in the cache test, an address on this
+- ``KONRO_TEST_DOCKER_HOST`` (required): the isolated Docker/DinD daemon; ``docker`` and ``act``
+  must be on PATH (or ``KONRO_ACT_BINARY``). Without it, everything here is skipped.
+- ``KONRO_TEST_CACHE_ADDRESS`` (artifact tests 1 to 3): as in the cache test, an address on this
   machine that jobs can reach. The tests run the real artifact proxy (``act-ci-artifact-proxy``'s
   code) in-process on that address, so uploads go proxy -> relay -> act, as in Compose.
 - The fork test also needs a sidecar with the job firewall (``unix://`` Docker socket with an
   ``egress`` folder next to it, as in the Compose files), because Act-CI refuses to run fork code
   without it. It's skipped otherwise.
-- ``ACT_CI_TEST_RUNNER_IMAGE`` (optional): the runner image, default ``node:20-bookworm-slim``.
+- ``KONRO_TEST_RUNNER_IMAGE`` (optional): the runner image, default ``node:20-bookworm-slim``.
 """
 
 from __future__ import annotations
@@ -41,7 +41,6 @@ import asyncio
 import contextlib
 import dataclasses
 import io
-import os
 import socket
 import subprocess
 import zipfile
@@ -55,6 +54,7 @@ from act_ci import github_store
 from act_ci.app import create_app
 from act_ci.cache_proxy import ARTIFACTS, CacheProxy, address_path
 from act_ci.config import Settings
+from act_ci.env import env_setting
 from act_ci.job_network import firewall_dir
 from act_ci.models import TriggerRunRequest
 from act_ci.runner import RunnerWorker
@@ -78,10 +78,10 @@ MIB = 1024 * 1024
 
 
 def _job_address() -> str:
-    address = os.environ.get("ACT_CI_TEST_CACHE_ADDRESS", "").strip()
+    address = env_setting("TEST_CACHE_ADDRESS", "").strip()
     if not address:
         pytest.skip(
-            "Set ACT_CI_TEST_CACHE_ADDRESS to an address on this machine jobs can reach "
+            "Set KONRO_TEST_CACHE_ADDRESS to an address on this machine jobs can reach "
             "(the artifact proxy listens there)"
         )
     return address
@@ -324,7 +324,7 @@ async def test_the_per_run_limit_cuts_an_oversized_upload(
     assert all(f.size_bytes < 3_000_000 for f in files), files
     summary = store.run_summary(status.id)
     assert summary is None or int(summary.get("total_bytes") or 0) <= MIB
-    assert "ACT_CI_ARTIFACTS_RUN_MAX_MB" in logs, logs
+    assert "KONRO_ARTIFACTS_RUN_MAX_MB" in logs, logs
     # Nothing is left in the run's temporary folder, so the data disk holds no more than kept.
     _, _, tmp_root = settings.slot_dirs(0)
     assert not tmp_root.exists() or not list(tmp_root.iterdir())
@@ -414,7 +414,7 @@ async def test_a_fork_pull_request_run_keeps_no_artifacts(
     if folder is None or not folder.is_dir():
         pytest.skip(
             "Fork pull request runs need a sidecar with the job firewall: use a unix:// "
-            "ACT_CI_TEST_DOCKER_HOST with an egress folder next to the socket (Compose sidecar)"
+            "KONRO_TEST_DOCKER_HOST with an egress folder next to the socket (Compose sidecar)"
         )
     settings = _artifact_settings(base, tmp_path)
     repo = tmp_path / "repo-fork"
@@ -570,11 +570,11 @@ async def test_runner_image_is_built_reused_rebuilt_and_falls_back(
 async def test_runner_image_over_the_size_limit_is_not_used(
     tmp_path: Path, real_docker_env: tuple[Settings, str]
 ) -> None:
-    """ACT_CI_RUNNER_BUILD_MAX_MB: an image larger than the limit is refused and removed, and the
+    """KONRO_RUNNER_BUILD_MAX_MB: an image larger than the limit is refused and removed, and the
     repository's fallback mode applies."""
     settings, docker_host = real_docker_env
     if "runner_build_max_mb" not in {f.name for f in dataclasses.fields(Settings)}:
-        pytest.skip("This Act-CI has no ACT_CI_RUNNER_BUILD_MAX_MB setting")
+        pytest.skip("This Act-CI has no KONRO_RUNNER_BUILD_MAX_MB setting")
     settings = dataclasses.replace(settings, runner_build_max_mb=1)  # any real image is bigger
     repo = tmp_path / "repo-size"
     init_local_git_fixture(
@@ -597,7 +597,7 @@ async def test_runner_image_over_the_size_limit_is_not_used(
     try:
         status, logs = await _run(svc, "size", timeout_s=900)
         assert status.status == "passed", f"{status.error_message}\n{logs}"
-        assert "NO_MARKER" in logs and "ACT_CI_RUNNER_BUILD_MAX_MB" in logs, logs
+        assert "NO_MARKER" in logs and "KONRO_RUNNER_BUILD_MAX_MB" in logs, logs
         assert _built_tags(docker_host, repo_id) == []
         svc.set_runner_build_admin(repo_id, "fail")
         status, logs = await _run(svc, "size", timeout_s=900)

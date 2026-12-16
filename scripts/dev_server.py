@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Act-CI for frontend development: in-process, on 127.0.0.1, with a little demo data.
+"""Konro for frontend development: in-process, on 127.0.0.1, with a little demo data.
 
 The Vite dev server (``npm run dev`` in ``frontend/``) proxies the API, login and downloads here.
 Nothing runs workflows: the worker is off and Docker points nowhere, so this never touches your
@@ -86,7 +86,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    with tempfile.TemporaryDirectory(prefix="actci-dev-") as td:
+    with tempfile.TemporaryDirectory(prefix="konro-dev-") as td:
         settings = Settings(
             data_dir=Path(td) / "data",
             host="127.0.0.1",
@@ -107,7 +107,7 @@ def main() -> None:
         if args.ui_dist:
             app.state.spa.dist_dir = args.ui_dist.resolve()
         seed(app)
-        print(f"Act-CI dev server on http://127.0.0.1:{args.port} (data in {td})")
+        print(f"Konro dev server on http://127.0.0.1:{args.port} (data in {td})")
         # proxy_headers=False and the keep-alive, as in cli.py: keep each connection's real address,
         # and keep idle connections open past every poll.
         uvicorn.run(app, host="127.0.0.1", port=args.port, proxy_headers=False, log_level="info",

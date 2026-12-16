@@ -143,7 +143,7 @@ x-dind-sidecar: &dind-sidecar
 
       # >>> act-ci job firewall (ACT-30)
       # Jobs can't reach private networks, the tailnet, link-local or
-      # cloud metadata addresses, except ones Act-CI allows for the run.
+      # cloud metadata addresses, except ones Konro allows for the run.
       # It writes them to $$FW_DIR/allow, then waits for
       # $$FW_DIR/applied. Keep lines short: umbrelOS rewraps long ones.
       # "tcp IP:PORT" lines allow one IPv4 TCP port, such as the cache
@@ -316,10 +316,10 @@ services:
       - dind-ctl-1:/var/run/actci-ctl
 
   web:
-    # Build locally from this checkout by default, or set ACT_CI_IMAGE to a published
+    # Build locally from this checkout by default, or set KONRO_IMAGE to a published
     # release digest (v0.2.0+ / multi-slot release) when deploying without building.
     build: .
-    image: ${ACT_CI_IMAGE:-act-ci:local}
+    image: ${KONRO_IMAGE:-${ACT_CI_IMAGE:-konro:local}}
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
@@ -327,34 +327,60 @@ services:
       - docker-0
       - docker-1
     ports:
-      - "${ACT_CI_LISTEN_HOST:-127.0.0.1}:${ACT_CI_LISTEN_PORT:-8755}:8080"
+      - "${KONRO_LISTEN_HOST:-${ACT_CI_LISTEN_HOST:-127.0.0.1}}:${KONRO_LISTEN_PORT:-${ACT_CI_LISTEN_PORT:-8755}}:8080"
+    # The published fallback still reads ACT_CI_* only. If both spellings disagree,
+    # fail closed on that image so startup and docker compose exec use the same credentials.
+    entrypoint:
+      - /usr/bin/tini
+      - --
+      - /bin/sh
+      - -ec
+      - |
+        if ! command -v konro >/dev/null; then
+          python -c '
+        import os
+        for name in ("ADMIN_PASSWORD", "MASTER_KEY", "CSRF_SECRET"):
+            primary = os.getenv("KONRO_" + name, "").strip()
+            legacy = os.getenv("ACT_CI_" + name, "").strip()
+            if primary and primary != legacy:
+                raise SystemExit(f"Use one spelling for {name} with the pre-Konro image.")
+            if name != "ADMIN_PASSWORD" and primary and len(primary) < 16:
+                raise SystemExit(f"KONRO_{name} must be at least 16 characters.")
+        '
+        fi
+        exec "$$@"
+      - --
+    command: ["act-ci"]
     environment:
       ACT_CI_DATA_DIR: /data
       ACT_CI_HOST: 0.0.0.0
       ACT_CI_PORT: "8080"
-      ACT_CI_PUBLISHED_HOST: "${ACT_CI_LISTEN_HOST:-127.0.0.1}"
+      ACT_CI_PUBLISHED_HOST: "${KONRO_LISTEN_HOST:-${ACT_CI_LISTEN_HOST:-127.0.0.1}}"
       ACT_CI_DOCKER_HOSTS: unix:///var/run/dind-0/docker.sock,unix:///var/run/dind-1/docker.sock
       ACT_CI_CGROUP_CTL_DIRS: /var/run/actci-ctl-0,/var/run/actci-ctl-1
-      ACT_CI_RAM_BUDGET_MB: "${ACT_CI_RAM_BUDGET_MB:-6144}"
-      ACT_CI_CPU_BUDGET: "${ACT_CI_CPU_BUDGET:-4}"
-      ACT_CI_DEFAULT_RUN_RAM_MB: "${ACT_CI_DEFAULT_RUN_RAM_MB:-4096}"
-      ACT_CI_DEFAULT_RUN_CPUS: "${ACT_CI_DEFAULT_RUN_CPUS:-2}"
-      ACT_CI_MAX_SKIP_WAIT_SECONDS: "${ACT_CI_MAX_SKIP_WAIT_SECONDS:-900}"
-      ACT_CI_ALLOW_LOCAL_REPOS: "${ACT_CI_ALLOW_LOCAL_REPOS:-0}"
-      ACT_CI_ALLOW_DIND_JOBS: "${ACT_CI_ALLOW_DIND_JOBS:-0}"
-      ACT_CI_ADMIN_PASSWORD: "${ACT_CI_ADMIN_PASSWORD:-}"
-      ACT_CI_LOGIN_PROXIES: "${ACT_CI_LOGIN_PROXIES:-}"
-      ACT_CI_JOB_ALLOWED_NETWORKS: "${ACT_CI_JOB_ALLOWED_NETWORKS:-}"
-      ACT_CI_MASTER_KEY: "${ACT_CI_MASTER_KEY:-}"
-      ACT_CI_CSRF_SECRET: "${ACT_CI_CSRF_SECRET:-}"
-      ACT_CI_CONCURRENT_JOBS: "${ACT_CI_CONCURRENT_JOBS:-1}"
-      ACT_CI_CACHE_MAX_MB: "${ACT_CI_CACHE_MAX_MB:-0}"
+      ACT_CI_RAM_BUDGET_MB: "${KONRO_RAM_BUDGET_MB:-${ACT_CI_RAM_BUDGET_MB:-6144}}"
+      ACT_CI_CPU_BUDGET: "${KONRO_CPU_BUDGET:-${ACT_CI_CPU_BUDGET:-4}}"
+      ACT_CI_DEFAULT_RUN_RAM_MB: "${KONRO_DEFAULT_RUN_RAM_MB:-${ACT_CI_DEFAULT_RUN_RAM_MB:-4096}}"
+      ACT_CI_DEFAULT_RUN_CPUS: "${KONRO_DEFAULT_RUN_CPUS:-${ACT_CI_DEFAULT_RUN_CPUS:-2}}"
+      ACT_CI_MAX_SKIP_WAIT_SECONDS: "${KONRO_MAX_SKIP_WAIT_SECONDS:-${ACT_CI_MAX_SKIP_WAIT_SECONDS:-900}}"
+      ACT_CI_ALLOW_LOCAL_REPOS: "${KONRO_ALLOW_LOCAL_REPOS:-${ACT_CI_ALLOW_LOCAL_REPOS:-0}}"
+      ACT_CI_ALLOW_DIND_JOBS: "${KONRO_ALLOW_DIND_JOBS:-${ACT_CI_ALLOW_DIND_JOBS:-0}}"
+      KONRO_ADMIN_PASSWORD: "${KONRO_ADMIN_PASSWORD:-}"
+      ACT_CI_ADMIN_PASSWORD: "${ACT_CI_ADMIN_PASSWORD:-${KONRO_ADMIN_PASSWORD:-}}"
+      ACT_CI_LOGIN_PROXIES: "${KONRO_LOGIN_PROXIES:-${ACT_CI_LOGIN_PROXIES:-}}"
+      ACT_CI_JOB_ALLOWED_NETWORKS: "${KONRO_JOB_ALLOWED_NETWORKS:-${ACT_CI_JOB_ALLOWED_NETWORKS:-}}"
+      KONRO_MASTER_KEY: "${KONRO_MASTER_KEY:-}"
+      ACT_CI_MASTER_KEY: "${ACT_CI_MASTER_KEY:-${KONRO_MASTER_KEY:-}}"
+      KONRO_CSRF_SECRET: "${KONRO_CSRF_SECRET:-}"
+      ACT_CI_CSRF_SECRET: "${ACT_CI_CSRF_SECRET:-${KONRO_CSRF_SECRET:-}}"
+      ACT_CI_CONCURRENT_JOBS: "${KONRO_CONCURRENT_JOBS:-${ACT_CI_CONCURRENT_JOBS:-1}}"
+      ACT_CI_CACHE_MAX_MB: "${KONRO_CACHE_MAX_MB:-${ACT_CI_CACHE_MAX_MB:-0}}"
       ACT_CI_CACHE_DIR: /var/run/actci-cache
-      ACT_CI_ARTIFACTS_MAX_MB: "${ACT_CI_ARTIFACTS_MAX_MB:-0}"
-      ACT_CI_ARTIFACTS_RUN_MAX_MB: "${ACT_CI_ARTIFACTS_RUN_MAX_MB:-100}"
-      ACT_CI_ARTIFACTS_DAYS: "${ACT_CI_ARTIFACTS_DAYS:-7}"
-      ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD: "${ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD:-0}"
-      ACT_CI_RUNNER_BUILD_MAX_MB: "${ACT_CI_RUNNER_BUILD_MAX_MB:-8192}"
+      ACT_CI_ARTIFACTS_MAX_MB: "${KONRO_ARTIFACTS_MAX_MB:-${ACT_CI_ARTIFACTS_MAX_MB:-0}}"
+      ACT_CI_ARTIFACTS_RUN_MAX_MB: "${KONRO_ARTIFACTS_RUN_MAX_MB:-${ACT_CI_ARTIFACTS_RUN_MAX_MB:-100}}"
+      ACT_CI_ARTIFACTS_DAYS: "${KONRO_ARTIFACTS_DAYS:-${ACT_CI_ARTIFACTS_DAYS:-7}}"
+      ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD: "${KONRO_ARTIFACTS_VIEWER_DOWNLOAD:-${ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD:-0}}"
+      ACT_CI_RUNNER_BUILD_MAX_MB: "${KONRO_RUNNER_BUILD_MAX_MB:-${ACT_CI_RUNNER_BUILD_MAX_MB:-8192}}"
     volumes:
       - app-data:/data
       - dind-run-0:/var/run/dind-0
@@ -363,13 +389,13 @@ services:
       - dind-ctl-1:/var/run/actci-ctl-1
       - cache-run:/var/run/actci-cache
 
-  # Optional: lets jobs use the dependency cache (ACT_CI_CACHE_MAX_MB). Start them with
+  # Optional: lets jobs use the dependency cache (KONRO_CACHE_MAX_MB). Start them with
   # COMPOSE_PROFILES=cache. Each slot has its own proxy, only on that slot's jobs network. It only
   # passes requests on to web's cache server through the cache-run folder, so jobs still can't
   # reach web or the other slot.
   cache-0:
     build: .
-    image: ${ACT_CI_IMAGE:-act-ci:local}
+    image: ${KONRO_IMAGE:-${ACT_CI_IMAGE:-konro:local}}
     profiles: ["cache"]
     restart: unless-stopped
     init: true
@@ -383,7 +409,7 @@ services:
 
   cache-1:
     build: .
-    image: ${ACT_CI_IMAGE:-act-ci:local}
+    image: ${KONRO_IMAGE:-${ACT_CI_IMAGE:-konro:local}}
     profiles: ["cache"]
     restart: unless-stopped
     init: true
@@ -395,12 +421,12 @@ services:
     volumes:
       - cache-run:/var/run/actci-cache
 
-  # Optional: lets jobs upload artifacts that Act-CI keeps (ACT_CI_ARTIFACTS_MAX_MB). Start them
+  # Optional: lets jobs upload artifacts that Konro keeps (KONRO_ARTIFACTS_MAX_MB). Start them
   # with COMPOSE_PROFILES=artifacts. Each slot has its own proxy, only on that slot's jobs network,
   # which only passes requests on to act's artifact server for that slot, through cache-run.
   artifacts-0:
     build: .
-    image: ${ACT_CI_IMAGE:-act-ci:local}
+    image: ${KONRO_IMAGE:-${ACT_CI_IMAGE:-konro:local}}
     profiles: ["artifacts"]
     restart: unless-stopped
     init: true
@@ -414,7 +440,7 @@ services:
 
   artifacts-1:
     build: .
-    image: ${ACT_CI_IMAGE:-act-ci:local}
+    image: ${KONRO_IMAGE:-${ACT_CI_IMAGE:-konro:local}}
     profiles: ["artifacts"]
     restart: unless-stopped
     init: true

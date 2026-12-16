@@ -3,9 +3,9 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin, type ProxyOptions } from "vite";
 
 // FastAPI, for example started with `scripts/dev_server.py`.
-const backend = process.env.ACT_CI_DEV_BACKEND ?? "http://127.0.0.1:8755";
+const backend = process.env.KONRO_DEV_BACKEND ?? "http://127.0.0.1:8755";
 
-// Headers that make Act-CI treat a request as coming through a proxy. AdminAccess refuses such
+// Headers that make Konro treat a request as coming through a proxy. AdminAccess refuses such
 // requests when no password is set, so the dev proxy never sends them.
 const FORWARDING_HEADERS = [
   "forwarded",
@@ -42,7 +42,7 @@ const REACT = /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/;
 // src/early.ts runs as a classic script: its chunk is wrapped in a function so its names stay
 // out of the page's global scope, and it must have no imports or exports.
 const earlyAsClassicScript: Plugin = {
-  name: "act-ci-early-classic-script",
+  name: "konro-early-classic-script",
   renderChunk(code, chunk) {
     if (!chunk.isEntry || chunk.name !== "early") return null;
     if (chunk.imports.length || chunk.dynamicImports.length || chunk.exports.length) {

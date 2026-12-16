@@ -1,4 +1,4 @@
-"""FastAPI application factory for Act-CI."""
+"""FastAPI application factory for Konro."""
 
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     validate_published_host_auth(cfg)
     validate_scheduler_settings(cfg)
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
-    # Held while the app exists, so `act_ci restore` can tell Act-CI is running.
+    # Held while the app exists, so `act_ci restore` can tell Konro is running.
     data_dir_lock = hold_data_dir_lock(cfg.data_dir)
 
     db = Database(cfg.db_path)
@@ -155,7 +155,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await worker.stop()
 
     app = FastAPI(
-        title="Act-CI",
+        title="Konro",
         version=__version__,
         docs_url=None,
         redoc_url=None,

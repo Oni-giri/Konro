@@ -35,7 +35,7 @@ export function TokenValue({ created, describedBy }: { created: CreatedToken; de
   };
   return (
     <>
-      <p className="act-token-lede">Copy this token now. Act-CI stores only its SHA-256 hash and cannot show the value again.</p>
+      <p className="act-token-lede">Copy this token now. Konro stores only its SHA-256 hash and cannot show the value again.</p>
       <div className="om-code act-token-code">
         <code className="om-code-t act-token-value" id="new-token-value">
           {created.value}

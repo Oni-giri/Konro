@@ -84,20 +84,20 @@ def status_for_run(run: dict[str, Any]) -> tuple[str, str]:
     """Map a run's status to a GitHub commit status (state, description)."""
     status = run["status"]
     if status == "queued":
-        return "pending", "Waiting in the Act-CI queue"
+        return "pending", "Waiting in the Konro queue"
     if status == "running":
-        return "pending", "Running in Act-CI"
+        return "pending", "Running in Konro"
     if status == "passed":
-        return "success", "Passed in Act-CI"
+        return "success", "Passed in Konro"
     if status == "failed":
         code = run.get("exit_code")
         suffix = f" (exit code {code})" if isinstance(code, int) and code > 0 else ""
-        return "failure", f"Failed in Act-CI{suffix}"
+        return "failure", f"Failed in Konro{suffix}"
     if status == "timed_out":
-        return "failure", "Timed out in Act-CI"
+        return "failure", "Timed out in Konro"
     if run.get("replaced_by_run_id"):
-        return "error", "Cancelled: replaced by a newer Act-CI run"
-    return "error", "Cancelled in Act-CI"
+        return "error", "Cancelled: replaced by a newer Konro run"
+    return "error", "Cancelled in Konro"
 
 
 def clean_public_base_url(raw: str) -> str:

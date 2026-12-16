@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 from pathlib import Path
 
@@ -68,16 +69,19 @@ def test_check_not_published_passes_when_neither_exists() -> None:
     def runner(cmd):
         calls.append(list(cmd))
         if cmd[0] == "docker":
-            return _completed(1, stderr="ERROR: ghcr.io/oni-giri/act-ci:0.1.7: not found")
+            return _completed(1, stderr=f"ERROR: {cmd[-1]}: not found")
         return _completed(1, stderr="gh: Not Found (HTTP 404)")
 
     guard.check_not_published(
-        image="ghcr.io/oni-giri/act-ci",
+        images=["ghcr.io/oni-giri/konro", "ghcr.io/oni-giri/act-ci"],
         version="0.1.7",
-        repo="Oni-giri/act-ci",
+        repo="Oni-giri/Konro",
         runner=runner,
     )
-    assert len(calls) == 2
+    assert [cmd[-1] for cmd in calls] == [
+        "ghcr.io/oni-giri/konro:0.1.7", "ghcr.io/oni-giri/act-ci:0.1.7",
+        "repos/Oni-giri/Konro/releases/tags/v0.1.7",
+    ]
 
 
 def test_check_not_published_blocks_existing_ghcr_tag() -> None:
@@ -87,9 +91,9 @@ def test_check_not_published_blocks_existing_ghcr_tag() -> None:
 
     with pytest.raises(RuntimeError, match="Refusing to publish: ghcr.io/oni-giri/act-ci:0.1.6 already exists"):
         guard.check_not_published(
-            image="ghcr.io/oni-giri/act-ci",
+            images=["ghcr.io/oni-giri/act-ci"],
             version="0.1.6",
-            repo="Oni-giri/act-ci",
+            repo="Oni-giri/Konro",
             runner=runner,
         )
 
@@ -100,7 +104,7 @@ def test_check_not_published_fails_closed_on_registry_error() -> None:
 
     with pytest.raises(RuntimeError, match="Failed to verify whether"):
         guard.check_not_published(
-            image="ghcr.io/oni-giri/act-ci",
+            images=["ghcr.io/oni-giri/act-ci"],
             version="0.1.7",
             runner=runner,
         )
@@ -114,9 +118,9 @@ def test_check_not_published_blocks_existing_github_release() -> None:
 
     with pytest.raises(RuntimeError, match="GitHub Release 'v0.1.7' already exists"):
         guard.check_not_published(
-            image="ghcr.io/oni-giri/act-ci",
+            images=["ghcr.io/oni-giri/act-ci"],
             version="0.1.7",
-            repo="Oni-giri/act-ci",
+            repo="Oni-giri/Konro",
             runner=runner,
         )
 
@@ -129,9 +133,9 @@ def test_check_not_published_fails_closed_on_gh_error() -> None:
 
     with pytest.raises(RuntimeError, match="Failed to verify whether GitHub Release"):
         guard.check_not_published(
-            image="ghcr.io/oni-giri/act-ci",
+            images=["ghcr.io/oni-giri/act-ci"],
             version="0.1.7",
-            repo="Oni-giri/act-ci",
+            repo="Oni-giri/Konro",
             runner=runner,
         )
 
@@ -170,7 +174,7 @@ def test_patch_umbrel_package_rewrites_only_web_image_and_version(tmp_path: Path
     (pkg / "docker-compose.yml").write_text(SAMPLE_UMBREL_COMPOSE, encoding="utf-8")
     (pkg / "umbrel-app.yml").write_text(SAMPLE_UMBREL_MANIFEST, encoding="utf-8")
 
-    new_img = "ghcr.io/oni-giri/act-ci:0.1.7@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    new_img = "ghcr.io/oni-giri/konro:0.1.7@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     guard.patch_umbrel_package(pkg, image_ref=new_img, version="0.1.7")
 
     patched_compose = (pkg / "docker-compose.yml").read_text(encoding="utf-8")
@@ -187,12 +191,12 @@ def test_patch_umbrel_package_rewrites_only_web_image_and_version(tmp_path: Path
 
 def test_level4_assert_web_container_matches_passes_and_catches_stale_image() -> None:
     digest = "sha256:" + "a" * 64
-    expected_img = f"127.0.0.1:5000/oni-giri/act-ci:level4-test@{digest}"
+    expected_img = f"127.0.0.1:5000/oni-giri/konro:level4-test@{digest}"
     sha = "deadbeef" * 5
 
     container_info = {"Config": {"Image": expected_img}}
     image_info = {
-        "RepoDigests": [f"127.0.0.1:5000/oni-giri/act-ci@{digest}"],
+        "RepoDigests": [f"127.0.0.1:5000/oni-giri/konro@{digest}"],
         "Config": {"Labels": {"org.opencontainers.image.revision": sha}},
     }
 
@@ -221,7 +225,7 @@ def test_level4_assert_web_container_matches_passes_and_catches_stale_image() ->
         level4.assert_web_container_matches(
             container_info=container_info,
             image_info={
-                "RepoDigests": ["127.0.0.1:5000/oni-giri/act-ci@sha256:" + "b" * 64],
+                "RepoDigests": ["127.0.0.1:5000/oni-giri/konro@sha256:" + "b" * 64],
                 "Config": {"Labels": {"org.opencontainers.image.revision": sha}},
             },
             installed_version="0.1.7",
@@ -235,7 +239,7 @@ def test_level4_assert_web_container_matches_passes_and_catches_stale_image() ->
         level4.assert_web_container_matches(
             container_info=container_info,
             image_info={
-                "RepoDigests": [f"127.0.0.1:5000/oni-giri/act-ci@{digest}"],
+                "RepoDigests": [f"127.0.0.1:5000/oni-giri/konro@{digest}"],
                 "Config": {"Labels": {"org.opencontainers.image.revision": "0" * 40}},
             },
             installed_version="0.1.7",
@@ -254,3 +258,74 @@ def test_level4_assert_web_container_matches_passes_and_catches_stale_image() ->
             expected_version="0.1.7",
             expected_revision=sha,
         )
+
+
+@pytest.mark.parametrize("existing", ["konro", "act-ci"])
+def test_guard_checks_for_duplicate_versions_in_both_destinations(existing):
+    def runner(cmd):
+        if cmd[-1] == f"ghcr.io/oni-giri/{existing}:0.4.2":
+            return _completed(0)
+        return _completed(1, stderr="manifest unknown")
+
+    with pytest.raises(RuntimeError, match=rf"{existing}:0\.4\.2 already exists"):
+        guard.check_not_published(
+            images=["ghcr.io/oni-giri/konro", "ghcr.io/oni-giri/act-ci"],
+            version="0.4.2",
+            runner=runner,
+        )
+
+
+def test_guard_fails_closed_when_canonical_package_access_is_denied():
+    def runner(cmd):
+        return _completed(1, stderr="could not read credentials: helper not found")
+
+    with pytest.raises(RuntimeError, match="Failed to verify whether ghcr.io/oni-giri/konro"):
+        guard.check_not_published(
+            images=["ghcr.io/oni-giri/konro", "ghcr.io/oni-giri/act-ci"],
+            version="0.4.2",
+            runner=runner,
+        )
+
+
+def test_verify_released_index_checks_digest_and_both_architectures():
+    ref = "ghcr.io/oni-giri/konro:0.4.2"
+    published_digest = "sha256:" + "a" * 64
+    manifests = [
+        {"platform": {"os": "linux", "architecture": "amd64"}},
+        {"platform": {"os": "linux", "architecture": "arm64"}},
+        {"platform": {"os": "unknown", "architecture": "unknown"}},
+    ]
+
+    def runner(cmd):
+        assert cmd == [
+            "docker", "buildx", "imagetools", "inspect", ref,
+            "--format", "{{json .Manifest}}",
+        ]
+        return _completed(0, stdout=json.dumps({
+            "digest": published_digest,
+            "manifests": manifests,
+        }))
+
+    guard.verify_image(ref, digest=published_digest, runner=runner)
+    with pytest.raises(RuntimeError, match="resolves to"):
+        guard.verify_image(ref, digest="sha256:" + "b" * 64, runner=runner)
+    manifests.pop(1)
+    with pytest.raises(RuntimeError, match="missing the following platforms: linux/arm64"):
+        guard.verify_image(ref, digest=published_digest, runner=runner)
+
+
+def test_release_ci_uploads_the_screenshots_from_where_the_script_writes_them():
+    # The upload once read a folder the script no longer wrote to and passed with nothing in it.
+    import yaml
+
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci-publish.yml").read_text(encoding="utf-8"))
+    job = next(j for j in workflow["jobs"].values()
+               if any("capture_ui_screenshots.py" in s.get("run", "") for s in j.get("steps", [])))
+    steps = job["steps"]
+    capture = next(i for i, s in enumerate(steps) if "capture_ui_screenshots.py" in s.get("run", ""))
+    upload = next(s for s in steps[capture + 1:] if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+    folder = job["env"]["UI_SCREENSHOTS_DIR"]
+    assert folder.startswith("/")
+    assert 'capture_ui_screenshots.py --out "$UI_SCREENSHOTS_DIR"' in steps[capture]["run"]
+    assert upload["with"]["path"] == "${{ env.UI_SCREENSHOTS_DIR }}"
+    assert upload["with"]["if-no-files-found"] == "error"

@@ -32,7 +32,7 @@ Replacement kinds: `admin-api` (same check through /admin/api), `page` (same pag
 
 | Test | Jinja routes used | S | Replacement |
 | --- | --- | --- | --- |
-| `test_every_admin_api_response_carries_the_build_id` | GET /runs |  | page: same name (pages now carry X-Act-CI-Build too) |
+| `test_every_admin_api_response_carries_the_build_id` | GET /runs |  | page: same name (pages now carry X-Konro-Build too) |
 | `test_shell_counts_only_the_newest_500_runs` | GET /runs |  | admin-api: same name (compared with the old sidebar calculation `_old_sidebar` only) |
 | `test_shell_matches_the_pages_sidebar_on_bench_data` | GET /runs |  | admin-api: test_shell_matches_the_old_sidebar_on_bench_data (Jinja HTML half deleted; /admin/api/shell JSON checked against `_old_sidebar`) |
 | `test_shell_on_an_empty_server` | GET /runs |  | admin-api: same name (Jinja half deleted) |

@@ -6,11 +6,11 @@
 //   typed: its action fails with an inline error instead. The tab checks /session again when it's
 //   shown or focused (session.ts); once signed in, everything refreshes.
 // - Blocked is the full-page message (BlockedPage): 403 access_refused (this connection may never
-//   use Act-CI), or a 401 when a page had nothing to show yet. It also recovers by itself once
+//   use Konro), or a 401 when a page had nothing to show yet. It also recovers by itself once
 //   /session works again.
 //
 // The query cache is kept while signed out: it only holds what this tab already showed. It's
-// cleared on Sign out (signOut.ts) and when access is refused. Act-CI has one admin (one
+// cleared on Sign out (signOut.ts) and when access is refused. Konro has one admin (one
 // password, or a login proxy in front of one user), so whoever signs in again may see the same
 // data, and there's no other user to clear it for.
 

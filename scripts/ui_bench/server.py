@@ -1,4 +1,4 @@
-"""Run Act-CI for the harness: temporary data, loopback only, no Docker, no worker.
+"""Run Konro for the harness: temporary data, loopback only, no Docker, no worker.
 
 ``BenchServer`` and ``TimingMiddleware`` run in the server process (``child.py``); ``idle_rss``
 runs in the harness and reads the server process's memory from ``/proc``.
@@ -174,7 +174,7 @@ class BenchServer:
         deadline = time.monotonic() + 20
         while not self._server.started:
             if time.monotonic() > deadline or not self._thread.is_alive():
-                raise RuntimeError("Act-CI didn't start")
+                raise RuntimeError("Konro didn't start")
             time.sleep(0.02)
 
     def stop(self) -> None:

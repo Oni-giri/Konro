@@ -5,7 +5,7 @@ no sideways page scroll at 390 px (tables scroll inside their own box). Secrets:
 is shown once and is in no browser storage or later response, and is gone after leaving the page;
 GitHub tokens and the webhook secret are never sent back, only "saved".
 
-Set ``ACT_CI_SCREENSHOTS_DIR`` to save screenshots of each page (desktop and 390 px, light and
+Set ``KONRO_SCREENSHOTS_DIR`` to save screenshots of each page (desktop and 390 px, light and
 dark).
 """
 
@@ -131,7 +131,7 @@ def test_page_is_accessible_and_fits(admin_app: LiveApp, open_page: Any, name: s
     page, watch = _open(open_page, f"{admin_app.url}{path}", title, viewport=viewport, scheme=scheme)
     page.locator(".om-card").first.wait_for()
     page.wait_for_load_state("networkidle")
-    assert page.title() == f"{title} · Act-CI"
+    assert page.title() == f"{title} · Konro"
     _no_sideways_scroll(page)
     assert _axe(page) == []
     if name == "activity":
@@ -394,7 +394,7 @@ def test_backup_page_and_download_form(admin_app: LiveApp, open_page: Any) -> No
     page, watch = _open(open_page, f"{admin_app.url}/backup", "Backup")
     settings = admin_app.app.state.settings
     page.get_by_text("The backup doesn't include the master key.").wait_for()
-    assert "the ACT_CI_MASTER_KEY setting" in page.content()
+    assert "the KONRO_MASTER_KEY setting" in page.content()
     key_id = admin_app.app.state.secret_box.key_fingerprint()[:16]
     page.get_by_text(key_id).wait_for()
     assert str(settings.data_dir) in page.content()
@@ -406,7 +406,7 @@ def test_backup_page_and_download_form(admin_app: LiveApp, open_page: Any) -> No
     with page.expect_download() as download:
         button.click()
         page.get_by_role("button", name="A backup is being made…").wait_for()
-    assert re.match(r"act-ci-backup-.*\.tar\.gz$", download.value.suggested_filename)
+    assert re.match(r"konro-backup-.*\.tar\.gz$", download.value.suggested_filename)
     page.get_by_role("button", name="Download backup").wait_for(timeout=10_000)
 
     # Another backup being made: the button waits, then comes back.

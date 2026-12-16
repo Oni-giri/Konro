@@ -32,10 +32,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from level3_smoke_test import ADMIN_PROBE_JS  # noqa: E402
 
-# Signs that a reply came from Act-CI itself: the web interface's index.html, or admin API data
+# Signs that a reply came from Konro itself: the web interface's index.html, or admin API data
 # (session, shell, repos, tokens). Umbrel's own pages also have a `<div id="root">`, so not that.
 APP_CONTENT_MARKERS = (
-    'name="act-ci-build"',
+    'name="konro-build"',
     "/ui-assets/app/",
     '"password_login"',
     '"needs_you"',
@@ -208,16 +208,16 @@ def http_req(
 def umbrel_gate_problem(path: str, status: int, headers: dict[str, str], body: str) -> str | None:
     """What's wrong with this reply to a request without Umbrel's session, or ``None``.
 
-    Umbrel's app proxy should answer before Act-CI: a redirect to Umbrel's login, or 401/403.
-    Act-CI's own login redirect (``/login?next=``) means Umbrel let the request through."""
+    Umbrel's app proxy should answer before Konro: a redirect to Umbrel's login, or 401/403.
+    Konro's own login redirect (``/login?next=``) means Umbrel let the request through."""
     if status not in (302, 303, 307, 401, 403):
         return f"{path}: expected Umbrel's login, got {status}"
     for marker in APP_CONTENT_MARKERS:
         if marker in body:
-            return f"{path}: answered with Act-CI's content ({marker!r}), not Umbrel's login"
+            return f"{path}: answered with Konro's content ({marker!r}), not Umbrel's login"
     location = {k.lower(): v for k, v in headers.items()}.get("location", "")
     if location.startswith("/login?next="):
-        return f"{path}: Act-CI's own login answered ({location}), not Umbrel's"
+        return f"{path}: Konro's own login answered ({location}), not Umbrel's"
     return None
 
 
@@ -242,7 +242,7 @@ def gated_paths(run_id: str | None) -> list[str]:
 
 
 def check_umbrel_login_gate(paths: list[str], bearer_headers: dict[str, str] | None) -> None:
-    """Without Umbrel's session, nothing in ``paths`` reaches Act-CI, with or without a bearer
+    """Without Umbrel's session, nothing in ``paths`` reaches Konro, with or without a bearer
     token (only /api/v1 and /mcp take bearer tokens)."""
     problems = []
     for extra in ({}, bearer_headers or {}):
@@ -482,8 +482,8 @@ def main(argv: list[str] | None = None) -> None:
         "app = create_app(s)\n"
         "meta, raw = app.state.service.create_token(name='umbrel-agent', role='operator')\n"
         "app.state.service.create_repo_admin(\n"
-        "    name='act-ci-self',\n"
-        "    git_url='https://github.com/Oni-giri/act-ci.git',\n"
+        "    name='konro-self',\n"
+        "    git_url='https://github.com/Oni-giri/Konro.git',\n"
         "    credential_type='none',\n"
         "    default_image='node:20-bookworm-slim',\n"
         "    timeout_seconds=180,\n"
@@ -516,7 +516,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     assert api_200 == 200, f"Expected 200 on /api/v1/repos with token, got {api_200}: {api_repos_body}"
     repos_list = json.loads(api_repos_body)
-    assert any(r["name"] == "act-ci-self" for r in repos_list)
+    assert any(r["name"] == "konro-self" for r in repos_list)
     print("  GET :8755/api/v1/repos (with token) -> 200 OK")
     print("==> Checklist 2b: a bearer token doesn't open the pages or the admin API...")
     check_umbrel_login_gate(gated_paths(None), auth_hdrs)
@@ -560,7 +560,7 @@ def main(argv: list[str] | None = None) -> None:
             headers=auth_hdrs,
             body=json.dumps(
                 {
-                    "repo": "act-ci-self",
+                    "repo": "konro-self",
                     "ref": "main",
                     "overlay": {"admin-probe.js": ADMIN_PROBE_JS},
                     "replacement_workflow": (
@@ -621,7 +621,7 @@ def main(argv: list[str] | None = None) -> None:
             "POST",
             f"http://127.0.0.1:{APP_PORT}/api/v1/runs",
             headers=auth_hdrs,
-            body=json.dumps({"repo": "act-ci-self", "ref": "main"}).encode("utf-8"),
+            body=json.dumps({"repo": "konro-self", "ref": "main"}).encode("utf-8"),
         )
         if trig_code == 201:
             created_run_id = json.loads(trig_body)["id"]
@@ -637,7 +637,7 @@ def main(argv: list[str] | None = None) -> None:
     r_code, _, r_body = http_req(
         "GET", f"http://127.0.0.1:{APP_PORT}/api/v1/repos", headers=auth_hdrs
     )
-    assert r_code == 200 and "act-ci-self" in r_body, f"Repos/token lost after restart: {r_code} {r_body}"
+    assert r_code == 200 and "konro-self" in r_body, f"Repos/token lost after restart: {r_code} {r_body}"
     runs_code, _, runs_body = http_req(
         "GET", f"http://127.0.0.1:{APP_PORT}/api/v1/runs", headers=auth_hdrs
     )
@@ -700,7 +700,7 @@ def main(argv: list[str] | None = None) -> None:
     upd_200, _, upd_repos = http_req(
         "GET", f"http://127.0.0.1:{APP_PORT}/api/v1/repos", headers=auth_hdrs
     )
-    assert upd_200 == 200 and "act-ci-self" in upd_repos, "Token or repos lost after apps.update.mutate!"
+    assert upd_200 == 200 and "konro-self" in upd_repos, "Token or repos lost after apps.update.mutate!"
     upd_runs_code, _, upd_runs = http_req(
         "GET", f"http://127.0.0.1:{APP_PORT}/api/v1/runs", headers=auth_hdrs
     )

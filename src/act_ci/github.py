@@ -1,6 +1,6 @@
-"""Small GitHub REST API client and helpers for Act-CI's optional GitHub integration.
+"""Small GitHub REST API client and helpers for Konro's optional GitHub integration.
 
-Act-CI only talks to GitHub when an admin turns a GitHub feature on. It uses two separate
+Konro only talks to GitHub when an admin turns a GitHub feature on. It uses two separate
 tokens, both stored encrypted: a read-only token to list open pull requests, and a token that
 can only write commit statuses. Neither is ever given to workflows.
 """
@@ -19,7 +19,7 @@ import httpx
 
 GITHUB_API_URL = "https://api.github.com"
 GITHUB_HOST = "github.com"
-USER_AGENT = "act-ci"
+USER_AGENT = "konro"
 API_VERSION = "2022-11-28"
 REQUEST_TIMEOUT_SECONDS = 15.0
 PULLS_PER_PAGE = 100
@@ -118,7 +118,7 @@ def _int_field(obj: Any, key: str) -> int | None:
 
 
 def pull_request_head(obj: Any) -> PullRequestHead | None:
-    """Read the fields Act-CI needs from a GitHub pull request object. None if malformed."""
+    """Read the fields Konro needs from a GitHub pull request object. None if malformed."""
     if not isinstance(obj, dict):
         return None
     number = _int_field(obj, "number")

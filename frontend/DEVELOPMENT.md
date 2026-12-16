@@ -18,7 +18,7 @@ when a change needs it, and never one that injects `<style>` tags (the CSP forbi
 ```text
 index.html          the page, with the inline theme script (the only inline script allowed)
 vite.config.ts      build (base /ui-assets/app/, first-load chunks) and dev-server proxy
-scripts/            postbuild.mjs (gzip copies, build manifest), check-size.mjs, tests
+scripts/            postbuild.mjs (gzip copies, build manifest), check-size.mjs, check-brand.mjs, tests
 src/main.tsx        router, QueryClient, LinkProvider; imports Omakase's CSS and app.css
 src/app.css         the shell's styles (sidebar, phone bar and menu, messages); no inline styles
 src/routePaths.ts   the route tree as plain data (ids, paths, nesting), with no imports
@@ -103,6 +103,12 @@ npm run typecheck   # tsconfig.json (the app, browser types only) and tsconfig.n
 npm test            # Vitest
 npm run build       # dist/: Vite build, then scripts/postbuild.mjs
 npm run size        # fails above the size limits
+npm run brand       # fails if dist/ uses the old product name (JS, HTML, and CSS text such
+                    # as content: and :hover tips); tests/test_konro_brand.py checks every
+                    # server route, the MCP tools, static files and server strings; the
+                    # browser tests check the text, titles, labels, hints, button and input
+                    # values and dialog messages of every page and frame they open, in any
+                    # state they reach (menus, toasts and dialogs too; not shadow roots)
 npm run api-types   # src/api/types.ts from src/api/openapi.json (add -- --check to only check)
 npm run dev         # dev server, see below
 ```
@@ -144,7 +150,7 @@ How the client talks to it (`lib/api.ts`, `lib/auth.ts`):
   load) gets the full-page "Sign in again" instead, with a "Try again" button.
 - `403 access_refused` shows the refusal message instead of any page and clears the query
   cache; it checks again the same way.
-- The query cache is cleared only on sign-out and refusal: Act-CI has one admin, so whoever
+- The query cache is cleared only on sign-out and refusal: Konro has one admin, so whoever
   signs in again may see what the tab already showed.
 - Request validators on `/admin/api` must never put a submitted value in an error message: the
   API replaces `ValueError` and `AssertionError` messages with a fixed one, unless the validator
@@ -153,7 +159,7 @@ How the client talks to it (`lib/api.ts`, `lib/auth.ts`):
   its token. On submit the app stops sending anything to `/admin/api` and shows no signed-out
   banner or page (a racing 401 changes nothing); the cache and token are cleared on `pagehide`,
   and a page restored from the back/forward cache reloads.
-- Every response's `X-Act-CI-Build` (errors too) is noted for `lib/buildWatch.ts`.
+- Every response's `X-Konro-Build` (errors too) is noted for `lib/buildWatch.ts`.
 
 Data hooks (`lib/data.ts`): `useSession()` (password login on or off, version, build) and
 `useShell()` (the sidebar's repos and counts). Wrap a
@@ -191,7 +197,7 @@ fields that were changed, so a change made elsewhere meanwhile isn't undone.
 
 `npm run build` writes `dist/`:
 
-- `index.html`, with `<meta name="act-ci-build">` added.
+- `index.html`, with `<meta name="konro-build">` added.
 - `assets/<name>-<hash>.js|css` and a `.gz` copy of each (Node's zlib, level 9).
 - `build-manifest.json`: the build ID, the theme script's SHA-256, the app's page URLs (from
   `src/routePaths.ts`, the tree the router is built from, so they can't drift: every route with a
@@ -233,7 +239,9 @@ pip install ..
   exist, and its routes must match the server's page URLs. The API, MCP, `/healthz` and the login
   page don't need the build. The Docker image checks its build when it's built
   (`check_packaged_build`), and the Level 3 smoke test checks it again in the running container.
-- `act_ci.spa.build_id(app)` gives the build ID, for the `X-Act-CI-Build` header on `/admin/api`.
+- `act_ci.spa.build_id(app)` gives the build ID, for the `X-Konro-Build` header on `/admin/api`.
+- The names the app and `spa.py` share (`X-Konro-Build`, `konro-build`, `data-konro-reads`) are
+  constants on both sides; `tests/test_web_names.py` fails when they differ.
   The app compares it with its own and, after an upgrade, loads the next page in full, however
   the navigation starts (a link, Back or Forward, or `router.navigate`; see `lib/buildWatch.ts`).
   It uses React Router's blocker, so the old code never commits the navigation. A router has one
@@ -271,7 +279,7 @@ asked for earlier:
   `User-Agent`). Firefox reuses a fetch preload only for the default cache mode and
   `redirect: "follow"` (the app needs `no-store` and `manual`), and WebKit never reuses one, so
   there every read would reach the server twice.
-- Firefox and WebKit get the same reads in the `data-act-ci-reads` attribute of a small script,
+- Firefox and WebKit get the same reads in the `data-konro-reads` attribute of a small script,
   `src/early.ts` (built as its own entry: one file, no imports, wrapped in a function; see
   `vite.config.ts`). It's a classic parser-blocking script placed before the first stylesheet,
   because both engines run async and module scripts only around the end of parsing, after the
@@ -316,10 +324,10 @@ separate small vendor chunk (ACT-51). Don't raise a limit without asking.
 
 ## Dev server
 
-Two processes: Act-CI with demo data, and Vite.
+Two processes: Konro with demo data, and Vite.
 
 ```bash
-# Terminal 1, from the repository root. Starts Act-CI in-process on 127.0.0.1:8755, with the
+# Terminal 1, from the repository root. Starts Konro in-process on 127.0.0.1:8755, with the
 # worker off and Docker pointing nowhere, and temporary data.
 python scripts/dev_server.py                  # no password: this computer only
 python scripts/dev_server.py --password dev   # with the admin login
@@ -328,8 +336,8 @@ python scripts/dev_server.py --password dev   # with the admin login
 cd frontend && npm run dev                    # http://localhost:5173
 ```
 
-Open `http://localhost:5173/`. Vite serves the app at every page URL and proxies these to Act-CI
-(`ACT_CI_DEV_BACKEND`, default `http://127.0.0.1:8755`): `/admin/api`, `/api`, `/mcp`, `/healthz`,
+Open `http://localhost:5173/`. Vite serves the app at every page URL and proxies these to Konro
+(`KONRO_DEV_BACKEND`, default `http://127.0.0.1:8755`): `/admin/api`, `/api`, `/mcp`, `/healthz`,
 `/login`, `/logout`, `/ui-assets` (except the app's own files), artifact downloads
 (`/runs/<id>/artifacts/...`) and `/backup/download`.
 
@@ -341,7 +349,7 @@ the origin and CSRF checks see the same host as the browser's `Origin`, and it s
 
 The dev server applies no CSP; check CSP problems with a build and the browser tests.
 
-To try a build through Act-CI itself:
+To try a build through Konro itself:
 
 ```bash
 npm run build
@@ -351,10 +359,10 @@ python scripts/dev_server.py --ui-dist frontend/dist   # from the repository roo
 
 ## Browser tests
 
-`tests/browser/` starts Act-CI in-process on 127.0.0.1, serving the build in `frontend/dist`
-(or `src/act_ci/static/app`, or `ACT_CI_UI_DIST`), and drives Chromium with Python Playwright.
+`tests/browser/` starts Konro in-process on 127.0.0.1, serving the build in `frontend/dist`
+(or `src/act_ci/static/app`, or `KONRO_UI_DIST`), and drives Chromium with Python Playwright.
 They're marked `browser` and skipped unless you run `pytest -m browser`, and also when the build
-or Playwright is missing (`ACT_CI_REQUIRE_BROWSER_TESTS=1` makes that an error, as in CI).
+or Playwright is missing (`KONRO_REQUIRE_BROWSER_TESTS=1` makes that an error, as in CI).
 
 ```bash
 pip install -e ".[dev,browser]" && python -m playwright install chromium
@@ -370,7 +378,7 @@ The shell tests (`test_shell.py`) check the sidebar, themes (no flash, across ta
 the phone bar and menu at 390 px (nothing cut off, no sideways scroll), focus and titles on
 navigation, Sign out with password login, the first load's size, and run axe-core (the exact
 version in `package.json`, read from `frontend/node_modules`, so run `npm ci` first) on each
-screen: no serious or critical violations, light and dark. Set `ACT_CI_SCREENSHOTS_DIR` to save
+screen: no serious or critical violations, light and dark. Set `KONRO_SCREENSHOTS_DIR` to save
 screenshots of each screen.
 
 ## CI

@@ -176,7 +176,7 @@ def test_index_is_served_for_page_urls_with_csp_and_no_cache(spa_client: TestCli
         assert resp.headers["cache-control"] == "no-cache"
         assert resp.headers["x-content-type-options"] == "nosniff"
         assert resp.headers["x-frame-options"] == "DENY"
-        assert resp.headers["x-act-ci-build"] == BUILD_ID
+        assert resp.headers["x-konro-build"] == BUILD_ID
         # The build and the variant (spa.page_etag): the test client isn't Chromium.
         assert resp.headers["etag"] == f'"{BUILD_ID}-early"'
         assert resp.headers["vary"] == "User-Agent"
@@ -216,12 +216,12 @@ def test_post_to_a_page_url_is_not_allowed(spa_client: TestClient) -> None:
 
 
 def test_a_new_build_is_picked_up_without_a_restart(spa_client: TestClient, dist: Path) -> None:
-    assert spa_client.get("/spa-test").headers["x-act-ci-build"] == BUILD_ID
+    assert spa_client.get("/spa-test").headers["x-konro-build"] == BUILD_ID
     write_build(dist, build="feedfacefeedface", theme="/* new */")
     manifest = dist / "build-manifest.json"
     os.utime(manifest, ns=(1, 1))  # make sure the change is visible even on coarse clocks
     resp = spa_client.get("/spa-test")
-    assert resp.headers["x-act-ci-build"] == "feedfacefeedface"
+    assert resp.headers["x-konro-build"] == "feedfacefeedface"
     assert script_hash("/* new */") in resp.headers["content-security-policy"]
     assert build_id(spa_client.app) == "feedfacefeedface"
 
@@ -248,9 +248,13 @@ def test_missing_build_returns_503_and_the_api_keeps_working(
             assert resp.status_code == 503, url
         assert "web interface isn't built" in resp.text
         assert "<script" not in resp.text
+        # The tab shows Konro's icon, the one thing the page's CSP lets it load.
+        assert '<link rel="icon" type="image/svg+xml" href="/ui-assets/konro-favicon.svg">' in resp.text
+        assert resp.headers["content-security-policy"] == "default-src 'none'; img-src 'self'; frame-ancestors 'none'"
+        assert c.get("/ui-assets/konro-favicon.svg").status_code == 200
         assert resp.headers["cache-control"] == "no-store"
         assert resp.headers["x-frame-options"] == "DENY"
-        assert "x-act-ci-build" not in resp.headers
+        assert "x-konro-build" not in resp.headers
         assert c.get("/healthz").json() == {"status": "ok"}
         api = c.get("/api/v1/runs", headers={"Authorization": f"Bearer {token}"})
         assert api.status_code == 200
@@ -349,9 +353,11 @@ def test_damaged_build_returns_503(test_settings: Settings, tmp_path: Path, dama
         # Its own page, not the "not built" one, and never cached.
         assert "files are damaged" in resp.text and "isn't built" not in resp.text
         assert "<script" not in resp.text
+        assert '<link rel="icon" type="image/svg+xml" href="/ui-assets/konro-favicon.svg">' in resp.text
+        assert resp.headers["content-security-policy"] == "default-src 'none'; img-src 'self'; frame-ancestors 'none'"
         assert resp.headers["cache-control"] == "no-store"
         assert resp.headers["x-frame-options"] == "DENY"
-        assert "x-act-ci-build" not in resp.headers
+        assert "x-konro-build" not in resp.headers
     assert build_id(app) is None
     with pytest.raises(spa.BuildError):
         spa.load_build(dist, PAGES)
@@ -435,7 +441,7 @@ def test_other_assets(spa_client: TestClient) -> None:
         "/ui-assets/app/assets/..%2findex.html",
         "/ui-assets/app/assets/%2e%2e/index.html",
         "/ui-assets/app/assets/..%2f..%2fomakase%2fcss%2fomakase.css",
-        "/ui-assets/app/..%2fact-ci-mark.svg",
+        "/ui-assets/app/..%2fkonro-mark.svg",
         "/ui-assets/app/assets/%2e%2e%2f%2e%2e%2f%2e%2e%2fspa.py",
         "/ui-assets/app/assets/index-AbCd1234.js%00.png",
     ],
@@ -458,7 +464,11 @@ def test_existing_ui_assets_still_work(spa_client: TestClient) -> None:
     resp = spa_client.get("/ui-assets/omakase/css/omakase.css")
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/css")
-    assert spa_client.get("/ui-assets/act-ci-mark.svg").status_code == 200
+    # The app's mark and favicon, and the old mark main kept for existing installations.
+    for name in ("konro-mark.svg", "konro-favicon.svg", "act-ci-mark.svg"):
+        resp = spa_client.get(f"/ui-assets/{name}")
+        assert resp.status_code == 200, name
+        assert resp.headers["content-type"].startswith("image/svg+xml"), name
     assert spa_client.get("/ui-assets/..%2f..%2fpyproject.toml").status_code == 404
     assert spa_client.get("/ui-assets/%2e%2e/spa.py").status_code == 404
 
@@ -511,7 +521,7 @@ def test_unknown_page_urls_get_the_apps_not_found_page(spa_client: TestClient, u
     assert resp.headers["content-security-policy"] == content_security_policy(script_hash(THEME_SCRIPT))
     assert resp.headers["x-frame-options"] == "DENY"
     assert resp.headers["x-content-type-options"] == "nosniff"
-    assert resp.headers["x-act-ci-build"] == BUILD_ID
+    assert resp.headers["x-konro-build"] == BUILD_ID
     head = spa_client.head(url, headers={"Accept": "text/html"})
     assert head.status_code == 404 and head.content == b""
 
@@ -658,7 +668,7 @@ def test_refused_without_password(
     with TestClient(spa_app, client=(client_ip, 50000)) as c:
         resp = c.get("/spa-test", headers=headers)
         assert resp.status_code == 403
-        assert "ACT_CI_ADMIN_PASSWORD" in resp.json()["detail"]
+        assert "KONRO_ADMIN_PASSWORD" in resp.json()["detail"]
         assert not is_index(resp)
 
 
@@ -796,7 +806,7 @@ def test_ui_assets_still_serves_normal_files_next_to_the_app_folder(
 # ---- The build is checked at startup and in the image ----
 
 
-def test_a_damaged_build_is_logged_at_startup_without_stopping_act_ci(
+def test_a_damaged_build_is_logged_at_startup_without_stopping_konro(
     test_settings: Settings, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     dist = write_build(tmp_path / "dist")
@@ -1057,14 +1067,14 @@ def test_an_unexpected_error_is_a_cached_503_not_a_500(
 @pytest.mark.parametrize("damage", ["other-id", "no-meta", "two-metas"])
 def test_index_build_id_must_match_the_manifest(tmp_path: Path, damage: str) -> None:
     dist = write_build(tmp_path / "dist")
-    meta = f'<meta name="act-ci-build" content="{BUILD_ID}">'
+    meta = f'<meta name="konro-build" content="{BUILD_ID}">'
     if damage == "other-id":
-        _set_index(dist, meta, '<meta name="act-ci-build" content="feedfacefeedface">')
+        _set_index(dist, meta, '<meta name="konro-build" content="feedfacefeedface">')
     elif damage == "no-meta":
         _set_index(dist, meta, "")
     else:
         _set_index(dist, meta, meta + meta)
-    with pytest.raises(spa.BuildError, match="act-ci-build"):
+    with pytest.raises(spa.BuildError, match="konro-build"):
         spa.load_build(dist, PAGES)
 
 

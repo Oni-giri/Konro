@@ -218,7 +218,7 @@ function Repositories({ data }: { data: GitHubPage }) {
   return (
     <AdminCard title="Repositories">
       <p>
-        <strong>Run new PR commits</strong>: Act-CI checks GitHub every {data.settings.poll_seconds} seconds and runs
+        <strong>Run new PR commits</strong>: Konro checks GitHub every {data.settings.poll_seconds} seconds and runs
         each new pull request commit once. A newer commit replaces the older run of the same PR. Pull requests already
         open when you turn this on only run after their next commit. <strong>Post results</strong>: shows each run's
         result on its commit in GitHub.
@@ -451,8 +451,8 @@ function TokensForm({ settings }: { settings: GitHubSettings }) {
               onChange={(e) => baseUrl.set(e.target.value)}
             />
             <span className="om-hint" id="gh-base-url-hint">
-              The address people use to open Act-CI. If set, results on GitHub link to the run page. Leave blank for no
-              link, for example when Act-CI is only on your private network.
+              The address people use to open Konro. If set, results on GitHub link to the run page. Leave blank for no
+              link, for example when Konro is only on your private network.
             </span>
           </div>
           <ActionError error={save.error} />

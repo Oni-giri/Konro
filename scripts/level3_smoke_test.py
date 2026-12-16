@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Level 3 stack smoke test (NOT Umbrel verification).
 
-Starts Act-CI and the isolated Docker-in-Docker sidecar with plain Docker Compose, then:
+Starts Konro and the isolated Docker-in-Docker sidecar with plain Docker Compose, then:
 0. Checks the image's web interface build inside the web container (``check_packaged_build``),
    that startup didn't log it as damaged, and that every page URL (``SPA_PAGE_PATTERNS``) serves
    that build's index.html. An unknown browser URL gets index.html with 404; an unknown API URL
@@ -44,8 +44,10 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-BASE_URL = os.environ.get("ACT_CI_SMOKE_URL", "http://127.0.0.1:8755")
-COMPOSE_PROJECT = os.environ.get("ACT_CI_SMOKE_PROJECT", "actci-smoke")
+from act_ci.env import env_setting
+
+BASE_URL = env_setting("SMOKE_URL", "http://127.0.0.1:8755")
+COMPOSE_PROJECT = env_setting("SMOKE_PROJECT", "konro-smoke")
 _COOKIE_JAR = http.cookiejar.CookieJar()
 
 # Runs in a real job. It tries to open the admin pages and the admin API, pretending to be on the
@@ -192,7 +194,7 @@ def _wait_ready(timeout_s: float = 60.0) -> None:
         except Exception:
             pass
         time.sleep(1.0)
-    raise RuntimeError("Act-CI web container did not become healthy in time")
+    raise RuntimeError("Konro web container did not become healthy in time")
 
 
 # spa.py logs this at startup when the web interface build is complete.
@@ -372,7 +374,7 @@ def _create_token(name: str, role: str) -> str:
     assert created["token"]["role"] == role, created
     value = created["value"]
     assert re.fullmatch(r"actci_[A-Za-z0-9_-]+", value), "Unexpected token format"
-    # Act-CI keeps only the hash: the list never shows the value.
+    # Konro keeps only the hash: the list never shows the value.
     code, _, listing = _admin("GET", "/tokens")
     assert code == 200 and name in listing and value not in listing
     return value
@@ -414,7 +416,7 @@ def _check_pages(build_id: str, page_patterns: list[str], run_id: str, repo_id: 
         low = {k.lower(): v for k, v in headers.items()}
         assert code == 200, f"{path}: {code}"
         assert low.get("content-type", "").startswith("text/html"), (path, low)
-        assert low.get("x-act-ci-build") == build_id, (path, low.get("x-act-ci-build"), build_id)
+        assert low.get("x-konro-build") == build_id, (path, low.get("x-konro-build"), build_id)
         assert '<div id="root">' in html and f'content="{build_id}"' in html, path
     # An unknown page: the app's "Page not found" page, with a 404 status.
     code, html, _ = _http("GET", "/no-such-page-level3", headers=PAGE_ACCEPT)
@@ -567,11 +569,11 @@ def main() -> None:
     print("==> Starting plain Docker Compose stack (web + isolated DinD sidecar)...")
     compose_env = {
         **os.environ,
-        "ACT_CI_ALLOW_LOCAL_REPOS": "1",
-        "ACT_CI_CACHE_MAX_MB": "100",
+        "KONRO_ALLOW_LOCAL_REPOS": "1",
+        "KONRO_CACHE_MAX_MB": "100",
         # Keep artifacts, with small limits (ACT-36).
-        "ACT_CI_ARTIFACTS_MAX_MB": "20",
-        "ACT_CI_ARTIFACTS_RUN_MAX_MB": "5",
+        "KONRO_ARTIFACTS_MAX_MB": "20",
+        "KONRO_ARTIFACTS_RUN_MAX_MB": "5",
         # Starts the cache and artifact proxies. docker-compose.yml builds both from this
         # checkout (build: .), like web; only docker-compose.vps.yml pins a released image.
         "COMPOSE_PROFILES": "cache,artifacts",

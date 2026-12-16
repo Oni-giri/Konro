@@ -47,7 +47,7 @@ def write_build(
     assets.mkdir(parents=True, exist_ok=True)
     (dist / "index.html").write_text(
         "<!doctype html><html><head><meta charset=\"utf-8\">"
-        f"<meta name=\"act-ci-build\" content=\"{build}\">"
+        f"<meta name=\"konro-build\" content=\"{build}\">"
         f"<script>{theme}</script>"
         '<script type="module" crossorigin src="/ui-assets/app/assets/index-AbCd1234.js"></script>'
         '</head><body><div id="root"></div></body></html>',

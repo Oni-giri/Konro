@@ -6,6 +6,6 @@ import { useLayoutEffect } from "react";
  */
 export function usePageTitle(title: string | null): void {
   useLayoutEffect(() => {
-    if (title !== null) document.title = title === "Act-CI" ? title : `${title} · Act-CI`;
+    if (title !== null) document.title = title === "Konro" ? title : `${title} · Konro`;
   }, [title]);
 }

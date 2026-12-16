@@ -8,7 +8,7 @@
 
 import { requestTicket } from "./auth";
 
-const EARLY_READS_KEY = "__actCiEarlyReads";
+const EARLY_READS_KEY = "__konroEarlyReads";
 
 /** The longest a started read waits to be taken. */
 export const EARLY_READS_MAX_AGE_MS = 10_000;

@@ -92,7 +92,7 @@ function LimitsContent({ data, repoId }: { data: RepoLimits; repoId: string }) {
         </div>
         <div className="om-card-b act-rp-body">
           <p className="act-rp-text">
-            Act-CI uses the first one that is set: the limit given when the run is started, then the workflow's limit, then the
+            Konro uses the first one that is set: the limit given when the run is started, then the workflow's limit, then the
             repository's default, then the server default. RAM and CPU are chosen separately. A workflow's limit only applies when
             a run names that workflow file, and never to a replacement workflow.
           </p>
@@ -106,8 +106,8 @@ function LimitsContent({ data, repoId }: { data: RepoLimits; repoId: string }) {
             </p>
           ) : (
             <p className="act-rp-text">
-              This server has no RAM and CPU budget (<span className="om-mono">ACT_CI_RAM_BUDGET_MB</span> and{" "}
-              <span className="om-mono">ACT_CI_CPU_BUDGET</span>), so limits are saved and shown on runs but not enforced.
+              This server has no RAM and CPU budget (<span className="om-mono">KONRO_RAM_BUDGET_MB</span> and{" "}
+              <span className="om-mono">KONRO_CPU_BUDGET</span>), so limits are saved and shown on runs but not enforced.
             </p>
           )}
         </div>
@@ -410,7 +410,7 @@ function Suggestions({ data, repoId }: { data: RepoLimits; repoId: string }) {
       </div>
       <div className="om-card-b act-rp-body">
         <p className="act-rp-text">
-          After {data.suggestion_min_runs} comparable runs, Act-CI suggests the highest whole-run RAM peak plus{" "}
+          After {data.suggestion_min_runs} comparable runs, Konro suggests the highest whole-run RAM peak plus{" "}
           {data.suggestion_headroom_pct}%. Comparable runs have the same workflow and event, passed or failed, and had no overlay or
           replacement workflow. Only peaks measured by cgroup v2 count, never sampled ones, so suggestions need a RAM and CPU budget
           on this server. Runs that ran out of memory don't count: they only show that their limit was too low. Nothing changes

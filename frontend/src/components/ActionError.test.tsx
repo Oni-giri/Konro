@@ -65,7 +65,7 @@ describe("ActionError", () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
-  it("for Act-CI's own 401, links to its login page in a new tab, returning here", async () => {
+  it("for Konro's own 401, links to its login page in a new tab, returning here", async () => {
     const view = await render(<ActionError error={new ApiError(401, "Admin login required", "login_required")} />);
     const alert = view.querySelector("[role=alert]")!;
     expect(alert.textContent).toContain("Your login has ended, so this wasn't saved.");

@@ -941,12 +941,12 @@ class CiService:
         if ram_mb is not None and ram_budget is not None and ram_mb > ram_budget:
             raise ValidationApiError(
                 f"RAM limit {ram_mb} MB is more than the server's run RAM budget of "
-                f"{ram_budget} MB (ACT_CI_RAM_BUDGET_MB). Use {ram_budget} MB or less."
+                f"{ram_budget} MB (KONRO_RAM_BUDGET_MB). Use {ram_budget} MB or less."
             )
         if cpus is not None and cpu_budget is not None and cpus > cpu_budget + 1e-9:
             raise ValidationApiError(
                 f"CPU limit {cpus:g} is more than the server's CPU budget of "
-                f"{cpu_budget:g} (ACT_CI_CPU_BUDGET). Use {cpu_budget:g} or less."
+                f"{cpu_budget:g} (KONRO_CPU_BUDGET). Use {cpu_budget:g} or less."
             )
 
     def resource_limits_view(self, repo_row: dict[str, Any]) -> ResourceLimitsView:
@@ -2239,9 +2239,9 @@ class CiService:
                 principal, action, "denied:viewer", repo_name=row["repo_name"], run_id=row["id"]
             )
             raise ForbiddenError(
-                "Viewer tokens can list artifacts but not download them: Act-CI can't hide "
+                "Viewer tokens can list artifacts but not download them: Konro can't hide "
                 "secrets inside artifact files. An admin can allow it with "
-                "ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD=1."
+                "KONRO_ARTIFACTS_VIEWER_DOWNLOAD=1."
             )
         store = self.artifact_store()
         kept = store.get_file(row["id"], file_id)

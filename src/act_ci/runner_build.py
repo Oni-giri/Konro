@@ -1,10 +1,10 @@
 """Builds a repository's runner image from a Dockerfile in the repository (ACT-41).
 
-If a repository turns this on and its commit has ``.act-ci/runner.Dockerfile``, Act-CI builds
+If a repository turns this on and its commit has ``.act-ci/runner.Dockerfile``, Konro builds
 that image on the run's slot Docker before ``act`` starts, and uses it instead of the
 repository's default runner image.
 
-- The build context is the ``.act-ci`` folder only. Act-CI copies it to a private folder first,
+- The build context is the ``.act-ci`` folder only. Konro copies it to a private folder first,
   refusing symbolic links and special files, so a build can't read files outside it.
 - The image is tagged ``act-ci-runner/<repository id>:<hash>``. The hash covers every file in the
   folder (sorted paths, executable bits and contents), so an unchanged folder reuses the image
@@ -15,7 +15,7 @@ repository's default runner image.
 - The build always pulls its ``FROM`` image again (``--pull``), so an image that a job with Docker
   access put under that name on the slot isn't baked in.
 - Each slot keeps at most ``MAX_IMAGES_PER_REPO`` built images per repository, and a built image
-  larger than ``ACT_CI_RUNNER_BUILD_MAX_MB`` is deleted and not used.
+  larger than ``KONRO_RUNNER_BUILD_MAX_MB`` is deleted and not used.
 """
 
 from __future__ import annotations
@@ -257,14 +257,14 @@ def build_env(home: Path) -> dict[str, str]:
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": str(home),
         "DOCKER_CONFIG": str(docker_config),
-        # The Act-CI image has no buildx, so say which builder to use rather than rely on it.
+        # The Konro image has no buildx, so say which builder to use rather than rely on it.
         "DOCKER_BUILDKIT": "0",
         "LC_ALL": "C.UTF-8",
     }
 
 
 def load_recorded_images(path: Path) -> dict[str, dict[str, object]]:
-    """The images Act-CI built on a slot: tag -> {"id", "at"}. Empty if it can't be read."""
+    """The images Konro built on a slot: tag -> {"id", "at"}. Empty if it can't be read."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -279,7 +279,7 @@ def load_recorded_images(path: Path) -> dict[str, dict[str, object]]:
 
 
 def record_image(path: Path, tag: str, image_id: str, *, now: float) -> None:
-    """Remember that Act-CI built this image under this tag on the slot."""
+    """Remember that Konro built this image under this tag on the slot."""
     with _RECORDS_LOCK:
         records = load_recorded_images(path)
         records[tag] = {"id": image_id, "at": now}
@@ -314,7 +314,7 @@ def forget_repo_images(path: Path, repo_id: int) -> int:
 
 
 def forget_images(path: Path, tags: set[str]) -> int:
-    """Forget images Act-CI deleted from a slot. Returns how many were recorded."""
+    """Forget images Konro deleted from a slot. Returns how many were recorded."""
     with _RECORDS_LOCK:
         records = load_recorded_images(path)
         kept = {tag: entry for tag, entry in records.items() if tag not in tags}
@@ -330,7 +330,7 @@ def old_repo_images(
     tags: set[str], records: dict[str, dict[str, object]], repo_id: int, keep_tag: str
 ) -> list[str]:
     """The repository's built image tags to delete so at most MAX_IMAGES_PER_REPO stay,
-    counting ``keep_tag``. Newest builds are kept; tags Act-CI has no record of go first."""
+    counting ``keep_tag``. Newest builds are kept; tags Konro has no record of go first."""
     prefix = f"{IMAGE_REPOSITORY_PREFIX}/{int(repo_id)}:"
     others = {t for t in tags if t.startswith(prefix) and t != keep_tag}
     ordered = sorted(

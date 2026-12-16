@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "act-ci"
+name = "konro"
 version = "0.4.1"
-description = "Self-hosted GitHub Actions CI service powered by nektos/act for Umbrel"
+description = "Konro runs GitHub Actions workflows on demand using nektos/act"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -22,22 +22,29 @@ dependencies = [
   "pydantic>=2.8.0,<3.0.0",
 ]
 
+[project.urls]
+Repository = "https://github.com/Oni-giri/Konro"
+Changelog = "https://github.com/Oni-giri/Konro/releases"
+
 [project.optional-dependencies]
 dev = [
   "pytest>=8.3.0,<10.0.0",
   "pytest-asyncio>=0.24.0,<2.0.0",
   "httpx2>=2.0.0,<3.0.0",
 ]
-# The UI speed harness (scripts/ui_bench); not needed to run or test Act-CI.
+# The UI speed harness (scripts/ui_bench); not needed to run or test Konro.
 bench = [
   "playwright>=1.49.0,<2.0.0",
 ]
-# The browser tests (pytest -m browser); not needed to run Act-CI.
+# The browser tests (pytest -m browser); not needed to run Konro.
 browser = [
   "playwright>=1.49.0,<2.0.0",
 ]
 
 [project.scripts]
+konro = "act_ci.cli:main"
+konro-cache-proxy = "act_ci.cache_proxy:main"
+konro-artifact-proxy = "act_ci.cache_proxy:artifact_main"
 act-ci = "act_ci.cli:main"
 act-ci-cache-proxy = "act_ci.cache_proxy:main"
 act-ci-artifact-proxy = "act_ci.cache_proxy:artifact_main"

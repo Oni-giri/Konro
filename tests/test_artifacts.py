@@ -181,7 +181,7 @@ def test_per_run_limit_counts_bytes_while_copying_and_drops_the_file_that_does_n
     assert on_disk == 600 * 1024  # the half-copied second file was deleted
     summary = store.run_summary(run_id)
     assert summary is not None and summary["truncated"] == 1
-    assert "ACT_CI_ARTIFACTS_RUN_MAX_MB" in summary["note"]
+    assert "KONRO_ARTIFACTS_RUN_MAX_MB" in summary["note"]
 
 
 def test_a_small_gzip_that_unpacks_past_the_limit_is_stopped(tmp_path: Path) -> None:
@@ -441,7 +441,7 @@ def test_viewers_cannot_list_or_download_private_run_artifacts(tmp_path: Path) -
         # Logs are masked but artifacts can't be: viewers list them, but don't download them.
         denied = client.get(url, headers=_headers(viewer))
         assert denied.status_code == 403
-        assert "ACT_CI_ARTIFACTS_VIEWER_DOWNLOAD" in denied.text
+        assert "KONRO_ARTIFACTS_VIEWER_DOWNLOAD" in denied.text
         assert client.get(url, headers=_headers(op)).status_code == 200
 
         assert client.get(

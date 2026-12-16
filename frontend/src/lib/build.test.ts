@@ -63,7 +63,7 @@ describe("missing code files", () => {
 
 describe("why a code file didn't load (chunkFailureCause)", () => {
   const answer = (build: string | null, init: Partial<Response> = {}) =>
-    vi.fn(async () => ({ type: "basic", status: 200, headers: new Headers(build ? { "X-Act-CI-Build": build } : {}), ...init }) as Response);
+    vi.fn(async () => ({ type: "basic", status: 200, headers: new Headers(build ? { "X-Konro-Build": build } : {}), ...init }) as Response);
 
   it("offline: the browser says so, and nothing is sent", async () => {
     resetBuildState("a");
@@ -72,7 +72,7 @@ describe("why a code file didn't load (chunkFailureCause)", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("offline: Act-CI can't be reached", async () => {
+  it("offline: Konro can't be reached", async () => {
     resetBuildState("a");
     const fetch = vi.fn(async () => {
       throw new TypeError("Failed to fetch");
@@ -106,7 +106,7 @@ describe("why a code file didn't load (chunkFailureCause)", () => {
   });
 });
 
-describe("whether Act-CI answers (serverAnswers)", () => {
+describe("whether Konro answers (serverAnswers)", () => {
   it("any answer counts, even an error page or a redirect", async () => {
     const fetch = vi.fn(async () => ({ type: "opaqueredirect", status: 0, headers: new Headers() }) as Response);
     await expect(serverAnswers({ online: () => true, fetch })).resolves.toBe(true);

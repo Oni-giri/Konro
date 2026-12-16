@@ -16,7 +16,7 @@ import { NavigationType, type BlockerFunction, type DataRouter } from "react-rou
 import { browser } from "./browser";
 import { buildChanged } from "./build";
 
-export const BUILD_BLOCKER_KEY = "act-ci:new-build";
+export const BUILD_BLOCKER_KEY = "konro:new-build";
 
 export interface BuildWatchDeps {
   changed: () => boolean;

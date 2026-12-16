@@ -59,7 +59,7 @@ class AdminSession(BaseModel):
         description="Send it as X-CSRF-Token with every request that changes data."
     )
     password_login: bool = Field(
-        description="True when ACT_CI_ADMIN_PASSWORD is set, so signing out makes sense."
+        description="True when KONRO_ADMIN_PASSWORD is set, so signing out makes sense."
     )
     version: str
     build_id: str | None = Field(

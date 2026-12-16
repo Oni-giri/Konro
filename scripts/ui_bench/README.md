@@ -10,7 +10,7 @@ the quality gates (see "Compared with the Jinja baseline" below).
 
 ## Run it
 
-Playwright isn't an Act-CI dependency. Install it once in your development environment:
+The browser benchmarks use Playwright. Install it once in your development environment.
 
 ```sh
 pip install -e ".[dev,bench]"
@@ -29,11 +29,11 @@ PYTHONPATH=src python -m scripts.ui_bench --out /tmp/ui-bench/run1
 A full run takes about 5 minutes. It writes `results.json` (every sample) and `summary.md`
 (tables) to `--out`. Don't commit results.
 
-The harness starts Act-CI in a separate Python process (`child.py`, a fresh interpreter), with
+The harness starts Konro in a separate Python process (`child.py`, a fresh interpreter), with
 temporary data, on a free `127.0.0.1` port. Another short-lived process seeds the data first, so
 seeding leaves nothing in the server's memory. The server process runs the log growth; the
 harness drives it with one-line JSON commands on its stdin and stdout. Playwright
-runs in the harness's own process, so it doesn't share memory or the Python lock with Act-CI. The runner, scheduler and image cleanup are off, and the Docker address
+runs in the harness's own process, so it doesn't share memory or the Python lock with Konro. The runner, scheduler and image cleanup are off, and the Docker address
 points to a socket that doesn't exist, so it never touches Docker. The browser can only reach
 `127.0.0.1`: other hosts fail at once, so results don't depend on the network. The pages
 need none: the Omakase fonts are served with the CSS.
@@ -100,7 +100,7 @@ The measures:
   two requests; each sample has its `path`. Results from before ACT-43 counted the Jinja page's
   one `/runs/<id>/live` request and aren't comparable.
   Also records the growing step's size before and after.
-- `rss`: the Act-CI server process's resident memory while idle, in MiB. The process collects
+- `rss`: the Konro server process's resident memory while idle, in MiB. The process collects
   garbage and hands freed memory back to the system when the harness asks; after 3 s the harness
   reads its `VmRSS` from `/proc` 6 times, half a second apart, and takes the median. Measured
   after every page was requested once and before the browser starts, and again after the browser

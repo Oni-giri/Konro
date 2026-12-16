@@ -240,9 +240,9 @@ describe("signed out (401) and refused (403)", () => {
 
   it("403 access_refused blocks the app with the server's message, and only the probe gets through", async () => {
     let refused = true;
-    const s = server(() => apiError(403, "access_refused", "Set ACT_CI_ADMIN_PASSWORD"));
+    const s = server(() => apiError(403, "access_refused", "Set KONRO_ADMIN_PASSWORD"));
     await expect(apiRequest("/shell", {}, s.deps)).rejects.toMatchObject({ status: 403, code: "access_refused" });
-    expect(appBlock()).toEqual({ code: "access_refused", message: "Set ACT_CI_ADMIN_PASSWORD" });
+    expect(appBlock()).toEqual({ code: "access_refused", message: "Set KONRO_ADMIN_PASSWORD" });
     const before = s.log.length;
     await expect(apiRequest("/runs", { method: "POST" }, s.deps)).rejects.toMatchObject({ code: "access_refused" });
     await expect(apiRequest("/shell", {}, s.deps)).rejects.toMatchObject({ code: "access_refused" });
@@ -271,7 +271,7 @@ describe("signed out (401) and refused (403)", () => {
 describe("the build header", () => {
   it("is noted from error answers too, so an old tab loads the new app", async () => {
     resetBuildState("old-build");
-    const s = server(() => json({ detail: "Not Found", code: "not_found" }, 404, { "X-Act-CI-Build": "new-build" }));
+    const s = server(() => json({ detail: "Not Found", code: "not_found" }, 404, { "X-Konro-Build": "new-build" }));
     await apiRequest("/nope", {}, s.deps).catch(() => undefined);
     expect(buildChanged()).toBe(true);
   });
@@ -280,7 +280,7 @@ describe("the build header", () => {
     resetBuildState("old-build");
     setCsrfToken("expired");
     const s = server((_m, _p, token) =>
-      token === "expired" ? json({ detail: "x", code: "csrf_invalid" }, 403, { "X-Act-CI-Build": "new-build" }) : json({}),
+      token === "expired" ? json({ detail: "x", code: "csrf_invalid" }, 403, { "X-Konro-Build": "new-build" }) : json({}),
     );
     await apiRequest("/runs", { method: "POST" }, s.deps);
     expect(buildChanged()).toBe(true);

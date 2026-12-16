@@ -96,7 +96,7 @@ function HowItWorks({ data }: { data: RepoSchedules }) {
         </p>
         <p className="act-rp-text">
           A scheduled run is started like a run from the Runs page, by <span className="om-mono">schedule #N</span>, and never
-          reuses an earlier result. If the previous run of a schedule is still queued or running, that time is skipped. If Act-CI
+          reuses an earlier result. If the previous run of a schedule is still queued or running, that time is skipped. If Konro
           was off or draining when a schedule was due, it starts one run when it's back, however many times were missed.
         </p>
       </div>

@@ -1,7 +1,7 @@
 """Runs and Run details after the battle tests (ACT-51): the runs list reaches every run its tabs
 and the sidebar count, Plain output follows a live run, every log has Copy log (which says so)
 and Open as text, and terminal colours show as colours with no escape codes. In a real browser
-against Act-CI started in-process.
+against Konro started in-process.
 """
 
 from __future__ import annotations

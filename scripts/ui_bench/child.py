@@ -1,4 +1,4 @@
-"""The harness's Act-CI processes. Started by ``ServerProcess`` (process.py), never by hand.
+"""The harness's Konro processes. Started by ``ServerProcess`` (process.py), never by hand.
 
 Each is a fresh interpreter that builds the app with ``--app-factory`` on ``--data-dir``:
 

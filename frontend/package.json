@@ -1,5 +1,5 @@
 {
-  "name": "act-ci-frontend",
+  "name": "konro-frontend",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -12,6 +12,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
     "size": "node scripts/check-size.mjs",
+    "brand": "node scripts/check-brand.mjs",
     "api-types": "node scripts/api-types.mjs"
   },
   "dependencies": {

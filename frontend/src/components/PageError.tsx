@@ -12,10 +12,10 @@ export function describeError(error: unknown): { title: string; detail: string }
   const message = typeof e?.message === "string" ? e.message : "";
   if (status === 404) return { title: "Not found", detail: message || "It may have been removed." };
   if (status === 0 || error instanceof TypeError) {
-    return { title: "Can't reach Act-CI", detail: "Check that Act-CI is running and this computer is online, then try again." };
+    return { title: "Can't reach Konro", detail: "Check that Konro is running and this computer is online, then try again." };
   }
   if (status !== null && status >= 500) {
-    return { title: "Act-CI had a problem", detail: "The server couldn't answer. Try again in a moment." };
+    return { title: "Konro had a problem", detail: "The server couldn't answer. Try again in a moment." };
   }
   return { title: "Couldn't load this", detail: message || "Something went wrong. Try again." };
 }
@@ -41,7 +41,7 @@ export function PageError({ error, onRetry, retrying }: { error: unknown; onRetr
 
 /**
  * "Couldn't refresh" under data that's still shown (lib/data.ts useRefreshError). Polling stops
- * only when Act-CI says it doesn't exist (isFinalAnswer); otherwise it tries again.
+ * only when Konro says it doesn't exist (isFinalAnswer); otherwise it tries again.
  */
 export function RefreshNote({ error }: { error: Error | null }) {
   if (!error) return null;

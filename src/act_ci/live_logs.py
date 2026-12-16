@@ -123,8 +123,8 @@ def step_log_text(svc: CiService, run_id: str, job_id: str, step_id: str) -> str
 
 
 # Said in the text itself: once a stream has started, an error can't change its status.
-STEP_LOG_GONE = "[Act-CI: this step's log is no longer available]"
-LOG_CUT = "[Act-CI: the log could not be read past this point]"
+STEP_LOG_GONE = "[Konro: this step's log is no longer available]"
+LOG_CUT = "[Konro: the log could not be read past this point]"
 
 
 @dataclass(frozen=True)

@@ -54,7 +54,7 @@ def test_app_loads_under_csp_with_theme_lazy_pages_and_cached_gzipped_files(
     assert "sha256-" in headers["content-security-policy"]
     assert headers["cache-control"] == "no-store"  # a real page's is no-cache (test_page_urls)
     page.get_by_role("heading", name="Page not found").wait_for()
-    assert page.title() == "Page not found · Act-CI"
+    assert page.title() == "Page not found · Konro"
     assert page.get_by_role("navigation", name="Main").is_visible()
 
     # The theme script ran (so its CSP hash is right) before the body existed.

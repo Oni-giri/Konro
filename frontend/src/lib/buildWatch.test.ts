@@ -104,7 +104,7 @@ describe("reloadOnNewBuild", () => {
     expect(router.state.location.pathname).toBe("/sync");
   });
 
-  it("uses the server's X-Act-CI-Build and the browser by default", async () => {
+  it("uses the server's X-Konro-Build and the browser by default", async () => {
     const router = createMemoryRouter([{ path: "/", Component: Page, children: [{ path: "sync", Component: Page }] }]);
     const assign = vi.spyOn(browser, "assign").mockImplementation(() => undefined);
     reloadOnNewBuild(router);

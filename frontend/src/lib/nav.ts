@@ -41,7 +41,7 @@ export const NAV: readonly NavEntry[] = [
     search: "Inspect the activity log",
     group: "workspace",
   },
-  { key: "backup", label: "Backup", short: "Backup", href: "/backup", search: "Back up Act-CI", group: "workspace" },
+  { key: "backup", label: "Backup", short: "Backup", href: "/backup", search: "Back up Konro", group: "workspace" },
 ];
 
 /** The runs of one repo. */

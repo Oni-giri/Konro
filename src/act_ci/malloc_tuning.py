@@ -39,7 +39,7 @@ def _set_in_environment() -> bool:
 def tune_malloc(libc: Any = None) -> bool:
     """Fix glibc's mmap and trim thresholds at 128 KiB. True when they were set.
 
-    Optional tuning: it never raises, so it can never stop Act-CI from starting.
+    Optional tuning: it never raises, so it can never stop Konro from starting.
     """
     try:
         return _tune(libc)

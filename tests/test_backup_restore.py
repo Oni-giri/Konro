@@ -329,7 +329,7 @@ def test_damaged_backups_are_refused(tmp_path: Path, good_archive: Path) -> None
 
     truncated = tmp_path / "truncated.tar.gz"
     truncated.write_bytes(good_archive.read_bytes()[: good_archive.stat().st_size // 2])
-    _assert_refused(truncated, target, "damaged|isn't an Act-CI backup")
+    _assert_refused(truncated, target, "damaged|isn't a Konro backup")
 
     db = bytearray(_read_entries(good_archive)[backup.DB_NAME])
     wrong_sum = tmp_path / "wrong-sum.tar.gz"
@@ -357,7 +357,7 @@ def test_files_that_are_not_act_ci_backups_are_refused(
     target = _restore_dir(tmp_path)
     plain_db = tmp_path / "act_ci.db"
     plain_db.write_bytes(_read_entries(good_archive)[backup.DB_NAME])
-    _assert_refused(plain_db, target, "isn't an Act-CI backup")
+    _assert_refused(plain_db, target, "isn't a Konro backup")
 
     entries = _read_entries(good_archive)
     no_manifest = tmp_path / "no-manifest.tar.gz"
@@ -393,7 +393,7 @@ def test_older_and_newer_backup_formats_are_refused(tmp_path: Path, good_archive
     _rewrite(
         good_archive, newer, manifest_changes={"format_version": 2, "act_ci_version": "9.0.0"}
     )
-    _assert_refused(newer, target, r"newer Act-CI \(9\.0\.0\)")
+    _assert_refused(newer, target, r"newer Konro \(9\.0\.0\)")
 
 
 def test_newer_schema_backup_is_refused(tmp_path: Path) -> None:
@@ -407,7 +407,7 @@ def test_newer_schema_backup_is_refused(tmp_path: Path) -> None:
     assert json.loads(_read_entries(archive)[backup.MANIFEST_NAME])["schema_version"] == 999
 
     target = _restore_dir(tmp_path)
-    _assert_refused(archive, target, r"newer Act-CI.*\[999\]")
+    _assert_refused(archive, target, r"newer Konro.*\[999\]")
 
 
 # ---- Running server, temp files and disk space ----
@@ -418,7 +418,7 @@ def test_restore_is_refused_while_act_ci_runs_on_the_data_folder(
 ) -> None:
     target = _restore_dir(tmp_path)
     running = create_app(_settings(target, key=None))
-    with pytest.raises(backup.BackupError, match="Act-CI is running"):
+    with pytest.raises(backup.BackupError, match="Konro is running"):
         backup.restore_backup(good_archive, target, env_key=None)
     assert Database(target / "act_ci.db").get_repo_by_name("app") is None
     _close(running)
@@ -502,9 +502,9 @@ def test_cli_backup_and_restore(tmp_path: Path, monkeypatch, capsys) -> None:
     assert backup.cli_main(["backup", "--out", str(out)]) == 0
     err = capsys.readouterr().err
     assert "master key is NOT in the backup" in err
-    assert "ACT_CI_MASTER_KEY" in err
+    assert "KONRO_MASTER_KEY" in err
     (archive,) = list(out.iterdir())
-    assert re.fullmatch(r"act-ci-backup-\d{8}T\d{6}Z\.tar\.gz", archive.name)
+    assert re.fullmatch(r"konro-backup-\d{8}T\d{6}Z\.tar\.gz", archive.name)
 
     conn = sqlite3.connect(str(source / "act_ci.db"))
     rows = conn.execute(
@@ -572,7 +572,7 @@ def test_admin_page_downloads_a_backup_and_logs_it(tmp_path: Path) -> None:
         info = client.get("/admin/api/backup").json()
         assert "master key" in info["not_included"]
         assert info["key_from_env"] is True
-        assert "ACT_CI_MASTER_KEY" in info["key_location"]
+        assert "KONRO_MASTER_KEY" in info["key_location"]
         assert info["key_id"] == app.state.secret_box.key_fingerprint()[:16]
         assert info["busy"] is False
         assert KEY not in client.get("/admin/api/backup").text
@@ -582,7 +582,7 @@ def test_admin_page_downloads_a_backup_and_logs_it(tmp_path: Path) -> None:
         assert resp.headers["content-type"] == "application/gzip"
         assert resp.headers["cache-control"] == "no-store"
         assert re.fullmatch(
-            r'attachment; filename="act-ci-backup-\d{8}T\d{6}Z\.tar\.gz"',
+            r'attachment; filename="konro-backup-\d{8}T\d{6}Z\.tar\.gz"',
             resp.headers["content-disposition"],
         )
         archive = tmp_path / "downloaded.tar.gz"
@@ -801,7 +801,7 @@ def test_signed_backup_with_a_trigger_is_refused(tmp_path: Path) -> None:
     _rewrite(archive, signed, db_bytes=work.read_bytes())
     assert hashlib.sha256(work.read_bytes()).hexdigest()
     target = _restore_dir(tmp_path)
-    _assert_refused(signed, target, "trigger Act-CI doesn't make")
+    _assert_refused(signed, target, "trigger Konro doesn't make")
 
 
 def test_backup_needs_a_master_key(tmp_path: Path) -> None:

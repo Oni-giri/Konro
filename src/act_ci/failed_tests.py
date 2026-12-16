@@ -1,6 +1,6 @@
 """Find failed tests in step logs and test report files (ACT-35).
 
-Act-CI can't read files inside job containers, so a run's summary comes from its step logs:
+Konro can't read files inside job containers, so a run's summary comes from its step logs:
 ``go test -json`` lines, JUnit XML or Playwright JSON printed to the log, and the failure output
 of common test runners (go test, pytest, Playwright, Jest, Vitest, cargo test).
 

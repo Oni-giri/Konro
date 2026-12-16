@@ -353,7 +353,7 @@ GLIBC = platform.libc_ver()[0] == "glibc"
 
 
 def test_server_process_serves_seeds_grows_and_reports_its_own_memory(tmp_path: Path) -> None:
-    """Act-CI in its own process: the harness drives it over the control pipe and reads its RSS."""
+    """Konro in its own process: the harness drives it over the control pipe and reads its RSS."""
     from scripts.ui_bench.process import ServerProcess
 
     # A factory that prints to stdout must not break the control pipe.
@@ -435,3 +435,22 @@ def test_cli_measures_react_against_the_jinja_baseline_by_default() -> None:
     assert parse_args(["--baseline", "none"]).baseline is None
     with pytest.raises(SystemExit):
         parse_args(["--ui", "jinja"])  # the Jinja pages can't be measured any more
+
+
+def test_screenshot_script_makes_the_readme_picture_from_generic_data(tmp_path: Path) -> None:
+    # Loading the script mustn't need Playwright: Level 1 has none.
+    from scripts import capture_ui_screenshots as shots
+
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    assert f"](assets/{shots.README_SHOT})" in readme
+    assert "capture_ui_screenshots.py --readme --out assets" in readme
+    app = create_app(bench_settings(tmp_path / "data"))
+    run_id = shots.seed_readme(app)
+    db = app.state.db
+    run = db.get_run(run_id)
+    assert run["status"] == "failed" and run["repo_name"] == "my-service"
+    assert run["requested_ref"] == "feature/retry-timeout" and run["commit_sha"].startswith("9b21e04a")
+    failed = [s for s in db.list_run_steps(run_id) if s["status"] == "failed"]
+    assert [s["step_name"] for s in failed] == ["Run integration tests"]
+    assert shots.README_FAILURE in failed[0]["log_text"]
+    assert {r["name"] for r in db.list_repos()} == {"sample-worker", "my-service", "konro"}

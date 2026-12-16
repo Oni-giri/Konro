@@ -1,6 +1,6 @@
 # frontend
 
-This folder holds the admin UI: a React app, served by Act-CI at every page URL. It replaced the
+This folder holds the admin UI: a React app, served by Konro at every page URL. It replaced the
 Jinja pages in ACT-50; only the login page is still made by the server. See
 [DEVELOPMENT.md](DEVELOPMENT.md) to build, test and run it.
 

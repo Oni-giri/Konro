@@ -7,7 +7,7 @@ no route can forget them. Bodies are capped at ``MAX_BODY_BYTES`` (``413 too_lar
 ``{"detail", "code"}`` (plus ``fields`` for validation errors, never with the submitted values).
 Signed-out and refused clients get ``401``/``403`` before anything else, including body parsing,
 validation errors and unknown URLs and methods. Every response is ``Cache-Control: no-store`` and
-carries the web interface's build ID (``X-Act-CI-Build``). ``/api/v1`` errors don't change.
+carries the web interface's build ID (``X-Konro-Build``). ``/api/v1`` errors don't change.
 
 Validation errors (``422``) never repeat what was submitted: ``input`` and ``ctx`` are dropped,
 locations keep only declared field names and list indexes (a dict key is submitted text, so it
@@ -292,7 +292,7 @@ class RouteInputs:
 
 
 _NO_INPUTS = RouteInputs(params={})
-_INPUTS_ATTR = "_act_ci_route_inputs"
+_INPUTS_ATTR = "_konro_route_inputs"
 
 
 def route_inputs(route: Any) -> RouteInputs:
@@ -470,7 +470,7 @@ class SecurityHeadersMiddleware:
     protection on every HTML page.
 
     Pure ASGI, so it sees the error responses of exception handlers, and streams pass through.
-    ``/admin/api`` responses also get ``X-Act-CI-Build`` when the server has a build.
+    ``/admin/api`` responses also get ``X-Konro-Build`` when the server has a build.
     Headers a response already sets (such as an artifact download's own CSP) are kept.
 
     It also checks every ``/admin/api`` request before the app sees it: access, then for a change

@@ -1,9 +1,9 @@
-"""Runs and Run details in React (ACT-47), in a real browser against Act-CI started in-process:
+"""Runs and Run details in React (ACT-47), in a real browser against Konro started in-process:
 every item of the plan's "Runs" and "Run details" checklists, live logs (open steps, selected
 text and scroll position survive updates), long logs, and the speed gates that need a browser
 (an idle run page reads no logs, a live update is small, opening a 2 MiB step has no long task).
 
-Set ``ACT_CI_SCREENSHOTS_DIR`` to save screenshots (desktop and 390 px, light and dark).
+Set ``KONRO_SCREENSHOTS_DIR`` to save screenshots (desktop and 390 px, light and dark).
 """
 
 from __future__ import annotations
@@ -347,7 +347,7 @@ def test_row_click_opens_the_run_and_new_tab_clicks_still_work(site: Seeded, ope
     page.get_by_role("heading", name=re.compile("^beta")).wait_for()
     assert page.evaluate("window.__same") is True
     expect(page.get_by_role("heading", level=1)).to_be_focused()
-    assert page.title() == f"{run_id} · Act-CI"
+    assert page.title() == f"{run_id} · Konro"
 
 
 def test_stop_run_without_opening_it(site: Seeded, open_page: Any) -> None:
@@ -684,7 +684,7 @@ def test_runs_accessibility_and_phone_layout(site: Seeded, open_page: Any, schem
 def test_run_details_header_cards_and_properties(site: Seeded, open_page: Any) -> None:
     run_id = site.ids["failed"]
     page, _ = open_page(f"{site.url}/runs/{run_id}", wait=re.compile("^alpha"))
-    assert page.title() == f"{run_id} · Act-CI"
+    assert page.title() == f"{run_id} · Konro"
     crumbs = page.get_by_role("navigation", name="Breadcrumb")
     assert crumbs.get_by_role("link", name="Workflow runs").get_attribute("href") == "/runs"
     assert crumbs.get_by_role("link", name="alpha").get_attribute("href") == "/runs?repo=alpha"
@@ -898,7 +898,7 @@ def test_cleared_shortened_empty_and_missing_logs_and_an_unknown_run(site: Seede
     page.goto(f"{site.url}/runs/run_doesnotexist")
     page.get_by_role("alert").filter(has_text="Not found").wait_for()
     assert "run_doesnotexist" in page.get_by_role("alert").inner_text()
-    assert page.title() == "run_doesnotexist · Act-CI"
+    assert page.title() == "run_doesnotexist · Konro"
     _expect_http_error(watch, 404)
 
 
@@ -1218,8 +1218,8 @@ def test_first_loads_use_every_preload_and_read_each_thing_once(site: Seeded, br
         # The code and CSS hints go to every engine.
         assert page.evaluate("() => document.querySelectorAll('link[rel=modulepreload]').length"), url
         early = page.evaluate(
-            "() => [...document.querySelectorAll('script[data-act-ci-reads]')]"
-            ".map((s) => s.getAttribute('data-act-ci-reads'))"
+            "() => [...document.querySelectorAll('script[data-konro-reads]')]"
+            ".map((s) => s.getAttribute('data-konro-reads'))"
         )
         if not chromium:
             assert hinted == [] and len(early) == 1, url
@@ -1227,7 +1227,7 @@ def test_first_loads_use_every_preload_and_read_each_thing_once(site: Seeded, br
             # Started by the early script, then taken by the app: each sent once.
             assert set(started) <= set(reads), url
             # The app claimed them as its code loaded (lib/earlyReads.ts).
-            assert page.evaluate("() => '__actCiEarlyReads' in window") is False, url
+            assert page.evaluate("() => '__konroEarlyReads' in window") is False, url
             hinted = started
         else:
             assert early == [], url

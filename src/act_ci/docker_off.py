@@ -2,7 +2,7 @@
 
 Jobs of such runs get no Docker socket and stay behind the job firewall (ACT-30). A workflow
 could still ask act for more access for its job and service containers, so before act starts
-(after overlay files and a replacement workflow are written) Act-CI refuses:
+(after overlay files and a replacement workflow are written) Konro refuses:
 
 - ``container.options`` and ``services.<id>.options`` with any Docker option outside a short
   list of harmless ones (memory, CPU, ``--shm-size``, ``-e``, ``--user``, ``--tmpfs`` not over
@@ -15,7 +15,7 @@ could still ask act for more access for its job and service containers, so befor
   options). ``container: ${{ matrix.<key> }}`` is fine when every value of that key in the
   job's matrix, ``include`` entries too, is plain text: then it can only name an image.
 
-Reusable workflows from other repositories are allowed: act fetches them itself, so Act-CI
+Reusable workflows from other repositories are allowed: act fetches them itself, so Konro
 can't check them, and only act's ``--container-options-policy restrict`` limits their
 containers. Fork runs refuse them (see untrusted.py).
 
@@ -321,7 +321,7 @@ def volume_problem(volume: Any) -> str | None:
     if "${{" in volume:
         return "expressions aren't allowed in volumes"
     if ":" not in volume:
-        return None if volume.startswith("/") else f"{volume!r} isn't a volume Act-CI allows"
+        return None if volume.startswith("/") else f"{volume!r} isn't a volume Konro allows"
     source = volume.split(":", 1)[0]
     if NAMED_VOLUME_RE.fullmatch(source):
         return None
@@ -361,6 +361,6 @@ def check_actrc_paths(path: Path) -> None:
             refused = "W" in flag or "C" in flag
         if refused:
             raise DockerAccessRefused(
-                f".actrc sets {flag}, which would make act read workflows Act-CI didn't check. "
+                f".actrc sets {flag}, which would make act read workflows Konro didn't check. "
                 "Choose the workflow when you start the run instead"
             )

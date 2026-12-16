@@ -114,9 +114,9 @@ export function SidebarNav() {
 export function Brand() {
   return (
     <NavLinkBrand>
-      <img src="/ui-assets/act-ci-mark.svg" width="30" height="30" alt="" />
+      <img src="/ui-assets/konro-mark.svg" width="30" height="30" alt="" />
       <span className="act-brand-text">
-        <span className="om-brand-name">Act-CI</span>
+        <span className="om-brand-name">Konro</span>
         <span className="om-brand-sub">Local act runner</span>
       </span>
     </NavLinkBrand>

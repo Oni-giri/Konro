@@ -85,7 +85,7 @@ def test_startup_validation_blocks_multi_slot_without_budgets(tmp_path: Path) ->
         ram_budget_mb=None,
         cpu_budget=None,
     )
-    with pytest.raises(RuntimeError, match="ACT_CI_RAM_BUDGET_MB and ACT_CI_CPU_BUDGET"):
+    with pytest.raises(RuntimeError, match="KONRO_RAM_BUDGET_MB and KONRO_CPU_BUDGET"):
         create_app(s_bad)
 
     # Setting only one budget must refuse to start
@@ -101,7 +101,7 @@ def test_startup_validation_blocks_multi_slot_without_budgets(tmp_path: Path) ->
         ram_budget_mb=6144,
         cpu_budget=4.0,
     )
-    with pytest.raises(RuntimeError, match="ACT_CI_CGROUP_CTL_DIRS"):
+    with pytest.raises(RuntimeError, match="KONRO_CGROUP_CTL_DIRS"):
         validate_scheduler_settings(s_ctl)
 
     # Single slot without budgets (0.1.x upgrade) starts cleanly with limits off
@@ -886,23 +886,23 @@ def test_migration7_and_pre_upgrade_queued_run_gets_server_defaults(tmp_path: Pa
 def test_config_rejects_default_exceeding_budget_and_non_finite_cpu(
     tmp_path: Path,
 ) -> None:
-    with pytest.raises(RuntimeError, match="ACT_CI_DEFAULT_RUN_RAM_MB"):
+    with pytest.raises(RuntimeError, match="KONRO_DEFAULT_RUN_RAM_MB"):
         validate_scheduler_settings(
             _make_settings(
                 tmp_path, ram_budget_mb=2048, cpu_budget=4.0, default_run_ram_mb=4096
             )
         )
-    with pytest.raises(RuntimeError, match="ACT_CI_DEFAULT_RUN_CPUS"):
+    with pytest.raises(RuntimeError, match="KONRO_DEFAULT_RUN_CPUS"):
         validate_scheduler_settings(
             _make_settings(
                 tmp_path, ram_budget_mb=6144, cpu_budget=2.0, default_run_cpus=4.0
             )
         )
-    with pytest.raises(RuntimeError, match="ACT_CI_CPU_BUDGET"):
+    with pytest.raises(RuntimeError, match="KONRO_CPU_BUDGET"):
         validate_scheduler_settings(
             _make_settings(tmp_path, ram_budget_mb=6144, cpu_budget=float("nan"))
         )
-    with pytest.raises(RuntimeError, match="ACT_CI_DEFAULT_RUN_CPUS"):
+    with pytest.raises(RuntimeError, match="KONRO_DEFAULT_RUN_CPUS"):
         validate_scheduler_settings(
             _make_settings(
                 tmp_path,

@@ -302,7 +302,7 @@ export function repoServerProblem(error: unknown): { field: RepoField; problem: 
     }
     return null;
   }
-  // Act-CI's own checks (ValidationApiError, 422) and conflicts.
+  // Konro's own checks (ValidationApiError, 422) and conflicts.
   if (status !== 422 && status !== 400 && status !== 409) return null;
   for (const [pattern, field, plain] of SERVER_MESSAGES) {
     const match = pattern.exec(message);

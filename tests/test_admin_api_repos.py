@@ -593,7 +593,7 @@ def test_limits_set_clear_and_accept(limits_api: tuple[Api, dict[str, Any]]) -> 
     assert (resp.json()["limits"]["default_ram_mb"], resp.json()["limits"]["default_cpus"]) == (None, None)
     # Over the budget, too small, a bad path: refused with the server's messages.
     resp = api.send("PUT", f"/repos/{rid}/limits", {"ram_mb": 9000})
-    assert resp.status_code == 422 and "ACT_CI_RAM_BUDGET_MB" in resp.json()["detail"]
+    assert resp.status_code == 422 and "KONRO_RAM_BUDGET_MB" in resp.json()["detail"]
     assert api.send("PUT", f"/repos/{rid}/limits", {"ram_mb": 10}).status_code == 422
     assert api.send("PUT", f"/repos/{rid}/limits", {"workflow": "../x.yml", "ram_mb": 100}).status_code == 422
     assert api.send("PUT", f"/repos/{rid}/limits", {"cpus": "inf"}).status_code == 422

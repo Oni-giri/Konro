@@ -324,7 +324,7 @@ def test_a_body_over_1_mib_is_413_with_the_api_headers(test_settings: Settings,
         assert big.json() == {"detail": "The request is too large: 1 MiB at most",
                               "code": "too_large"}
         assert big.status_code == 413 and body.read == 0
-        assert big.headers["x-act-ci-build"] == BUILD_ID
+        assert big.headers["x-konro-build"] == BUILD_ID
         assert big.headers["cache-control"] == "no-store"
         assert big.headers["x-content-type-options"] == "nosniff"
         assert app.state.test_calls == ["post"]
