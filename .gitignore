@@ -17,6 +17,10 @@ htmlcov/
 *.db-shm
 *.db-wal
 master.key
+# Compose settings with the admin password and keys, and their .before-update copies
+.env
+.env.*
+!.env.example
 .DS_Store
 .dsh-write-probe
 docs/agents/
