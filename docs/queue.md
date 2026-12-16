@@ -46,7 +46,7 @@ Changing schedules is admin only, on the web UI: API tokens can't do admin actio
 
 Each run gets a RAM limit and a CPU limit. Konro uses the first one that is set, in this order:
 
-1. **Request:** `ram_mb` and `cpus` given when the run is started (API, MCP or the Runs page).
+1. **Request:** `ram_mb` and `cpus` given when the run is started with the API or MCP. The **Run workflow** form on the Runs page doesn't set them.
 2. **Workflow:** the limit saved for the workflow file the run names, such as `.github/workflows/ci.yml`. It doesn't apply to runs that name no workflow or use a replacement workflow.
 3. **Repository:** the repository's default limit.
 4. **Server default:** `KONRO_DEFAULT_RUN_RAM_MB` and `KONRO_DEFAULT_RUN_CPUS`.

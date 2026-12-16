@@ -23,7 +23,8 @@ Only `github.com` repositories are supported.
    **Pull requests: Read-only**. This token is separate from the clone credential.
    Public repositories work without it, but GitHub then allows only 60 checks an hour.
 2. In Konro, open **GitHub**, paste it as the **Pull request token**, and save.
-3. In **Repositories**, tick **Run new PR commits** for each repository and click **Save**.
+3. On the same **GitHub** page, under **Repositories**, tick **Run new PR commits** for each
+   repository and click the **Save** button in its row.
 
 Konro then checks GitHub's list of open pull requests every 60 seconds
 (`KONRO_GITHUB_POLL_SECONDS`, at least 15). For each new head commit it queues one run:
@@ -189,7 +190,8 @@ Konro can show each run's result on the commit it tested.
 3. Optionally set **Link results to**, the address people use to open Konro, such as
    `https://ci.example.com`. Results then link to the run page. Leave it blank if Konro is only
    on your private network: a link GitHub users can't open is worse than none.
-4. Tick **Post results** for each repository.
+4. On the same page, under **Repositories**, tick **Post results** for each repository and click
+   the **Save** button in its row.
 
 What gets posted:
 

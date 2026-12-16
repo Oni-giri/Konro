@@ -49,7 +49,7 @@ A run gets these secrets only if the commit it checked out is the latest commit 
 
 | Role | Capabilities |
 | --- | --- |
-| `operator` | Trigger runs (including overlays, replacement workflows, and `private` runs), cancel runs, list repos, set repository and workflow RAM and CPU limits, and read all run statuses and logs. |
+| `operator` | Trigger runs (including overlays, replacement workflows, and `private` runs), cancel runs, list repos, set repository and workflow RAM and CPU limits, and read all run statuses and logs. A run can be any code, so an operator token can read the repository's regular secrets: only [default branch only secrets](#secrets-only-for-the-default-branch) are held back from runs with overlays or a replacement workflow, and from other commits. |
 | `viewer` | List repos, list runs, read run status for all runs, and read logs of **non-private** runs only (`private: true` logs and overlays are forbidden). |
 
 Use the token with the [REST API](api.md) or an [MCP client](mcp.md).

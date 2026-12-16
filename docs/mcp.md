@@ -6,7 +6,7 @@
 - [Available tools](#available-tools)
 - [Call a tool directly](#call-a-tool-directly)
 
-[Create a bearer token](repositories.md#api-tokens) and add the configuration below to your MCP client. Replace the sample token and use your server’s HTTPS URL if the client runs on another machine.
+[Create a bearer token](repositories.md#api-tokens) and add the configuration below to your MCP client. Give the agent a `viewer` token unless it must start runs: an `operator` token can run any code with the repository's regular secrets, so it can read them. Put deploy keys and other sensitive secrets in [Default branch only secrets](repositories.md#secrets-only-for-the-default-branch). Replace the sample token and use your server’s HTTPS URL if the client runs on another machine.
 
 ## MCP client configuration
 
@@ -26,7 +26,7 @@
 
 ## Available tools
 
-Konro exposes a Streamable HTTP MCP server at `/mcp` using the same bearer tokens. The `tools/list` response automatically filters tools to match the token's role (`viewer` vs `operator`), and all RBAC rules are enforced in the core service layer:
+Konro exposes a Streamable HTTP MCP server at `/mcp` using the same bearer tokens. The `tools/list` response automatically filters tools to match the token's role (`viewer` vs `operator`), and the same role rules apply as for the REST API:
 
 - `list_repos` *(viewer, operator)*
 - `register_repo` *(operator: name + URL only, inherits the Git account connection)*
