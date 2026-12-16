@@ -104,7 +104,8 @@ npm test            # Vitest
 npm run build       # dist/: Vite build, then scripts/postbuild.mjs
 npm run size        # fails above the size limits
 npm run brand       # fails if dist/ uses the old product name; tests/test_konro_brand.py
-                    # checks the server's pages, errors and schema
+                    # checks every server route, the MCP tools and static files, and the
+                    # browser tests what each page renders
 npm run api-types   # src/api/types.ts from src/api/openapi.json (add -- --check to only check)
 npm run dev         # dev server, see below
 ```
@@ -236,6 +237,8 @@ pip install ..
   page don't need the build. The Docker image checks its build when it's built
   (`check_packaged_build`), and the Level 3 smoke test checks it again in the running container.
 - `act_ci.spa.build_id(app)` gives the build ID, for the `X-Konro-Build` header on `/admin/api`.
+- The names the app and `spa.py` share (`X-Konro-Build`, `konro-build`, `data-konro-reads`) are
+  constants on both sides; `tests/test_web_names.py` fails when they differ.
   The app compares it with its own and, after an upgrade, loads the next page in full, however
   the navigation starts (a link, Back or Forward, or `router.navigate`; see `lib/buildWatch.ts`).
   It uses React Router's blocker, so the old code never commits the navigation. A router has one
