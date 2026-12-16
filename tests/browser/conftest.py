@@ -355,8 +355,9 @@ _OLD_NAME_WATCH = """((pattern, kept, attributes) => {
 WATCHED_ATTRIBUTES = ("aria-label", "aria-description", "aria-placeholder", "aria-roledescription",
                       "aria-valuetext", "alt", "title", "placeholder", "value")
 # Rendered names main's rebrand kept, beyond test_konro_brand.ALLOWED: API tokens keep their
-# actci_ prefix, which the new-token dialog and the token list show.
-RENDERED_KEPT = ("actci_",)
+# actci_ prefix, which the new-token dialog and the token list show; and the Compose project name
+# every installation uses, in the Backup page's commands (check-brand.mjs allows it too).
+RENDERED_KEPT = ("actci_", "docker compose -p act-ci exec")
 OLD_NAMES_SHOWN: list[str] = []
 _watched_contexts: list[Any] = []
 _watched_browsers: list[Any] = []
