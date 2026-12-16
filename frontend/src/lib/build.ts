@@ -5,7 +5,7 @@
 // whole page, so an open tab never mixes old code with a new server.
 //
 // Both names are the server's too (src/act_ci/spa.py): tests/test_web_names.py fails when they
-// differ, and build.test.ts checks the meta tag's name against scripts/buildinfo.mjs, which writes it.
+// differ, and build.meta.test.ts checks the meta tag's name against scripts/buildinfo.mjs, which writes it.
 
 export const BUILD_HEADER = "X-Konro-Build";
 export const BUILD_META = "konro-build";
@@ -38,7 +38,7 @@ export function resetBuildState(loadedId: string | null | undefined, serverId: s
   server = serverId;
 }
 
-export const CHUNK_RELOAD_KEY = "konro:chunk-reload";
+const CHUNK_RELOAD_KEY = "konro:chunk-reload";
 
 /** True for the errors browsers raise when a lazily loaded file is missing, as after an upgrade. */
 export function isChunkLoadError(error: unknown): boolean {
