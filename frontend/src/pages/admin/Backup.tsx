@@ -94,6 +94,9 @@ export function Component() {
   );
 }
 
+// An installation started without -p is named after its folder instead.
+const OTHER_PROJECT = " (if your Compose project has another name, put it after -p)";
+
 function MasterKey({ data }: { data: BackupStatus }) {
   return (
     <AdminCard title="Back up the master key separately" label="Master key">
@@ -109,6 +112,7 @@ function MasterKey({ data }: { data: BackupStatus }) {
             {" "}
             With Docker Compose, print it with{" "}
             <span className="om-mono">docker compose -p act-ci exec -T web cat {data.key_location}</span>
+            {OTHER_PROJECT}
           </>
         )}
       </p>
@@ -175,6 +179,7 @@ function Download({
           <p className="om-hint act-adm-wrap">
             Only one backup is made at a time. From the command line:{" "}
             <span className="om-mono">docker compose -p act-ci exec -T web konro backup --out - &gt; konro-backup.tar.gz</span>
+            {OTHER_PROJECT}
           </p>
           <ActionError error={error} />
           <p className="om-sr" role="status">
