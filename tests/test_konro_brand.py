@@ -189,11 +189,12 @@ def test_the_route_modules_error_messages_say_konro(test_settings: Settings) -> 
     assert found == {}
 
 
-# The old name written as a product name (Act-CI, Act CI, ACT CI, Act-ci, Act\u2011CI's, and
-# before a colon, slash or hyphen: "Act-CI: …", "Act-CI-managed", "Act-CI/Konro"), not as an
-# identifier: a capital A, no word character, dot, slash or hyphen before it, and no word character
-# right after it, so act_ci, actci_, ACT_CI_PORT, X-Act-CI-Build, act-ci-runner/ and .act-ci stay out.
-PROSE_OLD_NAME = re.compile(rf"(?<![\w./-])A[Cc][Tt]{SEPARATOR}[Cc][Ii]\b")
+# The old name written as a product name (Act-CI, Act CI, ACT CI, Act-ci, Act\u2011CI's, the
+# Act-CIs, and next to a colon, slash, dot or hyphen: "Act-CI: …", "Act-CI-managed", "Konro/Act-CI"),
+# not as an identifier: a capital A, no word character or hyphen before it, and no word character
+# right after it but a plural s, so act_ci, actci_, ACT_CI_PORT, X-Act-CI-Build, act-ci-runner/ and
+# .act-ci stay out (lowercase identifiers fail the capital A).
+PROSE_OLD_NAME = re.compile(rf"(?<![\w-])A[Cc][Tt]{SEPARATOR}[Cc][Ii](?![a-rt-z0-9_]|s\w)")
 # Server text that may say the old name as prose: exact (file, text) pairs.
 PROSE_ALLOWED = {
     # A comment in the SQL schema, outside any statement, so no database stores it; main's
@@ -238,8 +239,10 @@ def test_every_server_string_says_konro_in_prose() -> None:
     [("Act-CI hit an error", True), ("than Act CI looks at", True), ("Act-CI's data folder", True),
      ("ACT CI", True), ("Act\u2011CI", True), ("ActCI", True), ("Act-CI: internal runner error", True),
      ("Act-CI-managed listener stopped", True), ("than Act-ci looks at", True), ("the Act-CI/Konro server", True),
+     ("Konro/Act-CI listener stopped", True), ("Konro.Act-CI", True), ("the Act-CIs", True),
      ("ACT_CI_PORT", False), ("act-ci-runner/", False), ("src/act_ci/", False), (".act-ci", False),
-     ("X-Act-CI-Build", False), ("act_ci_csrf_sid", False), ("actci_", False), ("Act-CI_x", False)],
+     ("X-Act-CI-Build", False), ("act_ci_csrf_sid", False), ("actci_", False), ("Act-CI_x", False),
+     ("Act-CIs_x", False), ("Act-CIsx", False)],
 )
 def test_the_prose_check_tells_a_name_from_an_identifier(text: str, prose: bool) -> None:
     assert bool(PROSE_OLD_NAME.search(text)) is prose
