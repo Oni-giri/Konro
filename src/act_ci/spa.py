@@ -62,7 +62,14 @@ logger = logging.getLogger(__name__)
 APP_DIR = Path(__file__).parent / "static" / "app"
 MANIFEST_NAME = "build-manifest.json"
 ASSETS_ROUTE = "/ui-assets/app/{asset_path:path}"
+# Names the app's code (frontend/) shares with this file. tests/test_web_names.py reads both sides
+# and fails when they differ.
 BUILD_HEADER = "X-Konro-Build"
+# index.html's <meta name="konro-build" content="<build ID>">: postbuild.mjs writes it, the app
+# reads it (lib/build.ts), and the server checks it against the manifest.
+BUILD_META_NAME = "konro-build"
+# The first-load reads script's attribute listing the reads it starts (earlyStart.ts).
+EARLY_READS_ATTRIBUTE = "data-konro-reads"
 
 # Page URLs served by the React app, as Starlette path patterns: every admin page except login
 # (ACT-50). They must cover exactly the app's routes (``routes`` in the build manifest, from
@@ -114,7 +121,9 @@ SHA256_BASE64 = re.compile(r"[A-Za-z0-9+/]{43}=")
 INLINE_SCRIPT = re.compile(r"<script\b([^>]*)>([\s\S]*?)</script\s*>", re.IGNORECASE)
 SCRIPT_SRC = re.compile(r"\bsrc\s*=", re.IGNORECASE)
 HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
-BUILD_META = re.compile(r'<meta\s+name="konro-build"\s+content="([^"]*)"\s*/?>', re.IGNORECASE)
+BUILD_META = re.compile(
+    rf'<meta\s+name="{re.escape(BUILD_META_NAME)}"\s+content="([^"]*)"\s*/?>', re.IGNORECASE
+)
 # An /admin/api read the manifest may ask to preload (the path after /admin/api): plain text and
 # ":name" parts, and an optional fixed query string. The same rule as frontend/scripts/buildinfo.mjs.
 _DATA_PART = r"(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*)"
@@ -141,7 +150,8 @@ SECURITY_HEADERS = {
 }
 
 MISSING_BUILD_HTML = b"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Konro: web interface not built</title></head>
+<html lang="en"><head><meta charset="utf-8"><title>Konro: web interface not built</title>
+<link rel="icon" type="image/svg+xml" href="/ui-assets/konro-favicon.svg"></head>
 <body><h1>The web interface isn't built</h1>
 <p>This copy of Konro has no built web interface, so this page can't be shown. The API and MCP
 still work.</p>
@@ -151,7 +161,8 @@ still work.</p>
 </body></html>
 """
 DAMAGED_BUILD_HTML = b"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Konro: web interface damaged</title></head>
+<html lang="en"><head><meta charset="utf-8"><title>Konro: web interface damaged</title>
+<link rel="icon" type="image/svg+xml" href="/ui-assets/konro-favicon.svg"></head>
 <body><h1>The web interface's files are damaged</h1>
 <p>This copy of Konro has a web interface build, but it's incomplete or doesn't match this
 server, so this page can't be shown. The API and MCP still work.</p>
@@ -163,7 +174,8 @@ frontend/DEVELOPMENT.md.</p>
 """
 MISSING_BUILD_HEADERS = {
     "Cache-Control": "no-store",
-    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    # The tab's icon (/ui-assets/konro-favicon.svg) is the only thing these pages load.
+    "Content-Security-Policy": "default-src 'none'; img-src 'self'; frame-ancestors 'none'",
     **SECURITY_HEADERS,
 }
 
@@ -326,7 +338,7 @@ class SpaBuild:
         show anything before the app's code runs anyway."""
         return (
             f'<script src="{_attr(APP_URL + self.early)}" '
-            f'data-konro-reads="{_attr(" ".join(reads))}"></script>'
+            f'{EARLY_READS_ATTRIBUTE}="{_attr(" ".join(reads))}"></script>'
         )
 
     def _fill(self, item: str, params: Mapping[str, str]) -> str | None:

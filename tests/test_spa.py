@@ -248,6 +248,10 @@ def test_missing_build_returns_503_and_the_api_keeps_working(
             assert resp.status_code == 503, url
         assert "web interface isn't built" in resp.text
         assert "<script" not in resp.text
+        # The tab shows Konro's icon, the one thing the page's CSP lets it load.
+        assert '<link rel="icon" type="image/svg+xml" href="/ui-assets/konro-favicon.svg">' in resp.text
+        assert resp.headers["content-security-policy"] == "default-src 'none'; img-src 'self'; frame-ancestors 'none'"
+        assert c.get("/ui-assets/konro-favicon.svg").status_code == 200
         assert resp.headers["cache-control"] == "no-store"
         assert resp.headers["x-frame-options"] == "DENY"
         assert "x-konro-build" not in resp.headers
@@ -349,6 +353,8 @@ def test_damaged_build_returns_503(test_settings: Settings, tmp_path: Path, dama
         # Its own page, not the "not built" one, and never cached.
         assert "files are damaged" in resp.text and "isn't built" not in resp.text
         assert "<script" not in resp.text
+        assert '<link rel="icon" type="image/svg+xml" href="/ui-assets/konro-favicon.svg">' in resp.text
+        assert resp.headers["content-security-policy"] == "default-src 'none'; img-src 'self'; frame-ancestors 'none'"
         assert resp.headers["cache-control"] == "no-store"
         assert resp.headers["x-frame-options"] == "DENY"
         assert "x-konro-build" not in resp.headers
