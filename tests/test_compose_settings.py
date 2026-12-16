@@ -13,7 +13,6 @@ it's told it's on, and the table's Default column must match both the files and 
 from __future__ import annotations
 
 import dataclasses
-import posixpath
 import re
 from pathlib import Path
 
@@ -89,8 +88,6 @@ PUBLISHED_HOST = "${KONRO_LISTEN_HOST:-${ACT_CI_LISTEN_HOST:-127.0.0.1}}"
 # so Konro asks for the admin password whenever it's published outside loopback.
 WEB_PORTS = [PUBLISHED_HOST + ":${KONRO_LISTEN_PORT:-${ACT_CI_LISTEN_PORT:-8755}}:8080"]
 
-# The host's run folders, where its Docker or Podman socket lives (/var/run is a link to /run).
-HOST_RUN_FOLDERS = ("/run", "/var/run")
 # What a top-level volume may set: anything else (driver_opts, another driver, external) could
 # make it the host's own folder or socket.
 PLAIN_VOLUME_KEYS = {"name", "labels"}
@@ -238,16 +235,22 @@ def compose_data(compose_file: str) -> dict:
 def volume_entries(service: dict) -> list[tuple[str, str, str]]:
     """A service's volumes as (type, source, target), from the short or the long syntax, with
     each ${VAR:-default} read as its default. A short entry whose source is a path is a bind,
-    as Compose reads it; one with no source is an anonymous volume."""
+    as Compose reads it; one with no source is an anonymous volume. A source taken from a
+    variable counts as a bind, since .env can point it anywhere on the host."""
     found = []
     for entry in service.get("volumes", []):
         if isinstance(entry, dict):
             kind = str(entry.get("type", "volume"))
-            source, target = compose_default(str(entry.get("source", ""))), str(entry["target"])
+            raw = str(entry.get("source", ""))
+            source, target = compose_default(raw), str(entry["target"])
         else:
+            raw = str(entry).split(":")[0] if ":" in str(entry) else ""
             parts = compose_default(str(entry)).split(":")
             source, target = ("", parts[0]) if len(parts) == 1 else parts[:2]
             kind = "bind" if source.startswith(("/", ".", "~")) else "volume"
+        if "$" in raw:
+            # A source from a variable can be set to any host path, whatever its default.
+            kind = "bind"
         found.append((kind, source, target))
     return found
 
@@ -255,16 +258,6 @@ def volume_entries(service: dict) -> list[tuple[str, str, str]]:
 def mounts(service: dict) -> dict[str, str]:
     """A service's volumes as {path in the container: source}."""
     return {target: source for _, source, target in volume_entries(service)}
-
-
-def reaches_host_sockets(path: str) -> bool:
-    """Whether a bind of this host path hands over a socket: a .sock file, or the host's run
-    folder, a folder in it, or a folder that holds it (such as /var or /)."""
-    path = posixpath.normpath(path)
-    if path.endswith(".sock") or ".." in path.split("/"):
-        return True
-    return any(path == run or path.startswith(run + "/") or run.startswith(path.rstrip("/") + "/")
-               for run in HOST_RUN_FOLDERS)
 
 
 def composed_settings(compose_file: str, monkeypatch):
@@ -371,16 +364,22 @@ def test_web_never_gets_the_hosts_docker(compose_file, monkeypatch):
             f"{compose_file}: volume {name} sets {sorted(set(spec) - PLAIN_VOLUME_KEYS)}, which can "
             "make it a folder of the host, such as the one that holds its Docker socket"
         )
+    # No file needs a host path, so none may have one: a bind, or a file secret or config (which
+    # Compose also bind-mounts), could hand Konro or a job the host's own Docker or Podman socket.
+    assert not data.get("secrets") and not data.get("configs"), (
+        f"{compose_file}: top-level secrets or configs bind host files into containers"
+    )
     for name, service in services.items():
         assert "volumes_from" not in service, f"{compose_file}: {name} takes another container's mounts"
+        assert not service.get("secrets") and not service.get("configs"), (
+            f"{compose_file}: {name} takes secrets or configs, which are host files"
+        )
         for kind, source, target in volume_entries(service):
-            if kind == "volume":
-                assert source == "" or source in volumes, f"{compose_file}: {name} mounts {source!r}, not a volume of the file"
-                continue
-            assert not reaches_host_sockets(source) and not target.endswith(".sock"), (
-                f"{compose_file}: {name} binds {source} at {target}, which can hand Konro or a job "
-                "the host's own Docker or Podman"
+            assert kind == "volume", (
+                f"{compose_file}: {name} binds the host path {source} at {target}, which can hand "
+                "Konro or a job the host's own Docker or Podman"
             )
+            assert source == "" or source in volumes, f"{compose_file}: {name} mounts {source!r}, not a volume of the file"
     _, _, composed = composed_settings(compose_file, monkeypatch)
     web = mounts(services["web"])
     sidecars = {
