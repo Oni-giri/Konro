@@ -1,16 +1,24 @@
-"""The server's side of the web interface says Konro, never Act-CI (ACT-54).
+"""The server says Konro, never Act-CI (ACT-54).
 
-The admin API schema the app is typed from, and what the server answers for the web
-interface: the app's page (index.html, as the server fills it in), its 503 pages, the login
-page, and its errors. ``frontend/scripts/check-brand.mjs`` checks the built app itself.
+Everything a person or an agent can get from the server: every route the app registers (walked
+from the app, so a new route is covered without editing this file) as it answers anonymous
+visitors, a bearer token and a signed-in admin, errors included; the MCP tools and their
+descriptions; the static files it serves as text (SVG titles, CSS, docs); the admin API schema
+the app is typed from; the 503 pages; and the error messages written in the route modules'
+source, which a test can't always reach. ``frontend/scripts/check-brand.mjs`` checks the built
+app itself, and the browser tests check the text each page renders.
 """
 
 from __future__ import annotations
 
+import ast
 import dataclasses
+import html
 import json
 import re
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,33 +26,73 @@ from fastapi.testclient import TestClient
 from act_ci.admin_api_schema import render_admin_openapi
 from act_ci.app import create_app
 from act_ci.config import Settings
+from act_ci.mcp_server import MCP_TOOLS_SPEC
+from act_ci.models import TriggerRunRequest
 from act_ci.security import ADMIN_SESSION_COOKIE_NAME, CSRF_COOKIE_NAME
 from act_ci.spa import SPA_PAGE_PATTERNS
+from act_ci.ui_routes import ADMIN_PRINCIPAL, STATIC_DIR
 from tests.spa_build import ENTRY, write_build
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The old name in any spelling (Act-CI, Act CI, act_ci, actci, ActCi, ACT_CI), not inside a
-# longer word: no letter before it, no lowercase letter after it. Case is spelled out because
-# re.I would make the lookahead refuse uppercase letters too. Same rule as check-brand.mjs.
-OLD_NAME = re.compile(r"(?<![A-Za-z])[Aa][Cc][Tt][-_ ]?[Cc][Ii](?![a-z])")
+# What may sit between "Act" and "CI": nothing, spaces of any kind, hyphens and dashes of any
+# kind, invisible joiners, dots, middle dots, and the quotes, commas and plus signs left between
+# the parts of a split string ("Act"+"-CI").
+SEPARATOR = r"""[\s\-_.,+'"`\u00ad\u00b7\u200b-\u200d\u2010-\u2015\u2022\u2060\u2212\ufeff]{0,10}"""
+# The old name in any spelling (Act-CI, Act CI, Act‑CI, act_ci, actci, ActCi, ACT_CI, Act-CIs),
+# not inside a longer word: no letter before it unless it starts a camel-case part
+# (konroActCiReload), and no lowercase letter after it but a plural s. Case is spelled out because
+# re.I would make the lookarounds refuse uppercase letters too. Same rule as check-brand.mjs.
+OLD_NAME = re.compile(rf"(?:(?<![A-Za-z])[Aa]|(?<=[a-z])A)[Cc][Tt]{SEPARATOR}[Cc][Ii](?!s[a-z]|[a-rt-z])")
 
 # Text that may keep the old name, because existing installations still use it as main's
-# rebrand decided. Exact strings only.
+# rebrand decided, or because it isn't ours to change. Exact strings only.
 ALLOWED = (
     # The Python package's folder: the 503 pages say where a build from source goes.
     "src/act_ci/",
+    # The folder a repository's own runner image is built from (runner_build.CONTEXT_DIR), which
+    # repositories already have: the Repos page names it (check-brand.mjs allows it too).
+    ".act-ci",
     # The login and CSRF cookies keep their names, so an upgrade doesn't sign anyone out.
     f"{ADMIN_SESSION_COOKIE_NAME}=",
     f"{CSRF_COOKIE_NAME}=",
+    # API tokens keep their actci_ prefix, so existing tokens still work and look the same; the
+    # admin API lists each token's first characters.
+    '"token_prefix":"actci_',
+    # The old mark's address, which main kept for existing links (its picture says Konro).
+    "/ui-assets/act-ci-mark.svg",
+    # Omakase is a separate design system copied in as is (scripts/update_omakase.py); its
+    # changelog credits a fix to the project under its old name.
+    "the fix Act-CI made in its #10",
 )
 assert ADMIN_SESSION_COOKIE_NAME == "act_ci_admin_session" and CSRF_COOKIE_NAME == "act_ci_csrf_sid"
 
 PASSWORD = "brand-test-password"
+ORIGIN = "http://testserver"
+# Served files that aren't text.
+BINARY_SUFFIXES = {".woff2", ".png", ".ico", ".jpg", ".webp"}
 
 
-def old_names(text: str) -> list[str]:
+def decode_escapes(text: str, css: bool = False) -> str:
+    """Text with its escapes written out (\\u00a0, \\xA0, \\u{2011}, &nbsp;, &#8209;; in CSS
+    also \\2011), so a hidden spelling reads as the characters a person sees."""
+
+    def char(hex_digits: str) -> str:
+        code = int(hex_digits, 16)
+        return chr(code) if code <= 0x10FFFF else "\ufffd"
+
+    text = re.sub(r"\\u\{([0-9a-fA-F]{1,6})\}", lambda m: char(m[1]), text)
+    text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: char(m[1]), text)
+    text = re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: char(m[1]), text)
+    text = html.unescape(text)
+    if css:
+        text = re.sub(r"\\([0-9a-fA-F]{1,6}) ?", lambda m: char(m[1]), text)
+    return text
+
+
+def old_names(raw: str, css: bool = False) -> list[str]:
     """Each place the old name appears outside the allowed strings, with text around it."""
+    text = decode_escapes(raw, css)
     allowed = [(m.start(), m.end()) for literal in ALLOWED for m in re.finditer(re.escape(literal), text)]
     return [
         text[max(0, m.start() - 30):m.end() + 30]
@@ -63,19 +111,36 @@ def page_urls() -> list[str]:
     return [re.sub(r"\{[^}]+\}", "1", pattern) for pattern in SPA_PAGE_PATTERNS]
 
 
+def registered_routes(routes: Any) -> Iterator[Any]:
+    """Every route the app answers, with routers included by ``include_router`` walked into."""
+    for route in routes:
+        contexts = getattr(route, "effective_route_contexts", None)
+        if contexts is not None:
+            yield from registered_routes(contexts() if callable(contexts) else contexts)
+        elif getattr(route, "methods", None):
+            yield route
+
+
+# The test case spellings rv-rb-a-1 found the first pattern missed are the last ten.
 @pytest.mark.parametrize(
     "text",
-    ["Act-CI", "Act CI", "act-ci:new-build", "actci", "__actCiEarlyReads", "ActCI", "ACT_CI_PORT", "X-Act-CI-Build"],
+    [
+        "Act-CI", "Act CI", "act-ci:new-build", "actci", "__actCiEarlyReads", "ActCI", "ACT_CI_PORT",
+        "X-Act-CI-Build", "Act\u2011CI", "Act\u2013CI", "Act\u00a0CI", "Act\\u00a0CI", "Act&nbsp;CI",
+        "Act.CI", "Act - CI", "two Act-CIs", "konroActCiReload", "theAct-CI", "Act\u200b-CI",
+        '"Act"+"-CI"', "children:[`Act`,`-`,`CI`]",
+    ],
 )
 def test_the_check_finds_every_spelling(text: str) -> None:
     assert len(old_names(text)) == 1
 
 
 def test_the_check_ignores_longer_words_and_allows_only_the_kept_names() -> None:
-    assert old_names("react circle, exact city, enactCity, compact-cinema, Konro") == []
+    assert old_names("react circle, exact city, enactCity, compact-cinema, contactCity, act. Circle, Konro") == []
     assert old_names("copy it to src/act_ci/static/app; set-cookie: act_ci_csrf_sid=x") == []
     assert len(old_names("copy it to act_ci/static/app")) == 1
     assert len(old_names("act_ci_csrf_sid is a cookie")) == 1
+    assert len(old_names('content: "Act\\2011 CI"', css=True)) == 1
 
 
 def test_the_admin_api_schema_says_konro() -> None:
@@ -88,6 +153,141 @@ def test_the_admin_api_schema_says_konro() -> None:
     assert old_names(types) == []
 
 
+def test_the_mcp_tools_say_konro() -> None:
+    assert old_names(json.dumps(MCP_TOOLS_SPEC, ensure_ascii=False)) == []
+
+
+def test_the_route_modules_error_messages_say_konro(test_settings: Settings) -> None:
+    """Every string written in a module that registers a route (errors only some states reach),
+    and every message raised anywhere in the server (it may end up in an error answer)."""
+    app = create_app(test_settings)
+    modules = {route.endpoint.__module__ for route in registered_routes(app.routes)}
+    assert {"act_ci.admin_api_repos", "act_ci.admin_api_admin", "act_ci.mcp_server", "act_ci.spa"} <= modules
+    found: dict[str, list[str]] = {}
+
+    def strings(node: ast.AST) -> Iterator[ast.Constant]:
+        for child in ast.walk(node):
+            if isinstance(child, ast.Constant) and isinstance(child.value, (str, bytes)):
+                yield child
+
+    for path in sorted((ROOT / "src" / "act_ci").rglob("*.py")):
+        module = "act_ci." + ".".join(path.relative_to(ROOT / "src" / "act_ci").with_suffix("").parts)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        nodes = strings(tree) if module in modules else (
+            const for node in ast.walk(tree) if isinstance(node, ast.Raise) for const in strings(node)
+        )
+        for const in nodes:
+            value = const.value.decode("utf-8") if isinstance(const.value, bytes) else const.value
+            for hit in old_names(value):
+                found.setdefault(f"{path.relative_to(ROOT)}:{const.lineno}", []).append(hit)
+    assert found == {}
+
+
+def test_the_served_static_files_say_konro(app_instance) -> None:
+    found: dict[str, list[str]] = {}
+    files = [p for p in sorted(STATIC_DIR.rglob("*")) if p.is_file() and "app" not in p.relative_to(STATIC_DIR).parts[:1]]
+    assert {"konro-mark.svg", "konro-favicon.svg", "omakase.css"} <= {p.name for p in files}
+    with TestClient(app_instance) as c:
+        for path in files:
+            if path.suffix in BINARY_SUFFIXES:
+                continue
+            resp = c.get(f"/ui-assets/{path.relative_to(STATIC_DIR).as_posix()}")
+            assert resp.status_code == 200, path
+            hits = old_names(response_text(resp), css=path.suffix == ".css")
+            if hits:
+                found[str(path.relative_to(STATIC_DIR))] = hits
+    assert found == {}
+
+
+def _seed(app) -> dict[str, str]:
+    svc, db = app.state.service, app.state.db
+    repo = svc.create_repo_admin(name="alpha", git_url="https://example.invalid/alpha.git", credential_type="none")
+    run = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="alpha", ref="main"))
+    db.finish_run(run.id, status="failed", exit_code=1, error_message="act exited with code 1")
+    token, _ = svc.create_token(name="spare", role="viewer")
+    return {"run_id": run.id, "repo_id": str(repo["id"]), "repo": "alpha", "token_id": str(token["id"]),
+            "asset_path": "konro-mark.svg"}
+
+
+# Path parameters that name nothing, for the "not found" answers.
+MISSING = {"run_id": "run_missing", "repo_id": "999999", "repo": "no-such-repo", "token_id": "999999",
+           "schedule_id": "999999", "commit_id": "999999", "file_id": "999999", "asset_path": "no-such.svg"}
+
+
+def _fill(path: str, values: dict[str, str]) -> str:
+    def one(m: re.Match[str]) -> str:
+        assert m[1] in MISSING, f"add {m[1]} to MISSING and _seed: {path}"
+        return values.get(m[1], MISSING[m[1]])
+
+    return re.sub(r"\{(\w+)(?::\w+)?\}", one, path)
+
+
+def test_every_route_answers_in_konros_name(test_settings: Settings, tmp_path: Path) -> None:
+    app = create_app(dataclasses.replace(test_settings, admin_password_env=PASSWORD))
+    app.state.spa.dist_dir = write_build(tmp_path / "dist")
+    seeded = _seed(app)
+    _, bearer_token = app.state.service.create_token(name="brand", role="operator")
+    routes = sorted(
+        ((route.path, method) for route in registered_routes(app.routes) for method in route.methods if method != "HEAD"),
+        # Signing out last, so the admin stays signed in for every other route.
+        key=lambda item: (item[0] == "/logout", item),
+    )
+    assert len(routes) > 60 and ("/admin/api/dependency-cache/clear", "POST") in routes
+    found: dict[str, list[str]] = {}
+    answered: set[tuple[str, str]] = set()
+
+    def scan(resp) -> None:
+        hits = old_names(response_text(resp))
+        if hits:
+            found[f"{resp.request.method} {resp.request.url.path} ({resp.status_code})"] = hits
+
+    with (
+        TestClient(app, follow_redirects=False) as anon,
+        TestClient(app, follow_redirects=False, headers={"Authorization": f"Bearer {bearer_token}"}) as bearer,
+        TestClient(app, follow_redirects=False) as admin,
+    ):
+        admin.post("/login", data={"password": PASSWORD, "csrf_token": csrf(admin)})
+        admin_headers = {"Origin": ORIGIN, "X-CSRF-Token": admin.get("/admin/api/session").json()["csrf_token"]}
+        # Nothing found first, then the seeded rows (changes last, so they don't hide reads).
+        for values, methods in ((MISSING, None), (seeded, {"GET"}), (seeded, {"POST", "PUT", "DELETE", "PATCH"})):
+            for path, method in routes:
+                if methods is not None and method not in methods:
+                    continue
+                url = _fill(path, values) + ("?timeout_seconds=0" if path.endswith("/wait") else "")
+                for client, headers in ((anon, {}), (bearer, {}), (admin, admin_headers)):
+                    body = None if method == "GET" else {}
+                    resp = client.request(method, url, json=body, headers=headers)
+                    assert resp.status_code < 500 or resp.status_code == 503, (method, url, resp.status_code, resp.text)
+                    scan(resp)
+                    answered.add((path, method))
+        # MCP: what an agent reads, and its errors.
+        rpc = {"Accept": "application/json, text/event-stream"}
+
+        def mcp(method: str, params: dict[str, Any] | None = None) -> Any:
+            resp = bearer.post("/mcp", headers=rpc, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+            scan(resp)
+            return resp
+
+        mcp("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "brand", "version": "1"}})
+        tools = mcp("tools/list").json()["result"]["tools"]
+        assert len(tools) > 10
+        for tool in tools:
+            mcp("tools/call", {"name": tool["name"], "arguments": {}})
+        for method in ("resources/list", "prompts/list", "no/such-method"):
+            mcp(method)
+        scan(anon.post("/mcp", headers=rpc, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+        # Pages and assets that don't exist, and a foreign client.
+        scan(anon.get("/no-such-page", headers={"Accept": "text/html"}))
+        scan(admin.get("/ui-assets/app/assets/gone-AbCd1234.js"))
+        scan(admin.get("/ui-assets/app/" + ENTRY))
+        scan(admin.head("/"))
+    assert answered == set(routes)
+    with TestClient(create_app(test_settings), base_url="http://konro.example", client=("10.9.1.7", 1)) as outsider:
+        for url in ("/runs", "/admin/api/session", "/api/v1/runs"):
+            scan(outsider.get(url))
+    assert found == {}
+
+
 def test_the_app_page_login_and_errors_say_konro(test_settings: Settings, tmp_path: Path) -> None:
     app = create_app(dataclasses.replace(test_settings, admin_password_env=PASSWORD))
     app.state.spa.dist_dir = write_build(tmp_path / "dist")
@@ -97,19 +297,6 @@ def test_the_app_page_login_and_errors_say_konro(test_settings: Settings, tmp_pa
         c.post("/login", data={"password": PASSWORD, "csrf_token": csrf(c)}, follow_redirects=False)
         answers += [c.get(url) for url in page_urls()]
         assert all(r.status_code == 200 and '<div id="root">' in r.text for r in answers[3:])
-        answers += [
-            c.get("/admin/api/session"),
-            c.get("/admin/api/shell"),
-            c.get("/admin/api/runs/run_missing"),
-            c.get("/admin/api/no-such-route"),
-            c.get("/no-such-page", headers={"Accept": "text/html"}),
-            c.get("/ui-assets/app/assets/gone-AbCd1234.js"),
-            c.get("/ui-assets/app/" + ENTRY),
-            c.head("/"),
-        ]
-    with TestClient(create_app(test_settings), base_url="http://konro.example", client=("10.9.1.7", 1)) as outsider:
-        answers += [outsider.get("/runs"), outsider.get("/admin/api/session")]
-        assert answers[-1].status_code == 403
     for resp in answers:
         hits = old_names(response_text(resp))
         if hits:

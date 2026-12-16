@@ -15,6 +15,7 @@ import pytest
 from act_ci.spa import SPA_PAGE_PATTERNS
 from tests.browser.conftest import LiveApp
 from tests.browser.test_shell import Watch
+from tests.test_konro_brand import old_names
 
 pytestmark = pytest.mark.browser
 
@@ -77,6 +78,24 @@ def _pages(seeded: dict[str, Any]) -> dict[str, tuple[str, str, str]]:
     }
 
 
+# What a person sees or hears of a page: its title, its rendered text, the names and hints in its
+# attributes, and its accessibility tree. The build check (check-brand.mjs) reads the code, where a
+# name split across elements or strings can hide; here it's put back together.
+RENDERED_TEXT = """() => [
+  document.title,
+  document.body.innerText,
+  ...[...document.querySelectorAll('[aria-label],[aria-description],[alt],[title],[placeholder]')].flatMap(
+    (e) => ['aria-label', 'aria-description', 'alt', 'title', 'placeholder'].map((a) => e.getAttribute(a) ?? '')),
+].join('\\n')"""
+
+
+def assert_says_konro(page: Any) -> None:
+    """The page as rendered never says Act-CI, however the code spelled it."""
+    text = page.evaluate(RENDERED_TEXT) + "\n" + page.locator("body").aria_snapshot()
+    assert "Konro" in text
+    assert old_names(text) == [], page.url
+
+
 def test_every_server_page_is_covered() -> None:
     assert sorted(_pages({"repo_id": 1, "run_id": "r"})) == sorted(SPA_PAGE_PATTERNS)
 
@@ -96,10 +115,40 @@ def test_a_full_page_load_opens_the_real_page(urls_app: LiveApp, fresh_page: Any
     expect(page).to_have_title(f"{title} · Konro")  # set just after the page renders
     assert page.get_by_role("navigation", name="Main").is_visible()
     assert page.get_by_role("heading", name="Page not found").count() == 0
+    assert_says_konro(page)
     # A refresh shows the same page.
     page.reload()
     page.get_by_role("heading", name=heading, exact=True).wait_for()
     assert page.url == f"{urls_app.url}{path}"
+
+
+@pytest.mark.parametrize(
+    ("answer", "title"),
+    [
+        ({"status": 500, "body": '{"detail":"x","code":"internal"}'}, "Konro had a problem"),
+        (None, "Can't reach Konro"),
+        ({"status": 403, "body": '{"detail":"Blocked by policy","code":"access_refused"}'}, "Konro refused this connection"),
+    ],
+    ids=["server-error", "unreachable", "refused"],
+)
+def test_the_error_pages_say_konro(urls_app: LiveApp, browser: Any, answer: dict[str, Any] | None, title: str) -> None:
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+
+        def fail(route: Any) -> None:
+            if answer is None:
+                route.abort()
+            else:
+                route.fulfill(content_type="application/json", headers={"cache-control": "no-store"}, **answer)
+
+        page.route("**/admin/api/runs**", fail)
+        page.route("**/admin/api/session", fail if answer and answer["status"] == 403 else lambda route: route.continue_())
+        page.goto(f"{urls_app.url}/runs")
+        page.get_by_text(title, exact=True).first.wait_for()
+        assert_says_konro(page)
+    finally:
+        context.close()
 
 
 def test_an_old_runs_link_with_filters_opens_them_and_a_refresh_keeps_them(urls_app: LiveApp, fresh_page: Any) -> None:
@@ -168,6 +217,7 @@ def test_an_unknown_url_shows_page_not_found_in_the_shell(urls_app: LiveApp, fre
         page.get_by_role("heading", name="Page not found").wait_for()
         expect(page).to_have_title("Page not found · Konro")
         assert page.get_by_role("navigation", name="Main").is_visible()
+        assert_says_konro(page)
 
 
 @pytest.mark.parametrize("path", ["/api/v1/x", "/admin/api/x", "/ui-assets/x", "/ui-assets/app/x",
