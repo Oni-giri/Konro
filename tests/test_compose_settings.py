@@ -5,6 +5,8 @@ Compose only gives `web` the variables listed under its `environment`, so a `KON
 must be passed by each Compose file, as `ACT_CI_X: "${KONRO_X:-${ACT_CI_X:-default}}"` (the new
 name first, then the old one, then the code's own default), or be in that file's exclusion list
 below with the reason. Each setting the code reads is in the table or in `NOT_DOCUMENTED`.
+Each value a file sets itself (paths, sidecar sockets, budgets) is pinned exactly, no slot may be
+the host's Docker, and the table's Default column must match both the files and the code.
 """
 
 from __future__ import annotations
@@ -90,16 +92,94 @@ EMPTY_BREAKS_ACT_CI_0_4_1 = {
     "GITHUB_POLL_SECONDS", "METRICS_SAMPLE_INTERVAL_SECONDS", "ENABLE_WORKER", "PRUNE_UNTIL",
 }
 
-# Fields load_settings() reads differently from the code's own defaults when every pass-through
-# takes its Compose default (no .env): only the stack's layout and the documented Compose defaults.
-EXPECTED_COMPOSE_DEFAULTS = {
-    "docker-compose.yml": {"data_dir", "cache_dir", "published_host", "allow_dind_jobs"},
-    "docker-compose.vps.yml": {"data_dir", "cache_dir", "published_host"},
-    "docker-compose.multi.yml": {
-        "data_dir", "cache_dir", "published_host", "docker_host", "docker_hosts",
-        "cgroup_ctl_dirs", "ram_budget_mb", "cpu_budget",
+# What load_settings() reads from each file with no .env, for every field the file fixes or gives
+# its own default: the stack's layout, its sidecars and the documented Compose defaults. Each is
+# pinned to its exact value; every other field must equal the code's own default.
+DIND_SOCKET = "unix:///var/run/dind/docker.sock"
+STACK_LAYOUT = {
+    "host": "0.0.0.0",
+    "port": 8080,
+    "data_dir": Path("/data"),
+    "cache_dir": Path("/var/run/actci-cache"),
+    "published_host": "127.0.0.1",
+}
+EXPECTED_COMPOSE_VALUES = {
+    "docker-compose.yml": STACK_LAYOUT | {
+        "docker_host": DIND_SOCKET,
+        "docker_hosts": (DIND_SOCKET,),
+        "cgroup_ctl_dirs": (),
+        "ram_budget_mb": None,
+        "cpu_budget": None,
+        "allow_dind_jobs": True,
+    },
+    "docker-compose.vps.yml": STACK_LAYOUT | {
+        "docker_host": DIND_SOCKET,
+        "docker_hosts": (DIND_SOCKET,),
+        "cgroup_ctl_dirs": (),
+        "ram_budget_mb": None,
+        "cpu_budget": None,
+        "allow_dind_jobs": False,
+    },
+    "docker-compose.multi.yml": STACK_LAYOUT | {
+        "docker_host": "unix:///var/run/dind-0/docker.sock",
+        "docker_hosts": ("unix:///var/run/dind-0/docker.sock", "unix:///var/run/dind-1/docker.sock"),
+        "cgroup_ctl_dirs": (Path("/var/run/actci-ctl-0"), Path("/var/run/actci-ctl-1")),
+        "ram_budget_mb": 6144,
+        "cpu_budget": 4.0,
+        "allow_dind_jobs": False,
     },
 }
+# Where each of the stack's own sockets and folders comes from: a named volume that web shares
+# with the service that serves it.
+CACHE_PROXIES = re.compile(r"^(cache|artifacts)(-\d+)?$")
+
+
+# Rows of the table whose Default cell describes a value rather than giving one, and where it's checked.
+DEFAULT_NOT_A_VALUE = {
+    "KONRO_PUBLISHED_HOST": "KONRO_LISTEN_HOST in Compose: pinned to 127.0.0.1 in EXPECTED_COMPOSE_VALUES",
+    "KONRO_DOCKER_HOST": "the sidecar's socket: test_web_never_gets_the_hosts_docker checks it",
+}
+CODE = "Konro with nothing set"
+
+
+def documented_rows() -> dict[str, str]:
+    """The configuration table as {first variable name: its Default cell}."""
+    text = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+    rows = {}
+    for line in text.splitlines():
+        if line.startswith("| `KONRO_"):
+            cells = line.split("|")
+            rows[re.findall(r"`(KONRO_[A-Z0-9_]+)`", cells[1])[0]] = cells[2].strip()
+    return rows
+
+
+def documented_defaults(cell: str) -> dict[str, str | None]:
+    """A Default cell as {target: value}, None meaning unset. The targets are the Compose files
+    and CODE. A cell is parts separated by " / ", each `value` or "unset", then which targets it
+    is for: "in Compose", "in `<file>`, `<file>` and when unset" (CODE), or nothing for the rest."""
+    found: dict[str, str | None] = {}
+    rest_value: list[str | None] = []
+    for part in cell.split(" / "):
+        match = re.match(r"`([^`]*)`|unset\b", part)
+        assert match, f"can't read the Default cell {cell!r}: give a `value` or 'unset'"
+        value = match[1]
+        where = part[match.end():]
+        targets = set(re.findall(r"`(docker-compose[a-z.]*\.yml)`", where))
+        if "in Compose" in where:
+            targets |= set(COMPOSE_FILES)
+        if "when unset" in where:
+            targets.add(CODE)
+        if not targets:
+            assert " in " not in where, f"can't tell what {part!r} in {cell!r} is for"
+            rest_value.append(value)
+            continue
+        assert not targets & set(found), f"{cell!r} gives two values for {targets & set(found)}"
+        found |= dict.fromkeys(targets, value)
+    assert len(rest_value) <= 1, f"{cell!r} has two parts with no target"
+    for target in {CODE, *COMPOSE_FILES} - set(found):
+        assert rest_value, f"{cell!r} gives no value for {target}"
+        found[target] = rest_value[0]
+    return found
 
 
 def documented_settings() -> list[str]:
@@ -138,6 +218,36 @@ def passes(env: dict[str, str], compose_file: str, name: str) -> bool:
     if bare in SECRETS:
         return all(env.get(k) == v for k, v in SECRET_SHAPE[compose_file](bare).items())
     return pass_through_default(env, bare) is not None
+
+
+def compose_data(compose_file: str) -> dict:
+    return yaml.safe_load((ROOT / compose_file).read_text(encoding="utf-8"))
+
+
+def mounts(service: dict) -> dict[str, str]:
+    """A service's volumes as {path in the container: source}."""
+    found = {}
+    for entry in service.get("volumes", []):
+        if isinstance(entry, dict):
+            source, target = str(entry.get("source", "")), str(entry["target"])
+        else:
+            source, target = entry.split(":")[:2]
+        found[target] = source
+    return found
+
+
+def composed_settings(compose_file: str, monkeypatch):
+    """load_settings() as web runs it from this file with no .env, and with nothing set."""
+    import os
+
+    for key in list(os.environ):
+        if key.startswith(("KONRO_", "ACT_CI_")):
+            monkeypatch.delenv(key)
+    plain = load_settings()
+    plain_artifact_server = artifact_server_requested()
+    for key, value in web_environment(compose_file).items():
+        monkeypatch.setenv(key, compose_default(value))
+    return plain, plain_artifact_server, load_settings()
 
 
 def compose_default(value: str) -> str:
@@ -206,21 +316,72 @@ def test_every_web_variable_has_its_own_name_and_shape(compose_file):
 
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES)
 def test_compose_defaults_match_the_code(compose_file, monkeypatch):
-    # Without a .env, each pass-through must give what Konro would use with nothing set.
-    import os
+    # Without a .env, each pass-through must give what Konro would use with nothing set, and
+    # each value the file sets itself must be exactly the one expected.
+    plain, plain_artifact_server, composed = composed_settings(compose_file, monkeypatch)
+    expected = EXPECTED_COMPOSE_VALUES[compose_file]
+    fields = {f.name for f in dataclasses.fields(plain)}
+    assert set(expected) <= fields
+    assert {f: getattr(composed, f) for f in expected} == expected
+    differ = {f for f in fields - set(expected) if getattr(plain, f) != getattr(composed, f)}
+    assert differ == set(), "set by the Compose file: pin it in EXPECTED_COMPOSE_VALUES, or use the code's default"
+    assert artifact_server_requested() == plain_artifact_server  # read outside Settings
 
-    for key in list(os.environ):
-        if key.startswith(("KONRO_", "ACT_CI_")):
-            monkeypatch.delenv(key)
-    plain = load_settings()
-    plain_artifact_server = artifact_server_requested()
-    for key, value in web_environment(compose_file).items():
-        monkeypatch.setenv(key, compose_default(value))
-    composed = load_settings()
-    differ = {f.name for f in dataclasses.fields(plain) if getattr(plain, f.name) != getattr(composed, f.name)}
-    if artifact_server_requested() != plain_artifact_server:  # read outside Settings
-        differ.add("artifact_server_requested")
-    assert differ == EXPECTED_COMPOSE_DEFAULTS[compose_file]
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_web_never_gets_the_hosts_docker(compose_file, monkeypatch):
+    # Konro deletes every container on the daemons it's given, so each slot must be the file's
+    # own Docker-in-Docker sidecar, and no service may mount the host's Docker socket.
+    data = compose_data(compose_file)
+    services = data["services"]
+    for name, service in services.items():
+        for target, source in mounts(service).items():
+            assert "docker.sock" not in source and "docker.sock" not in target, (
+                f"{compose_file}: {name} mounts a Docker socket ({source}:{target}), "
+                "which would hand Konro or a job the host's own Docker"
+            )
+    _, _, composed = composed_settings(compose_file, monkeypatch)
+    web = mounts(services["web"])
+    sidecars = {
+        mounts(s).get("/var/run/dind"): name
+        for name, s in services.items()
+        if str(s.get("image", "")).startswith("docker:") and "-dind" in str(s.get("image", ""))
+    }
+    slots = []
+    for host in composed.effective_docker_hosts():
+        assert host.startswith("unix:///var/run/dind") and host.endswith("/docker.sock"), (
+            f"{compose_file}: slot {host!r} isn't a private sidecar's socket; never the host's Docker"
+        )
+        volume = web.get(host.removeprefix("unix://").removesuffix("/docker.sock"))
+        assert volume in data["volumes"], f"{compose_file}: {host} isn't on a named volume in web"
+        assert volume in sidecars, f"{compose_file}: no Docker-in-Docker sidecar serves {host}"
+        slots.append(sidecars[volume])
+    assert sorted(slots) == sorted(sidecars.values()), f"{compose_file}: each sidecar serves one slot"
+    # Each slot's cgroup helper folder, if the file sets them, is shared with that slot's sidecar.
+    if composed.cgroup_ctl_dirs:
+        assert len(composed.cgroup_ctl_dirs) == len(slots)
+    for sidecar, ctl in zip(slots, composed.cgroup_ctl_dirs):
+        volume = web.get(str(ctl))
+        assert volume in data["volumes"], f"{compose_file}: {ctl} isn't a named volume in web"
+        assert mounts(services[sidecar]).get("/var/run/actci-ctl") == volume, (
+            f"{compose_file}: {ctl} isn't shared with {sidecar}, the sidecar of its slot"
+        )
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_the_stack_folders_are_its_own_volumes(compose_file, monkeypatch):
+    # The reasons FIXED_BY_EVERY_FILE gives: the database and master key live on the app-data
+    # volume, and the cache folder is the one web shares with every cache and artifact proxy.
+    data = compose_data(compose_file)
+    services = data["services"]
+    _, _, composed = composed_settings(compose_file, monkeypatch)
+    web = mounts(services["web"])
+    assert web.get(str(composed.data_dir)) == "app-data" and "app-data" in data["volumes"]
+    shared = web.get(str(composed.cache_dir))
+    assert shared in data["volumes"]
+    proxies = [name for name in services if CACHE_PROXIES.match(name)]
+    assert proxies, f"{compose_file} has no cache or artifact proxy"
+    assert {name: mounts(services[name]).get(str(composed.cache_dir)) for name in proxies} == dict.fromkeys(proxies, shared)
 
 
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES)
@@ -230,3 +391,63 @@ def test_no_empty_default_that_act_ci_0_4_1_would_misread(compose_file):
                    and not compose_default(v).strip())
     assert empty == []
     assert {"ACT_CI_" + n for n in EMPTY_BREAKS_ACT_CI_0_4_1} <= set(env)
+
+
+def test_every_default_cell_is_read():
+    rows = documented_rows()
+    assert set(DEFAULT_NOT_A_VALUE) <= set(rows)
+    read = {name: documented_defaults(cell) for name, cell in rows.items() if name not in DEFAULT_NOT_A_VALUE}
+    assert len(read) == len(rows) - len(DEFAULT_NOT_A_VALUE) >= 30
+    assert read["KONRO_ALLOW_DIND_JOBS"] == {
+        CODE: "0", "docker-compose.vps.yml": "0", "docker-compose.multi.yml": "0", "docker-compose.yml": "1"}
+    assert read["KONRO_RAM_BUDGET_MB"] == {
+        CODE: None, "docker-compose.yml": None, "docker-compose.vps.yml": None, "docker-compose.multi.yml": "6144"}
+    assert read["KONRO_DATA_DIR"] == {CODE: "./data"} | dict.fromkeys(COMPOSE_FILES, "/data")
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_the_documented_defaults_are_the_compose_files(compose_file):
+    # What the table's Default column says Konro uses in each file when .env doesn't set it.
+    env = web_environment(compose_file)
+    wrong = {}
+    for name, cell in documented_rows().items():
+        if name in DEFAULT_NOT_A_VALUE:
+            continue
+        defaults = documented_defaults(cell)
+        documented = defaults[compose_file]
+        bare = name.removeprefix("KONRO_")
+        keys = [f"ACT_CI_{bare}"] + ([name] if bare in SECRETS else [])
+        given = {k: compose_default(env[k]) if k in env else "" for k in keys}
+        # An empty or missing value leaves Konro's own default, so the cell must say the same.
+        if any((value or defaults[CODE]) != documented for value in given.values()):
+            wrong[name] = (documented, given)
+    assert wrong == {}, "the table's Default column and the Compose file disagree"
+
+
+def test_the_documented_defaults_are_the_codes(monkeypatch):
+    # The table's Default column for Konro with nothing set: setting the documented value
+    # changes nothing, and "unset" is a setting that's off or empty.
+    import os
+
+    for key in list(os.environ):
+        if key.startswith(("KONRO_", "ACT_CI_")):
+            monkeypatch.delenv(key)
+    plain = load_settings()
+    plain_artifact_server = artifact_server_requested()
+    wrong = {}
+    for name, cell in documented_rows().items():
+        if name in DEFAULT_NOT_A_VALUE:
+            continue
+        documented = documented_defaults(cell)[CODE]
+        bare = name.removeprefix("KONRO_")
+        if documented is None:
+            field = bare.lower() + ("_env" if bare in SECRETS else "")
+            value = artifact_server_requested() if bare == "ARTIFACT_SERVER" else getattr(plain, field)
+            if value not in (None, "", (), False):
+                wrong[name] = (documented, value)
+            continue
+        monkeypatch.setenv(name, documented)
+        if load_settings() != plain or artifact_server_requested() != plain_artifact_server:
+            wrong[name] = (documented, "differs from the code's default")
+        monkeypatch.delenv(name)
+    assert wrong == {}, "the table's Default column and the code disagree"
