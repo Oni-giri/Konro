@@ -555,6 +555,20 @@ describe("Repositories", () => {
     expect(invalidated(others)).toEqual([]);
   });
 
+  it("after a save fails, the lists of repositories are still fetched again", async () => {
+    // A failed request may still have changed something (the server saved, then the answer was lost).
+    server((url, init) => (init.method === "POST" && url.endsWith("/admin/api/repos") ? json({ detail: "boom" }, 500) : undefined));
+    const { view, client } = await render("/repos");
+    const lists = [["admin-api", "/runs"], ["admin-api", "/github"], ["admin-api", "/impact?days=30"]];
+    lists.forEach((key) => client.setQueryData(key, { repos: [] }));
+    await type(byLabel(view, "Repository name"), "new");
+    await type(byLabel(view, "Git clone URL"), "https://x/y.git");
+    await click(button(view, "Save repository"));
+    expect(sent("POST", "/admin/api/repos")).toHaveLength(1);
+    expect(toastItems().map((t) => t.message)).not.toContain("Repository saved");
+    expect(lists.filter((key) => client.getQueryState(key)?.isInvalidated).map((key) => key[1])).toEqual(lists.map((key) => key[1]));
+  });
+
   it("Run HEAD starts a run and opens it", async () => {
     server((url, init) => (init.method === "POST" && url.endsWith("/repos/7/run") ? json({ run_id: "run_new" }) : undefined));
     const { view, router } = await render("/repos");
