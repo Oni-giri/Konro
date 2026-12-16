@@ -520,6 +520,41 @@ describe("Repositories", () => {
     expect(byLabel(view, "Repository name").value).toBe("");
   });
 
+  it("after a repository is saved or removed, every cached list of repositories is fetched again", async () => {
+    // The Runs page's list names the repositories (its filter, Run workflow and empty state):
+    // without this, a repository just saved only showed up there at its next poll, 30 s later.
+    server((url, init) => {
+      if (init.method === "POST" && url.endsWith("/admin/api/repos")) return json({ ...REPO, id: 11, name: "new" });
+      if (init.method === "DELETE" && url.endsWith("/repos/7")) return json({ id: 7, name: "api" });
+      return undefined;
+    });
+    const { view, client } = await render("/repos");
+    const lists = [["admin-api", "/runs"], ["admin-api", "/runs?repo=web&status=failed"], ["admin-api", "/github"], ["admin-api", "/impact?days=30"]];
+    const others = [["admin-api", "/runs/run_1"], ["admin-api", "/runs/run_1/report"], ["admin-api", "/tokens"], ["admin-api", "/activity?limit=200"]];
+    const seed = () => [...lists, ...others].forEach((key) => client.setQueryData(key, { repos: [] }));
+    const invalidated = (keys: string[][]) => keys.filter((key) => client.getQueryState(key)?.isInvalidated).map((key) => key[1]);
+
+    seed();
+    await type(byLabel(view, "Repository name"), "new");
+    await type(byLabel(view, "Git clone URL"), "https://x/y.git");
+    await click(button(view, "Save repository"));
+    expect(sent("POST", "/admin/api/repos")).toHaveLength(1);
+    expect(invalidated(lists)).toEqual(lists.map((key) => key[1]));
+    expect(invalidated(others)).toEqual([]);
+    // The page's own list was fetched again too, after the save.
+    expect(calls.filter((c) => c.method === "GET" && c.url.endsWith("/admin/api/repos")).length).toBeGreaterThan(1);
+
+    seed();
+    expect(invalidated(lists)).toEqual([]);
+    const row = view.querySelector('section[aria-label="Configured repositories"] tbody tr')!;
+    const hold = [...row.querySelectorAll("button")].find((b) => b.textContent === "Hold to remove")!;
+    await act(async () => hold.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await settle(1300);
+    expect(sent("DELETE", "/repos/7")).toHaveLength(1);
+    expect(invalidated(lists)).toEqual(lists.map((key) => key[1]));
+    expect(invalidated(others)).toEqual([]);
+  });
+
   it("Run HEAD starts a run and opens it", async () => {
     server((url, init) => (init.method === "POST" && url.endsWith("/repos/7/run") ? json({ run_id: "run_new" }) : undefined));
     const { view, router } = await render("/repos");

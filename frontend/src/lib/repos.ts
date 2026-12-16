@@ -4,7 +4,7 @@
 // action uses the shared useAction (lib/action.ts), which keeps its variables out of every cache.
 // Forms clear their secret fields after a save; nothing goes to browser storage.
 
-import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import { useAction } from "./action";
 import { apiPath, apiRequest, type ApiBody, type ApiOk, type ApiPath, type ApiSchema } from "./api";
 import { getQuery, polling } from "./data";
@@ -76,6 +76,35 @@ function send<P extends ApiPath, M extends ActionMethod>(
   return apiRequest<ApiOk<P, M>>(path, { method: method.toUpperCase() as "POST" | "PUT" | "DELETE", body });
 }
 
+/**
+ * Every cached answer that lists the repositories: this page's, the Runs lists (their repository
+ * filter, Run workflow and empty state), the GitHub page's and the Impact page's. The sidebar's
+ * (shell) is refreshed after every action anyway (lib/action.ts).
+ */
+export function listsRepositories(query: Pick<Query, "queryKey">): boolean {
+  const [scope, path] = query.queryKey;
+  if (scope !== "admin-api" || typeof path !== "string") return false;
+  return (
+    path === "/repos" || path === "/github" || path === "/runs" || path.startsWith("/runs?") || path.startsWith("/impact?")
+  );
+}
+
+/**
+ * An action that adds, changes or removes a repository: afterwards, whatever the outcome, every
+ * list of repositories refetches (in the background, and when its page opens next), so the Runs
+ * page offers a new repository at once instead of after its next poll.
+ */
+function useRepoListAction<V, R>(post: (variables: V) => Promise<R>, onDone: (result: R, variables: V, client: QueryClient) => void) {
+  const client = useQueryClient();
+  return useAction<V, R>(async (variables) => {
+    try {
+      return await post(variables);
+    } finally {
+      void client.invalidateQueries({ predicate: listsRepositories });
+    }
+  }, onDone);
+}
+
 function putRepo(client: QueryClient, repo: Repo): void {
   client.setQueryData(reposQuery.queryKey, (old: Repos | undefined) => {
     if (!old) return old;
@@ -86,25 +115,23 @@ function putRepo(client: QueryClient, repo: Repo): void {
 
 /** Add (id null) or change a repository. The body may carry its credential and webhook secret. */
 export function useSaveRepo() {
-  return useAction(
+  return useRepoListAction(
     ({ id, body }: { id: number | null; body: RepoCreate | RepoUpdate }): Promise<Repo> =>
       id === null
         ? send("post", "/admin/api/repos", undefined, body as RepoCreate)
         : send("put", "/admin/api/repos/{repo_id}", { repo_id: String(id) }, body as RepoUpdate),
     (repo, _v, client) => putRepo(client, repo),
-    [reposQuery.queryKey],
   );
 }
 
 /** Removes a repository with its runs, schedules and artifacts. */
 export function useRemoveRepo() {
-  return useAction(
+  return useRepoListAction(
     (id: number) => send("delete", "/admin/api/repos/{repo_id}", { repo_id: String(id) }),
     (removed, _v, client) =>
       client.setQueryData(reposQuery.queryKey, (old: Repos | undefined) =>
         old ? { ...old, repos: old.repos.filter((r) => r.id !== removed.id) } : old,
       ),
-    [reposQuery.queryKey],
   );
 }
 
