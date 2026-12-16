@@ -53,8 +53,8 @@ ALLOWED = (
     # The folder a repository's own runner image is built from (runner_build.CONTEXT_DIR), which
     # repositories already have: the Repos page names it (check-brand.mjs allows it too).
     ".act-ci",
-    # The login and CSRF cookies keep their names, so an upgrade doesn't sign anyone out.
-    f"{ADMIN_SESSION_COOKIE_NAME}=",
+    # The CSRF cookie the login page sets keeps its name (as the login cookie does), so an
+    # upgrade doesn't sign anyone out.
     f"{CSRF_COOKIE_NAME}=",
     # API tokens keep their actci_ prefix, so existing tokens still work and look the same; the
     # admin API lists each token's first characters.
@@ -185,6 +185,61 @@ def test_the_route_modules_error_messages_say_konro(test_settings: Settings) -> 
     assert found == {}
 
 
+# The old name written as a product name (Act-CI, Act CI, ACT CI, Act\u2011CI's), not as an
+# identifier: capital A and C, no word character, dot, slash or hyphen before it, and no word
+# character, slash, colon or hyphen after it, so act_ci, ACT_CI_PORT, act-ci-runner/ and .act-ci
+# stay out.
+PROSE_OLD_NAME = re.compile(rf"(?<![\w./-])A[Cc][Tt]{SEPARATOR}C[Ii]\b(?![/:-])")
+# Server text that may say the old name as prose: exact (file, text) pairs.
+PROSE_ALLOWED = {
+    # A comment in the SQL schema, outside any statement, so no database stores it; main's
+    # rebrand left db.py as it was.
+    ("src/act_ci/db.py", "-- One row per PR head commit Act-CI has seen."),
+}
+
+
+def test_every_server_string_says_konro_in_prose() -> None:
+    """Every string literal in the server but docstrings: run errors, stop reasons and step-log
+    lines (runner.py) reach the run page without passing a route module or a ``raise``, and the
+    tests run no worker."""
+    found: dict[str, list[str]] = {}
+    allowed_used: set[tuple[str, str]] = set()
+    for path in sorted((ROOT / "src" / "act_ci").rglob("*.py")):
+        name = path.relative_to(ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        docstrings = {
+            id(node.body[0].value) for node in ast.walk(tree)
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)
+        }
+        for const in ast.walk(tree):
+            if not isinstance(const, ast.Constant) or not isinstance(const.value, (str, bytes)) or id(const) in docstrings:
+                continue
+            value = const.value.decode("utf-8", "replace") if isinstance(const.value, bytes) else const.value
+            spans = []
+            for allowed_file, text in PROSE_ALLOWED:
+                if allowed_file == name:
+                    for m in re.finditer(re.escape(text), value):
+                        spans.append((m.start(), m.end()))
+                        allowed_used.add((allowed_file, text))
+            for m in PROSE_OLD_NAME.finditer(value):
+                if not any(start <= m.start() and m.end() <= end for start, end in spans):
+                    found.setdefault(f"{name}:{const.lineno}", []).append(value[max(0, m.start() - 30):m.end() + 30])
+    assert found == {}
+    assert allowed_used == PROSE_ALLOWED, "remove the allowed text that's gone"
+
+
+@pytest.mark.parametrize(
+    ("text", "prose"),
+    [("Act-CI hit an error", True), ("than Act CI looks at", True), ("Act-CI's data folder", True),
+     ("ACT CI", True), ("Act\u2011CI", True), ("ActCI", True),
+     ("ACT_CI_PORT", False), ("act-ci-runner/", False), ("src/act_ci/", False), (".act-ci", False),
+     ("X-Act-CI-Build", False), ("act_ci_csrf_sid", False), ("actci_", False), ("Act-CI_x", False)],
+)
+def test_the_prose_check_tells_a_name_from_an_identifier(text: str, prose: bool) -> None:
+    assert bool(PROSE_OLD_NAME.search(text)) is prose
+
+
 def test_the_served_static_files_say_konro(app_instance) -> None:
     found: dict[str, list[str]] = {}
     files = [p for p in sorted(STATIC_DIR.rglob("*")) if p.is_file() and "app" not in p.relative_to(STATIC_DIR).parts[:1]]
@@ -285,8 +340,11 @@ def test_every_route_answers_in_konros_name(test_settings: Settings, tmp_path: P
         scan(admin.head("/"))
     assert answered == set(routes)
     with TestClient(create_app(test_settings), base_url="http://konro.example", client=("10.9.1.7", 1)) as outsider:
-        for url in ("/runs", "/admin/api/session", "/api/v1/runs"):
-            scan(outsider.get(url))
+        # Refused, so the scan covers the refusal messages.
+        for url, status in (("/runs", 403), ("/admin/api/session", 403), ("/api/v1/runs", 401)):
+            resp = outsider.get(url)
+            assert resp.status_code == status, url
+            scan(resp)
     assert found == {}
 
 
