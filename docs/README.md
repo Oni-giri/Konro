@@ -25,7 +25,7 @@ Start with [a bearer token](repositories.md#api-tokens). Choose a viewer for rea
 
 ## Operate a server
 
-- [Installation and remote access](vps.md) covers Docker Compose, Tailscale, HTTPS, updates, moving an existing installation to Konro, and rollback.
+- [Installation and remote access](vps.md) covers [installing from source](vps.md#install-from-source) with Docker Compose, Tailscale, HTTPS, updates, moving an existing installation to Konro, and rollback.
 - [Configuration](configuration.md) covers environment variables and the Python CLI.
 - [Security and networking](security.md) covers admin access, the job firewall, permitted container options, and Umbrel.
 - [Backups and recovery](vps.md#back-up-konro) explains how to protect your data and restore an installation.
