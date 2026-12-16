@@ -132,6 +132,8 @@ def test_a_full_page_load_opens_the_real_page(urls_app: LiveApp, fresh_page: Any
     ids=["server-error", "unreachable", "refused"],
 )
 def test_the_error_pages_say_konro(urls_app: LiveApp, browser: Any, answer: dict[str, Any] | None, title: str) -> None:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError  # here: Level 1 imports this file without Playwright
+
     context = browser.new_context()
     try:
         page = context.new_page()
@@ -144,8 +146,18 @@ def test_the_error_pages_say_konro(urls_app: LiveApp, browser: Any, answer: dict
 
         page.route("**/admin/api/runs**", fail)
         page.route("**/admin/api/session", fail if answer and answer["status"] == 403 else lambda route: route.continue_())
+        # A failed read is asked again twice, 1 s then 2 s later (shouldRetry), before the page
+        # shows the error: the page's clock skips those waits.
+        page.clock.install()
         page.goto(f"{urls_app.url}/runs")
-        page.get_by_text(title, exact=True).first.wait_for()
+        shown = page.get_by_text(title, exact=True).first
+        for _ in range(5):
+            try:
+                shown.wait_for(timeout=250)
+                break
+            except PlaywrightTimeoutError:
+                page.clock.fast_forward(2_000)
+        shown.wait_for()
         assert_says_konro(page)
     finally:
         context.close()

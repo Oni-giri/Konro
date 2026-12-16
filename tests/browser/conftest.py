@@ -187,6 +187,7 @@ def browser(browser_name: str) -> Iterator[Any]:
             pytest.skip(f"{browser_name} isn't available: run `playwright install {browser_name}` ({exc})")
         if browser_name == "firefox":
             _hide_aria_element_reflection(launched)
+        _watch_for_the_old_name(launched)
         try:
             yield launched
         finally:
@@ -213,3 +214,111 @@ def _hide_aria_element_reflection(browser: Any) -> None:
         return context
 
     browser.new_context = patched_new_context
+
+
+# The old name never shows (ACT-54), in any state a test reaches: dialogs, menus, toasts, error
+# states and anything else that only shows after an action, not just a page's first render. Every
+# page of every context watches itself: after each change to the page, the next frame reads what a
+# person would see or hear (the title, the rendered text, the names and hints in attributes, and
+# alert, confirm and prompt messages), where a name the code split across elements or strings is
+# whole again, and reports any spelling of the old name. A test fails when one of its pages showed
+# it. check-brand.mjs reads the build's code; this reads what it renders.
+_OLD_NAME_WATCH = """((pattern) => {
+  if (!/^https?:$/.test(location.protocol)) return;
+  const oldName = new RegExp(pattern, "g");
+  const ATTRIBUTES = ["aria-label", "aria-description", "alt", "title", "placeholder"];
+  const seen = new Set();
+  const found = [];
+  const scan = (text) => {
+    for (const m of text.matchAll(oldName)) {
+      const around = text.slice(Math.max(0, m.index - 40), m.index + m[0].length + 40);
+      if (seen.has(around)) continue;
+      seen.add(around);
+      found.push(around);
+      Promise.resolve(window.__konroSawTheOldName?.(around)).catch(() => {});
+    }
+  };
+  const shown = () => {
+    const parts = [document.title];
+    if (document.body) {
+      parts.push(document.body.innerText);
+      for (const el of document.body.querySelectorAll(ATTRIBUTES.map((a) => `[${a}]`).join(","))) {
+        for (const a of ATTRIBUTES) parts.push(el.getAttribute(a) ?? "");
+      }
+    }
+    return parts.join("\\n");
+  };
+  let queued = false;
+  const check = () => {
+    queued = false;
+    scan(shown());
+  };
+  new MutationObserver(() => {
+    if (!queued) {
+      queued = true;
+      requestAnimationFrame(check);
+    }
+  }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+  for (const name of ["alert", "confirm", "prompt"]) {
+    const native = window[name];
+    window[name] = function (message, ...rest) {
+      scan(String(message ?? ""));
+      return native.call(this, message, ...rest);
+    };
+  }
+  Object.defineProperty(window, "__konroOldNamesShown", { value: () => (check(), found) });
+})"""
+# Rendered names main's rebrand kept, beyond test_konro_brand.ALLOWED: API tokens keep their
+# actci_ prefix, which the new-token dialog and the token list show.
+RENDERED_KEPT = ("actci_",)
+OLD_NAMES_SHOWN: list[str] = []
+_watched_contexts: list[Any] = []
+
+
+def _note_old_names(url: str, text: str) -> None:
+    from tests.test_konro_brand import old_names
+
+    OLD_NAMES_SHOWN.extend(f"{url}: {hit!r}" for hit in old_names(text, also_allowed=RENDERED_KEPT))
+
+
+def _watch_for_the_old_name(browser: Any) -> None:
+    import json
+
+    from tests.test_konro_brand import OLD_NAME
+
+    script = f"{_OLD_NAME_WATCH}({json.dumps(OLD_NAME.pattern)})"
+    new_context = browser.new_context
+
+    def watched_new_context(*args: Any, **kwargs: Any) -> Any:
+        context = new_context(*args, **kwargs)
+        context.expose_binding("__konroSawTheOldName", lambda source, text: _note_old_names(source["frame"].url, text))
+        context.add_init_script(script)
+        _watched_contexts.append(context)
+        context.on("close", lambda _: _watched_contexts.remove(context))
+        return context
+
+    browser.new_context = watched_new_context
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    OLD_NAMES_SHOWN.clear()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
+    result = yield
+    if item.get_closest_marker("browser") is not None:
+        from playwright.sync_api import Error
+
+        # What the open pages show now, frames not yet checked included.
+        for context in list(_watched_contexts):
+            for page in context.pages:
+                try:
+                    shown = page.evaluate("() => window.__konroOldNamesShown?.() ?? []")
+                except Error:
+                    continue  # closed or navigating: what it showed was reported as it showed it
+                for text in shown:
+                    _note_old_names(page.url, text)
+        assert OLD_NAMES_SHOWN == [], "a page showed the old name"
+    return result
+

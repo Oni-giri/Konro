@@ -41,7 +41,7 @@ def _seed(app: Any) -> None:
     from act_ci.ui_routes import ADMIN_PRINCIPAL
 
     svc, db = app.state.service, app.state.db
-    for name in ("periscope", "browser-pier", "act-ci"):
+    for name in ("periscope", "browser-pier", "anvil"):
         svc.create_repo_admin(name=name, git_url=f"https://example.invalid/{name}.git",
                               credential_type="none")
     run = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="browser-pier", ref="main"))
@@ -276,7 +276,7 @@ def test_sidebar_matches_the_server_pages(shell_app: LiveApp, open_page: Any) ->
     labels = [_label(t) for t in items.all_inner_texts()]
     # The main group, the repos (by name), then the workspace group.
     assert [label for label in labels if label in SIDEBAR_ORDER] == SIDEBAR_ORDER
-    assert [label for label in labels if label not in SIDEBAR_ORDER] == ["act-ci", "browser-pier", "periscope"]
+    assert [label for label in labels if label not in SIDEBAR_ORDER] == ["anvil", "browser-pier", "periscope"]
     hrefs = {_label(a.inner_text()): a.get_attribute("href") for a in items.all()}
     assert hrefs["Runs"] == "/runs"
     assert hrefs["Needs you"] == "/runs?status=attention"

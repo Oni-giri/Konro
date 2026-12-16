@@ -40,7 +40,7 @@ LONG_WF = ".github/workflows/a_very_long_workflow_file_name_for_nightly_integrat
 LONG_IMAGE = "ghcr.io/example_organisation/a_very_long_runner_image_name_for_tests:ubuntu_22.04_full"
 LONG_ARTIFACT = "coverage_report_for_" + "a_very_long_module_name_" * 3
 LONG_FILE = "index_" + "abcdef0123456789" * 6 + ".html"
-LONG_CONTAINER = "act-CI-" + "a_very_long_job_name_" * 4 + "1"
+LONG_CONTAINER = "act-Tests-" + "a_very_long_job_name_" * 4 + "1"
 LONG_RESULT = "skipped:_the_repository's_queue_was_full_" + "x" * 40
 WIDTHS = (360, 390, 768, 960, 1024, 1180, 1280, 1440, 1920)
 
