@@ -88,4 +88,6 @@ def test_vps_compose_and_license_files_present() -> None:
     assert "master.key" in vps_doc
     assert "KONRO_MASTER_KEY" in vps_doc
     assert "Tailscale" in vps_doc
-    assert "Rollback" in vps_doc
+    assert "docker compose -p konro up -d --build" in vps_doc
+    assert "konro backup --out -" in vps_doc
+    assert "konro restore /backup/" in vps_doc

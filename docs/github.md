@@ -1,3 +1,5 @@
+[Konro](../README.md) / [Documentation](README.md)
+
 # GitHub pull requests and commit statuses
 
 Konro can optionally:
@@ -119,7 +121,7 @@ fill the log. Requests while the webhook is off aren't recorded.
 Never make the whole app reachable from the internet. Forward exactly the path
 `/api/v1/github/webhook` and answer everything else with `404`. Also set
 `KONRO_ADMIN_PASSWORD` if a proxy on the same computer forwards to Konro (see
-[Who can open the admin pages](../README.md#who-can-open-the-admin-pages)).
+[Who can open the admin pages](security.md#who-can-open-the-admin-pages)).
 
 **Caddy:**
 
