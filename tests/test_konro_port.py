@@ -250,21 +250,30 @@ DOCS_THAT_NAME_THE_OLD_PRODUCT = {
 # Kept names the other docs may mention: Python code by its import path (the package stays
 # act_ci, as in src/act_ci/, which test_konro_brand allows everywhere).
 DOC_ALLOWED = ("`act_ci.spa.build_id(app)`", "`act_ci.app:create_app`")
-# The README keeps main's mentions of the old names, and only those: each exact text is a name
-# existing installations still use, as main's rebrand wrote it.
+# The README keeps main's mentions of the old names, and only those. Each entry is the exact text
+# around a name existing installations still use, as main's rebrand wrote it, and must appear
+# exactly once: a kept name can't be reused in new text, nor a kept phrase copied elsewhere.
 README_KEPT = (
-    "`yakitori-act-ci`",  # the Umbrel app id
-    "list the app as **Act-CI**",  # store releases before the rename
-    "the last Act-CI release",  # the image the VPS Compose file pins
-    "docker compose -p act-ci ",  # the Compose project
-    "`ACT_CI_*`", "`ACT_CI_CACHE_MAX_MB=5120`", "`ACT_CI_ADMIN_PASSWORD`",  # setting aliases
-    "The `act-ci` command and `python -m act_ci` still work",  # the old commands
-    "`/var/run/actci-cache`",  # the cache folder in Compose
-    "# >>> act-ci job firewall", "# <<< act-ci job firewall",  # the sidecar script's markers
-    "actci_...",  # the API tokens' prefix
-    "`act-ci/pr/...`", "`act-ci/<workflow>`", "`act-ci/pr/<workflow>`", "`act-ci/<workflow>/<job>`",  # commit status contexts
-    "`act_ci.db",  # the database file
-    "`act-ci-runner/<repository id>:<hash>`",  # the repository runner image's tag
+    "containing `yakitori-act-ci` (or open it directly once synced)",  # the Umbrel app id
+    "Store releases before the rename list the app as **Act-CI**.",  # store releases before the rename
+    "Its default pin is the last Act-CI release until a Konro image is available.",  # the VPS Compose pin
+    "docker compose -p act-ci -f docker-compose.vps.yml up -d\n",  # the Compose project
+    "docker compose -p act-ci up -d --build\n",
+    "and the corresponding `ACT_CI_*` aliases.",  # setting aliases
+    "overrides `ACT_CI_CACHE_MAX_MB=5120`, while",
+    "leaves a configured `ACT_CI_ADMIN_PASSWORD` in use.",
+    "The `act-ci` command and `python -m act_ci` still work.",  # the old commands
+    "| `/var/run/actci-cache` in Compose / unset |",  # the cache folder in Compose
+    "the part between `# >>> act-ci job firewall` and `# <<< act-ci job firewall`.",  # the sidecar script's markers
+    "copy the `actci_...` token immediately.",  # the API tokens' prefix
+    'export KONRO_TOKEN="actci_..."\n',
+    '"Authorization": "Bearer actci_..."\n',
+    "the same pull request context (`act-ci/pr/...`) as the run it reruns",  # commit status contexts
+    "to the tested commit as `act-ci/<workflow>` (`act-ci/pr/<workflow>` for PR runs).",
+    "A run of only one job reports as `act-ci/<workflow>/<job>`, so",
+    "(the size of `act_ci.db` is an upper bound)",  # the database file
+    "keeps the old database as `act_ci.db.before-restore-<time>` (",
+    "the image is tagged `act-ci-runner/<repository id>:<hash>`, where",  # the repository runner image's tag
 )
 
 
@@ -285,4 +294,4 @@ def test_docs_call_the_product_konro():
             found[doc] = hits
     assert found == {}
     readme = (root / "README.md").read_text(encoding="utf-8")
-    assert [kept for kept in README_KEPT if kept not in readme] == [], "remove kept names the README no longer has"
+    assert {kept: readme.count(kept) for kept in README_KEPT} == dict.fromkeys(README_KEPT, 1)
