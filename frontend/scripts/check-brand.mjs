@@ -7,12 +7,49 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 /**
- * The old name in any spelling: Act-CI, Act CI, act_ci, actci, ActCi, ACT_CI. Not inside a longer
- * word ("react circle", "exact"), so a letter can't come before it or a lowercase letter after it
- * (an uppercase one can: __actCiEarlyReads). Case is spelled out because the i flag would make
- * that lookahead refuse uppercase letters too.
+ * What may sit between "Act" and "CI": nothing, spaces of any kind, hyphens and dashes of any
+ * kind, invisible joiners, dots, middle dots, and the quotes, commas and plus signs left between
+ * the parts when the bundle splits a string ("Act"+"-CI", children:[`Act`,`-`,`CI`]).
  */
-export const OLD_NAME = /(?<![A-Za-z])[Aa][Cc][Tt][-_ ]?[Cc][Ii](?![a-z])/g;
+const SEPARATOR = String.raw`[\s\-_.,+'"` + "`" + String.raw`\u00ad\u00b7\u200b-\u200d\u2010-\u2015\u2022\u2060\u2212\ufeff]{0,10}`;
+
+/**
+ * The old name in any spelling: Act-CI, Act CI, Act‑CI, act_ci, actci, ActCi, ACT_CI, Act-CIs.
+ * Not inside a longer word ("react circle", "exact"): no letter before it, unless it starts a
+ * camel-case part (konroActCiReload), and no lowercase letter after it but a plural s (an
+ * uppercase one can follow: __actCiEarlyReads). Case is spelled out because the i flag would make
+ * those lookarounds refuse uppercase letters too. tests/test_konro_brand.py has the same rule.
+ */
+export const OLD_NAME = new RegExp(
+  String.raw`(?:(?<![A-Za-z])[Aa]|(?<=[a-z])A)[Cc][Tt]${SEPARATOR}[Cc][Ii](?!s[a-z]|[a-rt-z])`,
+  "g",
+);
+
+/**
+ * Text with its escapes written out, so "Act\u00a0CI" in a JS string or "Act&#8209;CI" in HTML
+ * reads as the characters a person sees. In CSS, also "\2011 ".
+ * @param {string} text
+ * @param {boolean} [css]
+ */
+export function decodeEscapes(text, css = false) {
+  /** @param {string} hex */
+  const char = (hex) => {
+    const code = parseInt(hex, 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+  };
+  let out = text
+    .replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, hex) => char(hex))
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => char(hex))
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => char(hex))
+    .replace(/&#x([0-9a-fA-F]{1,6});/gi, (_, hex) => char(hex))
+    .replace(/&#([0-9]{1,7});/g, (_, dec) => char(Number(dec).toString(16)))
+    .replace(/&(nbsp|shy|hyphen|dash|ndash|mdash|minus|middot);/g, (_, name) => NAMED[name] ?? "");
+  if (css) out = out.replace(/\\([0-9a-fA-F]{1,6}) ?/g, (_, hex) => char(hex));
+  return out;
+}
+
+/** @type {Record<string, string>} */
+const NAMED = { nbsp: "\u00a0", shy: "\u00ad", hyphen: "\u2010", dash: "\u2010", ndash: "\u2013", mdash: "\u2014", minus: "\u2212", middot: "\u00b7" };
 
 /**
  * Text that may keep the old name, because it names something that still exists under it for
@@ -27,11 +64,13 @@ export const ALLOWED = [
 ];
 
 /**
- * Where the old name appears in text outside the allowed strings.
- * @param {string} text
+ * Where the old name appears in text (escapes written out) outside the allowed strings.
+ * @param {string} raw
+ * @param {{ css?: boolean }} [options]
  * @returns {string[]} each hit with a little text around it
  */
-export function oldNames(text) {
+export function oldNames(raw, { css = false } = {}) {
+  const text = decodeEscapes(raw, css);
   /** @type {Array<[number, number]>} */
   const allowed = [];
   for (const literal of ALLOWED) {
@@ -68,7 +107,7 @@ export function checkBrand(dist) {
       }
       const raw = readFileSync(path);
       const text = (entry.name.endsWith(".gz") ? gunzipSync(raw) : raw).toString("utf8");
-      for (const hit of oldNames(text)) failures.push(`${relative(dist, path)}: …${hit}…`);
+      for (const hit of oldNames(text, { css: /\.css(\.gz)?$/.test(entry.name) })) failures.push(`${relative(dist, path)}: …${hit}…`);
     }
   };
   walk(dist);
