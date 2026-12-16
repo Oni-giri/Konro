@@ -1,3 +1,5 @@
+> Project history, kept as written: not current documentation. For that, see the [documentation](../README.md).
+
 # ACT-50 test map: every Level 1 test that used a Jinja page or form, and its replacement
 
 Found by tracing a full Level 1 run on integ/react-ui 5e2dcab (before anything was deleted): every request that reached a Jinja page, form POST or /runs/{id}/live handler, by test. Parametrized cases are folded into [*].

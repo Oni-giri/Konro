@@ -1,3 +1,5 @@
+> Project history, kept as written: not current documentation. For that, see the [documentation](../README.md).
+
 # Reviewer Notes — Act-CI (`yakitori-act-ci`)
 
 _Image versions below are as of 2026-11-30. Test results from the original v0.1.0 review are labelled as such._

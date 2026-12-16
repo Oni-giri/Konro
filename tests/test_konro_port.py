@@ -242,9 +242,13 @@ DOCS_THAT_NAME_THE_OLD_PRODUCT = {
     "docs/runner-images.md",
     "docs/vps.md",
 }
-# The project's history from the Act-CI days (plans, review notes, evidence, the ACT-50 test map),
-# kept as written: every file in this folder except its README, which must say Konro.
+# The project's history from the Act-CI days (plans, review notes, evidence), kept as written.
+# Only these files: the folder's README, the ACT-50 test map (written after the rename) and any file
+# added there later must say Konro.
 HISTORY = "docs/history/"
+HISTORY_THAT_NAMES_THE_OLD_PRODUCT = {
+    HISTORY + name for name in ("PLAN.md", "EVIDENCE.md", "REVIEWER_NOTES.md", "REVIEW_ISSUES.md", "ideas.md")
+}
 # Kept names the other docs may mention: Python code by its import path (the package stays
 # act_ci, as in src/act_ci/, which test_konro_brand allows everywhere).
 DOC_ALLOWED = ("`act_ci.spa.build_id(app)`", "`act_ci.app:create_app`")
@@ -303,10 +307,10 @@ def test_docs_call_the_product_konro():
 
     root = Path(__file__).resolve().parents[1]
     listed = subprocess.run(["git", "ls-files", "*.md"], cwd=root, capture_output=True, text=True, check=True)
-    history = {d for d in listed.stdout.split() if d.startswith(HISTORY) and d != HISTORY + "README.md"}
-    assert {HISTORY + name for name in ("PLAN.md", "EVIDENCE.md", "ideas.md", "act50-test-map.md")} <= history
-    docs = sorted(set(listed.stdout.split()) - DOCS_THAT_NAME_THE_OLD_PRODUCT - history)
+    assert HISTORY_THAT_NAMES_THE_OLD_PRODUCT <= set(listed.stdout.split()), "remove history files that are gone"
+    docs = sorted(set(listed.stdout.split()) - DOCS_THAT_NAME_THE_OLD_PRODUCT - HISTORY_THAT_NAMES_THE_OLD_PRODUCT)
     assert {"README.md", "frontend/README.md", "frontend/DEVELOPMENT.md", "scripts/ui_bench/README.md", HISTORY + "README.md",
+            HISTORY + "act50-test-map.md",
             "docs/README.md", "docs/api.md", "docs/configuration.md", "docs/development.md", "docs/mcp.md", "docs/queue.md",
             "docs/repositories.md", "docs/runners.md", "docs/runs.md", "docs/security.md", "docs/storage.md"} <= set(docs)
     assert DOCS_THAT_NAME_THE_OLD_PRODUCT <= set(listed.stdout.split()), "remove docs that are gone"

@@ -1,3 +1,5 @@
+> Project history, kept as written: not current documentation. For that, see the [documentation](../README.md).
+
 # Code & Security Review Findings — Act-CI
 
 Recorded from the full repository review of **Act-CI** (`v0.1.0`). Each item below lists its severity, affected files, root cause & impact, and resolution plan/status.

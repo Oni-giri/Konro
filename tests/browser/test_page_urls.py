@@ -13,7 +13,7 @@ from typing import Any, Iterator
 import pytest
 
 from act_ci.spa import SPA_PAGE_PATTERNS
-from tests.browser.conftest import RENDERED_KEPT, LiveApp
+from tests.browser.conftest import COMPOSE_PROJECT_PHRASE, LiveApp
 from tests.browser.test_shell import Watch
 from tests.test_konro_brand import old_names
 
@@ -93,7 +93,8 @@ def assert_says_konro(page: Any) -> None:
     """The page as rendered never says Act-CI, however the code spelled it."""
     text = page.evaluate(RENDERED_TEXT) + "\n" + page.locator("body").aria_snapshot()
     assert "Konro" in text
-    assert old_names(text, also_allowed=RENDERED_KEPT) == [], page.url
+    # Only the Backup page's commands: no page here shows a token, so actci_ isn't allowed.
+    assert old_names(text, also_allowed=(COMPOSE_PROJECT_PHRASE,)) == [], page.url
 
 
 def test_every_server_page_is_covered() -> None:

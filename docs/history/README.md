@@ -2,7 +2,7 @@
 
 # Project history
 
-These files are the project's history from the Act-CI days, before it was renamed Konro. They're kept as they were written, so they name old versions and the old product. They aren't current documentation: for that, see the [documentation](../README.md).
+These files are the project's history from the Act-CI days, before it was renamed Konro. They're kept as they were written, so most of them name old versions and the old product. They aren't current documentation: for that, see the [documentation](../README.md).
 
 - [PLAN.md](PLAN.md): the original plan and design notes (naming, architecture, access model, runner, MCP and the Umbrel package).
 - [EVIDENCE.md](EVIDENCE.md) and [REVIEWER_NOTES.md](REVIEWER_NOTES.md): test evidence and notes for the store reviews of 0.1.x.

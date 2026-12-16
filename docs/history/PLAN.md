@@ -1,3 +1,5 @@
+> Project history, kept as written: not current documentation. For that, see the [documentation](../README.md).
+
 # PLAN.md — Act-CI
 
 ## 1. Product Identity & Naming
