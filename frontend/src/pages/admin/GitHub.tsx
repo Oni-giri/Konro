@@ -506,7 +506,11 @@ function WebhookForm({ settings }: { settings: GitHubSettings }) {
             the next check. The same rules apply, including fork approvals. Webhook address:{" "}
             <span className="om-mono">{settings.webhook_path}</span>, content type{" "}
             <span className="om-mono">application/json</span>, event <span className="om-mono">Pull requests</span>.
-            Expose only this path, never the whole app: see the README.
+            Expose only this path, never the whole app: see{" "}
+            <a className="om-link act-link-inline" href="https://github.com/Oni-giri/Konro/blob/main/docs/github.md#expose-only-the-webhook-address" target="_blank" rel="noopener">
+              Expose only the webhook address
+            </a>
+            .
           </p>
           <div className="act-adm-grid-3">
             <div className="act-adm-stack">

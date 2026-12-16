@@ -137,7 +137,10 @@ async def api_wait_for_run(
     request: Request,
     timeout_seconds: float | None = Query(default=None, ge=0),
 ) -> RunWaitResult:
-    """Wait until the run finishes or the time limit passes (ACT-38). See README."""
+    """Wait until the run finishes or the time limit passes (ACT-38).
+
+    See https://github.com/Oni-giri/Konro/blob/main/docs/api.md#wait-for-a-run-to-finish
+    """
     svc = _svc(request)
     principal = svc.authenticate_bearer(
         request.headers.get("authorization"),

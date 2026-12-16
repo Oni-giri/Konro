@@ -159,3 +159,66 @@ def test_every_relative_link_and_anchor_resolves() -> None:
     assert {"README.md", "docs/README.md", "docs/vps.md", "frontend/DEVELOPMENT.md"} <= set(docs)
     problems = [p for doc in docs for p in broken_links(doc)]
     assert problems == []
+
+
+# The app points people at the guides with full addresses on GitHub, because a relative path
+# means nothing in a run log, an error message or the admin pages (ACT-55).
+DOCS_URL = re.compile(r"https://github\.com/Oni-giri/Konro/blob/main/([\w./-]+?\.md)(?:#([\w-]*))?(?![\w./#-])")
+APP_SOURCES = ("src/", "frontend/src/")
+
+
+def app_files() -> list[str]:
+    listed = subprocess.run(["git", "ls-files", *APP_SOURCES], cwd=ROOT, capture_output=True, text=True, check=True)
+    return sorted(p for p in listed.stdout.split() if not p.startswith(NOT_OURS) and (ROOT / p).is_file())
+
+
+def broken_docs_urls(path: str) -> list[str]:
+    problems = []
+    text = (ROOT / path).read_text(encoding="utf-8", errors="replace")
+    for m in DOCS_URL.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        target = ROOT / m[1]
+        if not target.is_file():
+            problems.append(f"{path}:{line}: {m[0]} (no such file)")
+        elif not m[2]:
+            problems.append(f"{path}:{line}: {m[0]} (name the section: add its #anchor)")
+        elif m[2] not in anchors(target):
+            problems.append(f"{path}:{line}: {m[0]} (no such heading in {m[1]})")
+    return problems
+
+
+def bare_doc_pointers(path: str) -> list[str]:
+    """Mentions of the README or a docs/*.md path that aren't part of a full docs address."""
+    text = (ROOT / path).read_text(encoding="utf-8", errors="replace")
+    inside = [(m.start(), m.end()) for m in DOCS_URL.finditer(text)]
+    return [
+        f"{path}:{text.count(chr(10), 0, m.start()) + 1}: {m[0]}"
+        for m in re.finditer(r"\bREADME\b|\bdocs/[\w-]+\.md", text)
+        if not any(start <= m.start() < end for start, end in inside)
+    ]
+
+
+def test_the_docs_url_check_finds_broken_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("# Real heading\n", encoding="utf-8")
+    base = "https://github.com/Oni-giri/Konro/blob/main/"
+    (tmp_path / "x.py").write_text(
+        f'"{base}docs/a.md#real-heading" "{base}docs/a.md#nope" "{base}docs/b.md#x" "{base}docs/a.md"\n'
+        '"see the README" "in docs/vps.md."\n',
+        encoding="utf-8",
+    )
+    assert [p.split(": ", 1)[1] for p in broken_docs_urls("x.py")] == [
+        f"{base}docs/a.md#nope (no such heading in docs/a.md)",
+        f"{base}docs/b.md#x (no such file)",
+        f"{base}docs/a.md (name the section: add its #anchor)",
+    ]
+    assert [p.split(": ", 1)[1] for p in bare_doc_pointers("x.py")] == ["README", "docs/vps.md"]
+
+
+def test_the_apps_links_to_the_guides_resolve() -> None:
+    files = app_files()
+    found = [f for f in files if DOCS_URL.search((ROOT / f).read_text(encoding="utf-8", errors="replace"))]
+    assert {"src/act_ci/runner.py", "src/act_ci/api_routes.py", "frontend/src/pages/admin/GitHub.tsx"} <= set(found)
+    assert [p for f in files for p in broken_docs_urls(f)] == []
+    assert [p for f in files for p in bare_doc_pointers(f)] == []

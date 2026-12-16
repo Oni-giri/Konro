@@ -66,6 +66,9 @@ export const ALLOWED = [
   ".act-ci",
   // The Python package's folder, named in index.html's comment about the shared stylesheet.
   "src/act_ci/",
+  // The Compose project name every installation uses, new ones too (`docker compose -p act-ci`):
+  // the Backup page's commands name it, so they work from any folder, for every install.
+  "docker compose -p act-ci exec",
 ];
 
 /**
