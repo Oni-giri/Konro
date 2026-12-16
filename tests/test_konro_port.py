@@ -237,7 +237,6 @@ def test_settings_new_since_0_4_1_take_only_the_konro_name(monkeypatch, tmp_path
 # installations keep working (its Compose project, image, settings, database and commands keep
 # their names), and the project's history. Every other doc, a new one included, must say Konro.
 DOCS_THAT_NAME_THE_OLD_PRODUCT = {
-    "README.md",
     "docs/github.md",
     "docs/releasing.md",
     "docs/runner-images.md",
@@ -251,6 +250,22 @@ DOCS_THAT_NAME_THE_OLD_PRODUCT = {
 # Kept names the other docs may mention: Python code by its import path (the package stays
 # act_ci, as in src/act_ci/, which test_konro_brand allows everywhere).
 DOC_ALLOWED = ("`act_ci.spa.build_id(app)`", "`act_ci.app:create_app`")
+# The README keeps main's mentions of the old names, and only those: each exact text is a name
+# existing installations still use, as main's rebrand wrote it.
+README_KEPT = (
+    "`yakitori-act-ci`",  # the Umbrel app id
+    "list the app as **Act-CI**",  # store releases before the rename
+    "the last Act-CI release",  # the image the VPS Compose file pins
+    "docker compose -p act-ci ",  # the Compose project
+    "`ACT_CI_*`", "`ACT_CI_CACHE_MAX_MB=5120`", "`ACT_CI_ADMIN_PASSWORD`",  # setting aliases
+    "The `act-ci` command and `python -m act_ci` still work",  # the old commands
+    "`/var/run/actci-cache`",  # the cache folder in Compose
+    "# >>> act-ci job firewall", "# <<< act-ci job firewall",  # the sidecar script's markers
+    "actci_...",  # the API tokens' prefix
+    "`act-ci/pr/...`", "`act-ci/<workflow>`", "`act-ci/pr/<workflow>`", "`act-ci/<workflow>/<job>`",  # commit status contexts
+    "`act_ci.db",  # the database file
+    "`act-ci-runner/<repository id>:<hash>`",  # the repository runner image's tag
+)
 
 
 def test_docs_call_the_product_konro():
@@ -261,7 +276,13 @@ def test_docs_call_the_product_konro():
     root = Path(__file__).resolve().parents[1]
     listed = subprocess.run(["git", "ls-files", "*.md"], cwd=root, capture_output=True, text=True, check=True)
     docs = sorted(set(listed.stdout.split()) - DOCS_THAT_NAME_THE_OLD_PRODUCT)
-    assert {"frontend/README.md", "frontend/DEVELOPMENT.md", "scripts/ui_bench/README.md", "docs/act50-test-map.md"} <= set(docs)
+    assert {"README.md", "frontend/README.md", "frontend/DEVELOPMENT.md", "scripts/ui_bench/README.md", "docs/act50-test-map.md"} <= set(docs)
     assert DOCS_THAT_NAME_THE_OLD_PRODUCT <= set(listed.stdout.split()), "remove docs that are gone"
-    found = {doc: hits for doc in docs if (hits := old_names((root / doc).read_text(encoding="utf-8"), also_allowed=DOC_ALLOWED))}
+    found = {}
+    for doc in docs:
+        kept = DOC_ALLOWED + (README_KEPT if doc == "README.md" else ())
+        if hits := old_names((root / doc).read_text(encoding="utf-8"), also_allowed=kept):
+            found[doc] = hits
     assert found == {}
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert [kept for kept in README_KEPT if kept not in readme] == [], "remove kept names the README no longer has"
