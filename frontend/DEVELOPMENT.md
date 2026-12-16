@@ -104,8 +104,9 @@ npm test            # Vitest
 npm run build       # dist/: Vite build, then scripts/postbuild.mjs
 npm run size        # fails above the size limits
 npm run brand       # fails if dist/ uses the old product name; tests/test_konro_brand.py
-                    # checks every server route, the MCP tools and static files, and the
-                    # browser tests what each page renders
+                    # checks every server route, the MCP tools, static files and server
+                    # strings, and the browser tests everything a page shows in any state
+                    # they reach (dialogs and menus too)
 npm run api-types   # src/api/types.ts from src/api/openapi.json (add -- --check to only check)
 npm run dev         # dev server, see below
 ```
