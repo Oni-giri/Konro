@@ -1,3 +1,5 @@
+[Konro](../README.md) / [Documentation](README.md)
+
 # Runner images with tools preinstalled
 
 Konro deletes every volume on a slot's Docker after each run, including `act`'s tool cache
@@ -84,7 +86,7 @@ the slow part.
 > repository on the **Repos** page. Konro then builds it on the slot before each run and
 > rebuilds it only when a file in `.act-ci` changes, so you can skip steps 2 and 3. The build
 > context is the `.act-ci` folder only, and Docker's classic builder is used. See
-> [Build the runner image from the repository](../README.md#build-the-runner-image-from-the-repository).
+> [Build the runner image from the repository](runners.md#build-the-runner-image-from-the-repository).
 
 Each slot's Docker downloads the image itself the first time a run needs it, so publish it to a
 registry. A public image is simplest: Konro has no setting for registry logins, so private
@@ -172,9 +174,6 @@ from it.
   Keep enough disk space for both for that long.
 - An image loaded into a slot by hand (`docker load`) and not in any registry can't be downloaded
   again once cleanup deletes it.
-
-Act-CI 0.2.1 and earlier counted from when they first saw the image, so they would delete a
-runner image every 7 days even if it's used every day.
 
 ## Measure the time saved
 
