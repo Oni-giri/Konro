@@ -3,8 +3,12 @@
 // The server writes the build ID into index.html (<meta name="konro-build">) and sends it with
 // every /admin/api response (X-Konro-Build). When they differ, the next navigation loads the
 // whole page, so an open tab never mixes old code with a new server.
+//
+// Both names are the server's too (src/act_ci/spa.py): tests/test_web_names.py fails when they
+// differ, and build.test.ts checks the meta tag's name against scripts/buildinfo.mjs, which writes it.
 
 export const BUILD_HEADER = "X-Konro-Build";
+export const BUILD_META = "konro-build";
 
 let loaded: string | null | undefined;
 let server: string | null = null;
@@ -14,7 +18,7 @@ export function loadedBuildId(): string | null {
     loaded =
       typeof document === "undefined"
         ? null
-        : (document.querySelector('meta[name="konro-build"]')?.getAttribute("content") ?? null);
+        : (document.querySelector(`meta[name="${BUILD_META}"]`)?.getAttribute("content") ?? null);
   }
   return loaded;
 }
@@ -28,13 +32,13 @@ export function buildChanged(): boolean {
   return mine !== null && server !== null && server !== mine;
 }
 
-/** For tests only. */
-export function resetBuildState(loadedId: string | null, serverId: string | null = null): void {
+/** For tests only. A loaded ID of undefined reads the page's meta tag again. */
+export function resetBuildState(loadedId: string | null | undefined, serverId: string | null = null): void {
   loaded = loadedId;
   server = serverId;
 }
 
-const CHUNK_RELOAD_KEY = "konro:chunk-reload";
+export const CHUNK_RELOAD_KEY = "konro:chunk-reload";
 
 /** True for the errors browsers raise when a lazily loaded file is missing, as after an upgrade. */
 export function isChunkLoadError(error: unknown): boolean {
