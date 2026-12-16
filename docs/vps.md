@@ -1,6 +1,8 @@
+[Konro](../README.md) / [Documentation](README.md)
+
 # Running Konro on a Private VPS or Home Server
 
-This guide covers deploying the published multi-arch image (`linux/amd64` and `linux/arm64`) on a standalone Linux VPS or home server using [`docker-compose.vps.yml`](../docker-compose.vps.yml), without building from source on the server. The default pin remains Act-CI 0.4.1 until a verified Konro image is available. To start Konro before then, [build from source](../README.md#standalone-with-docker-compose-vps--home-server).
+This guide covers deploying the published multi-arch image (`linux/amd64` and `linux/arm64`) on a standalone Linux VPS or home server using [`docker-compose.vps.yml`](../docker-compose.vps.yml), without building from source on the server. The default pin remains Act-CI 0.4.1 until a verified Konro image is available. To start Konro before then, [build from source](../README.md#with-docker-compose).
 
 > **Security model:** Konro runs a privileged Docker-in-Docker sidecar (`docker:27.2.0-dind`) and never mounts the host Docker socket. Keep it on a private network (Tailscale or LAN behind HTTPS), protect the Admin Web UI with `KONRO_ADMIN_PASSWORD`, and do not run untrusted fork pull requests on a server that holds sensitive credentials.
 
@@ -37,7 +39,7 @@ KONRO_ALLOW_DIND_JOBS=0
 # Optional: pin a specific release digest (defaults to the version in docker-compose.vps.yml)
 # KONRO_IMAGE=ghcr.io/oni-giri/act-ci:0.4.1@sha256:d9f5e970e4823a09f1947b7519dfd4c894dd5a649e87d8c0cbb4a52efa622d68
 
-# Optional: the dependency cache (see the README). Needs an image newer than 0.2.1.
+# Optional: the dependency cache (see docs/storage.md). Needs an image newer than 0.2.1.
 # KONRO_CACHE_MAX_MB=5120
 # COMPOSE_PROFILES=cache
 EOF
@@ -72,7 +74,7 @@ tailscale serve --bg http://127.0.0.1:8755
 tailscale serve status
 ```
 
-Your browser UI, `/api/v1/*`, and `/mcp` are now reachable at `https://<your-host>.<your-tailnet>.ts.net` only to devices on your tailnet. **Keep `KONRO_ADMIN_PASSWORD` set.** Jobs are blocked from the tailnet by default (see [What jobs can reach on the network](../README.md#what-jobs-can-reach-on-the-network)), but a repository you allow it for, or one allowed to use Docker inside jobs, may reach this address too, and without a password Konro refuses to open the admin pages through a proxy. With it, browser UI routes require sign-in, while `/api/*` and `/mcp` continue using bearer tokens.
+Your browser UI, `/api/v1/*`, and `/mcp` are now reachable at `https://<your-host>.<your-tailnet>.ts.net` only to devices on your tailnet. **Keep `KONRO_ADMIN_PASSWORD` set.** Jobs are blocked from the tailnet by default (see [What jobs can reach on the network](security.md#what-jobs-can-reach-on-the-network)), but a repository you allow it for, or one allowed to use Docker inside jobs, may reach this address too, and without a password Konro refuses to open the admin pages through a proxy. With it, browser UI routes require sign-in, while `/api/*` and `/mcp` continue using bearer tokens.
 
 ### Option B: Caddy (HTTPS reverse proxy)
 
@@ -105,12 +107,12 @@ Konro encrypts saved Git credentials, workflow secrets, and private overlays wit
      ```
    - **or** the `KONRO_MASTER_KEY` value in your `.env` file if you set it explicitly.
 
-   The key doesn't change, so one copy is enough. The admin **Backup** page shows its Key ID; each backup records it, and a restore checks it.
+   The key doesn't change, so one copy is enough. The admin **Backup** page shows where the key is and its Key ID; each backup records it, and a restore checks it.
 
 ### Make a backup
 
 - **Admin pages:** open **Backup** and select **Download backup**. Only one backup is made at a time.
-- **Command line** (for example from cron):
+- **Command line:** `konro backup --out FILE`, where `--out -` writes to standard output. For example, from cron:
   ```bash
   BACKUP_DIR="$HOME/act-ci-backups"
   mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR"
@@ -126,7 +128,7 @@ The backup is a `.tar.gz` file with:
 - `act_ci.db`: a consistent copy of the database made with SQLite's `VACUUM INTO`, while runs keep writing. Secrets in it stay encrypted.
 - `manifest.json`: the Konro version, schema version, time, a checksum of the database and the Key ID, signed with a key derived from the master key (an HMAC).
 
-It does **not** include the master key, run artifacts or the dependency cache kept in the data folder, `/data/slots` (temporary workspaces), or `dind-storage` (Docker images can be pulled again). It does include repository URLs, run logs and hashed API tokens, so keep it private and store it off the VPS. Keep the backup storage as safe from changes as the server itself: the signature stops a changed backup from being restored, but someone who can delete or replace your backups can still lose them for you. Each backup is recorded in the **Activity log** (`backup.download` or `backup.create`).
+It includes schedules, rerun links and the other settings in the database. It does **not** include the master key, run artifacts or the dependency cache kept in the data folder, `/data/slots` (temporary workspaces), or `dind-storage` (Docker images can be pulled again). It does include repository URLs, run logs and hashed API tokens, so keep it private and store it off the VPS. Keep the backup storage as safe from changes as the server itself: the signature stops a changed backup from being restored, but someone who can delete or replace your backups can still lose them for you. Each backup is recorded in the **Activity log** (`backup.download` or `backup.create`).
 
 ### Restore a backup
 
@@ -138,7 +140,7 @@ It does **not** include the master key, run artifacts or the dependency cache ke
 - it was made by this version of Konro or an older one (older databases are upgraded; a backup from a **newer** Konro is refused, so update first),
 - the master key in place can decrypt the backup's secrets (it says so clearly if not).
 
-It refuses to run while Konro is running on the same data folder. Then it moves the current database aside as `/data/act_ci.db.before-restore-<time>` (with its `-wal` and `-shm` files, also when `act_ci.db` itself is missing) and puts the backup in its place.
+The signature is checked before the database is copied out of the file. It refuses to run while Konro is running on the same data folder. Then it moves the current database aside as `/data/act_ci.db.before-restore-<time>` (with its `-wal` and `-shm` files, also when `act_ci.db` itself is missing) and puts the backup in its place.
 
 1. **Stop `web`:**
    ```bash
@@ -164,7 +166,7 @@ It refuses to run while Konro is running on the same data folder. Then it moves 
    curl -fsS http://127.0.0.1:8755/healthz
    ```
 
-Runs that were active when the backup was made show as failed (`Run interrupted by service restart`), and runs that were queued start again. Once everything works, delete `/data/act_ci.db.before-restore-<time>`. To undo the restore, stop `web` and move that file back to `/data/act_ci.db`.
+Runs that were active when the backup was made show as failed (`Run interrupted by service restart`), and runs that were queued start again. Artifacts whose files aren't in the data folder are removed from the run pages. Once everything works, delete `/data/act_ci.db.before-restore-<time>`. To undo the restore, stop `web` and move that file back to `/data/act_ci.db`.
 
 ---
 
@@ -172,15 +174,15 @@ Runs that were active when the backup was made show as failed (`Run interrupted 
 
 **Important:** restarting Konro marks any currently `running` runs as `failed` (`Run interrupted by service restart`). Always check for active runs before updating.
 
-1. **Check for active runs:**
-   - Open the Web UI (**Running** tab) or query the API:
+1. **Check for active runs.** [Drain mode](queue.md#drain-before-a-restart) stops new runs from starting and tells you when it's safe to restart. Or check by hand:
+   - Open **Runs** in the web UI and select **Running**, or query the API:
      ```bash
      curl -fsS -H "Authorization: Bearer $KONRO_TOKEN" \
        "http://127.0.0.1:8755/api/v1/runs?status=running"
      ```
    - Wait until the list is empty (`[]`).
 2. **Take a backup** (see [Section 3](#3-backups-database-and-master-key)) before upgrading, and check you have a copy of the master key — schema migrations run automatically on startup.
-   - **From 0.2.1 or older:** the first start moves all step logs into a new format. It needs free disk space about the size of all saved logs, and afterwards 0.2.1 shows empty logs for every run. To go back, restore this backup (Section 5) rather than starting 0.2.1 on the upgraded database.
+   - **From 0.2.1 or older:** the first start moves all step logs into a new format, once (about 1 s per 200 MiB of logs). The move happens in one transaction and needs free space on the data volume up to about the size of all saved logs (the size of `act_ci.db` is an upper bound). If the disk fills up, the move is undone and Konro doesn't start; free some space and start it again. Nothing is lost. After the move, 0.2.1 can't read the logs: if you go back to 0.2.1 with the upgraded database, every run shows an empty log. Restore this backup instead (Section 5); runs made after the upgrade are then lost.
 3. Save the current Compose file, `.env` and image reference for rollback. Keep the same Compose project name, volume names and mount paths. Leave existing password, CSRF and master key values in place. Both variable prefixes work in the new image, so you can rename settings after verifying the upgrade.
 4. Set `KONRO_IMAGE` in `.env` to the verified digest reference from [GitHub Releases](https://github.com/Oni-giri/Konro/releases). Future release images use `ghcr.io/oni-giri/konro`, with the same build published at `ghcr.io/oni-giri/act-ci`. Keep the old pin until the new digest exists in the registry.
 5. Pull the new image and start the same services, including any cache and artifact profiles already enabled in `.env`.
@@ -222,15 +224,13 @@ If an update misbehaves, wait for active runs to finish. The port itself require
 
 ## 6. Running a run's jobs in parallel
 
-By default, `act` runs a run's jobs one after another (`KONRO_CONCURRENT_JOBS=1`). On a server with idle cores, a higher value can make runs faster, but each job that runs at the same time needs its own RAM, so measure first:
+By default, `act` runs a run's jobs one after another (`KONRO_CONCURRENT_JOBS=1`). On a server with idle cores, a higher value can make runs faster, but each job that runs at the same time needs its own RAM. Measure first, as [Parallel jobs](queue.md#parallel-jobs) explains. Without `KONRO_RAM_BUDGET_MB` and `KONRO_CPU_BUDGET`, peaks are sampled and can miss short spikes, so also watch `free -m` on the server during a run.
 
-1. Note the duration and peak RAM of a few runs on their run pages. Without `KONRO_RAM_BUDGET_MB` and `KONRO_CPU_BUDGET`, peaks are sampled and can miss short spikes, so also watch `free -m` on the server during a run.
-2. Only raise the value if about twice the heaviest job's RAM still fits, with room to spare, in the server's RAM (or in the run's RAM limit when you set a budget).
-3. Add it to `.env`, then restart `web` (check for active runs first, see [Updates](#4-updates)):
-   ```bash
-   echo 'KONRO_CONCURRENT_JOBS=2' >> .env
-   docker compose -p act-ci -f docker-compose.vps.yml up -d web
-   ```
-4. Run the same workflow again and compare the duration and peak RAM. Keep the new value only if runs are faster and none ran out of memory; otherwise remove the line and restart `web` again.
+To change it, add the value to `.env`, then restart `web` (check for active runs first, see [Updates](#4-updates)):
 
-See [Running a run's jobs in parallel](../README.md#running-a-runs-jobs-in-parallel) in the README for details.
+```bash
+echo 'KONRO_CONCURRENT_JOBS=2' >> .env
+docker compose -p act-ci -f docker-compose.vps.yml up -d web
+```
+
+Run the same workflow again and compare the duration and peak RAM. Keep the new value only if runs are faster and none ran out of memory; otherwise remove the line and restart `web` again.

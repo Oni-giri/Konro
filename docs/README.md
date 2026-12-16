@@ -1,3 +1,5 @@
+[Konro](../README.md) / Documentation
+
 # Konro documentation
 
 New to Konro? [Start the server](../README.md#quickstart) and [run your first workflow](../README.md#run-your-first-workflow).
@@ -6,6 +8,7 @@ New to Konro? [Start the server](../README.md#quickstart) and [run your first wo
 
 | I want to… | Guide |
 | --- | --- |
+| Follow a run, read long logs, or retry a failure | [Follow and investigate runs](runs.md) |
 | Connect a private repo or protect deployment secrets | [Repositories and secrets](repositories.md) |
 | Understand why a workflow behaves differently on GitHub | [Runner compatibility](runners.md) |
 | Run pull requests and post results to GitHub | [GitHub integration](github.md) |
@@ -22,11 +25,11 @@ Start with [a bearer token](repositories.md#api-tokens). Choose a viewer for rea
 
 ## Operate a server
 
-- [Installation and remote access](vps.md) covers Docker Compose, Tailscale, and HTTPS.
+- [Installation and remote access](vps.md) covers Docker Compose, Tailscale, HTTPS, updates and rollback.
 - [Configuration](configuration.md) covers environment variables and the Python CLI.
-- [Security and networking](security.md) covers admin access, the job firewall, and permitted container options.
+- [Security and networking](security.md) covers admin access, the job firewall, permitted container options, and Umbrel.
 - [Backups and recovery](vps.md#3-backups-database-and-master-key) explains how to protect your data and restore an installation.
 
 ## Work on Konro
 
-[Development and tests](development.md) · [Release guide](releasing.md) · [Back to the project](../README.md)
+[Development and tests](development.md) · [Web app](../frontend/DEVELOPMENT.md) · [Release guide](releasing.md) · [Back to the project](../README.md)

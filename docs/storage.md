@@ -2,6 +2,9 @@
 
 # Dependency cache and run artifacts
 
+- [Dependency cache](#dependency-cache)
+- [Run artifacts](#run-artifacts)
+
 Use the cache to avoid repeating downloads. Use artifacts to keep files you want to inspect after a run. Both features are optional.
 
 ## Dependency cache
@@ -12,7 +15,7 @@ This makes `actions/cache` work, and the built-in caching in actions such as `se
 
 **Cache API version:** it uses version 1 of GitHub's cache API, the same as `act`'s own cache server, so actions that work with `act`'s cache work here too. GitHub has moved to a newer API, and a future release of these actions may drop version 1. If that happens, pin the older action version, or turn the cache off.
 
-**To turn it on with Compose**, set both of these, for example in `.env`, then run `docker compose up -d` again:
+**To turn it on with Compose**, set both of these, for example in `.env`, then run your `docker compose ... up -d` command again, with the same `-p` and `-f` options:
 
 ```bash
 KONRO_CACHE_MAX_MB=5120
@@ -32,18 +35,20 @@ COMPOSE_PROFILES=cache
 
 Workflows should never cache secrets. Repositories allowed to use Docker can still affect later runs on that slot's Docker, which could also affect what those runs save, so only allow this for repositories you trust.
 
+**Umbrel:** the Umbrel app doesn't include the cache proxy yet, so leave the cache off there.
+
 ## Run artifacts
 
 Konro can keep the files a workflow uploads with `actions/upload-artifact` (v3 and v4), such as Playwright traces and screenshots, so you can download them after the run. It's **off by default**.
 
-**To turn it on with Compose**, set both of these, for example in `.env`, then run `docker compose up -d` again (with the cache too, use `COMPOSE_PROFILES=cache,artifacts`):
+**To turn it on with Compose**, set both of these, for example in `.env`, then run your `docker compose ... up -d` command again, with the same `-p` and `-f` options (with the cache too, use `COMPOSE_PROFILES=cache,artifacts`):
 
 ```bash
 KONRO_ARTIFACTS_MAX_MB=2048
 COMPOSE_PROFILES=artifacts
 ```
 
-`COMPOSE_PROFILES=artifacts` starts a small artifact proxy for each slot (`artifacts`, or `artifacts-0` and `artifacts-1` in `docker-compose.multi.yml`). Without a proxy, runs go ahead, but jobs can't upload artifacts and the run's log says why.
+`COMPOSE_PROFILES=artifacts` starts a small artifact proxy for each slot (`artifacts`, or `artifacts-0` and `artifacts-1` in `docker-compose.multi.yml`). It requires version 0.4.0 or newer: with an older image, the `artifacts` service restarts again and again (`executable file not found`). Without a proxy, runs go ahead, but jobs can't upload artifacts and the run's log says why.
 
 - **Where they come from:** `act`'s artifact server stores uploads in the run's temporary folder. When the run ends, whether it passed, failed, was cancelled or timed out, Konro copies them to `artifacts/` in the data folder. A v4 artifact is one zip file; a v3 artifact is kept file by file. The run's log gets a **Keep artifacts** step that says what was kept.
 - **Upload limit:** `act`'s artifact server has no size limit of its own, and it writes into the data folder, next to the database. So while a run's jobs upload, Konro counts what they send through the slot's relay and closes their connections once it passes `KONRO_ARTIFACTS_RUN_MAX_MB` (plus 5% and 1 MiB for the HTTP around it): that upload fails, later ones in the run are refused, and the log gets an **Artifact upload limit** step. Konro also measures the upload folder every 2 seconds; when it's over that size, holds more than 20,000 files and folders, or the disk has less than 256 MiB free, uploads are stopped the same way, and where jobs reach `act` directly (without the relay), `act` is stopped and the run fails.
@@ -57,3 +62,4 @@ COMPOSE_PROFILES=artifacts
 - **Backups** don't include kept artifacts. After a restore, artifacts whose files aren't in the data folder are dropped from the list.
 - **Network:** `act`'s artifact server runs inside the `web` container and listens only on its loopback address (port `34567` plus the slot number). Jobs never reach `web`: each slot's proxy is only on that slot's jobs network, and passes connections through `KONRO_CACHE_DIR` to a relay in `web` that only connects to that port. `act` checks every request itself: each run gets its own token, and v4 upload and download links are signed. The [job firewall](security.md#what-jobs-can-reach-on-the-network) lets jobs reach only the proxy's address and port, and only while keeping artifacts is on.
 - **Without Compose** (no `KONRO_CACHE_DIR`), `act` chooses the artifact server's address itself, so it only works where jobs can reach the server running Konro. `KONRO_ARTIFACT_SERVER=1` starts the artifact server without keeping artifacts, as before.
+- **Umbrel:** the Umbrel app doesn't include the artifact proxy yet, so leave this off there.

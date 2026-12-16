@@ -73,7 +73,7 @@ An approved fork run gets:
 - **no saved credentials**: the code is cloned anonymously, so the repository's clone URL must
   be a public `https://` URL. The GitHub tokens are never available to any workflow.
 - **no Docker access**, even if the repository allows Docker in jobs.
-- **no private network exceptions**: jobs can't reach the networks allowed on the Repos page or
+- **no private network exceptions**: jobs can't reach the networks allowed on the Repositories page or
   in `KONRO_JOB_ALLOWED_NETWORKS`. The server-wide list is meant for your own repositories, and
   one approval can miss something, so fork code never gets past the job firewall.
 - **no secrets marked default branch only**, even if the commit is also on the default branch
@@ -91,6 +91,12 @@ Konro also refuses to run a fork commit that could ask act for more access:
   `container.options`, `container.volumes`, or the same keys on a service, sets `container`
   or `services` with an expression, or calls a reusable workflow from another repository.
   Workflow files that can't be read are refused too.
+
+A fork commit can't be run any other way. Runs asked for by hand (UI, API or MCP) refuse fork
+commits Konro has seen and, for repositories with **Run new PR commits** on, refs containing
+`pull/<number>`, and fork runs have no **Re-run commit** button. A run that checks out a known
+fork commit without approval fails, unless the Git server lists that commit as the head of one of
+the repository's branches (for example after a fast-forward merge).
 
 These checks reduce the risk; they don't make hostile code safe. Approved code still runs with
 network access, and a container escape could reach the sidecar and the server.
@@ -112,7 +118,7 @@ both runs only once. The same rules apply, including fork approvals.
 Konro checks the `X-Hub-Signature-256` signature of every request and refuses requests that
 don't match. GitHub's redeliveries of the same event are ignored. The webhook answers only
 `{"ok": true, "result": ...}` and never returns run details. Accepted requests are recorded in
-the **Activity** log as `github-webhook`. Refused ones (bad signature, too large) are recorded at
+the **Activity log** as `github-webhook`. Refused ones (bad signature, too large) are recorded at
 most once a minute per reason, with how many more there were, so anyone sending requests can't
 fill the log. Requests while the webhook is off aren't recorded.
 

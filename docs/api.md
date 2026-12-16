@@ -12,6 +12,7 @@
 - [Reuse a recent passing result (opt-in)](#reuse-a-recent-passing-result-opt-in)
 - [Cancel outdated branch runs by default](#cancel-outdated-branch-runs-by-default)
 - [Poll status, fetch logs, or cancel](#poll-status-fetch-logs-or-cancel)
+- [Where time and RAM go](#where-time-and-ram-go)
 - [Wait for a run to finish](#wait-for-a-run-to-finish)
 - [Failed tests summary](#failed-tests-summary)
 
@@ -33,7 +34,7 @@ curl -sS -H "Authorization: Bearer $KONRO_TOKEN" \
 
 ## Register repositories
 
-On the **Repos** page, save a single **Git account connection** (a fine-grained GitHub token
+On the **Repositories** page, save a single **Git account connection** (a fine-grained GitHub token
 with read-only *Contents*, or an SSH deploy key). It is encrypted at rest and used by every
 repository whose credential is `global` (the default) — so you never paste a token per repo,
 and agents never need to see it.
@@ -51,7 +52,7 @@ Registration is idempotent (same name + URL returns the existing repo) and is au
 `repos.register`. It is limited to known forges (`github.com`, `gitlab.com`, `bitbucket.org`,
 `codeberg.org`, `gitea.com`); anything else must be added in the UI. `viewer` tokens are
 rejected. Workflow secrets and API keys are intentionally **not** accepted here — add those on
-the Repos page yourself.
+the **Repositories** page yourself.
 
 ## Trigger a standard run
 
@@ -152,7 +153,7 @@ curl -sS -X POST -H "Authorization: Bearer $KONRO_TOKEN" \
 
 ## Reuse a recent passing result (opt-in)
 
-This is **off by default**. To turn it on for a repository, edit it on the **Repos** page and set **Reuse a recent passing result** to a number of hours (1 to 168; 0 turns it off).
+This is **off by default**. To turn it on for a repository, edit it on the **Repositories** page and set **Reuse a recent passing result (hours, 0 = off)** to a number of hours from 1 to 168.
 
 When it's on, Konro checks each run **after checkout and before `act` starts**, because a branch or tag only becomes a commit then. If an identical run passed within that many hours, the new run doesn't run anything. It ends as `passed` with `"reused": true` and `"reused_from_run_id"` pointing to the original (the callback also includes `reused_from_run_id`). The run page links to the original and has a **Run again** button that always runs.
 
@@ -178,7 +179,7 @@ Only runs that really ran and passed are reused, never a reused result. If the r
 
 ## Cancel outdated branch runs by default
 
-Turn on **Cancel outdated branch runs** for a repository on the Repos page (off by default). Then, without the request asking:
+Turn on **Cancel outdated branch runs** for a repository on the **Repositories** page (off by default). Then, without the request asking:
 
 - A run on a branch gets the branch name as its `group` (a branch name that isn't a valid group name, such as `feat+x` or one over 128 characters, gets a cleaned-up name plus a short hash), and replaces older queued or running runs of the **same branch, workflow and event**. Runs of other workflows, branches and repositories are left alone.
 - Runs with overlay files or a replacement workflow never replace other runs and are never replaced, and a private run and a public run never replace each other (this also applies to a request with its own `group`).
@@ -215,9 +216,11 @@ curl -sS -OJ -H "Authorization: Bearer $KONRO_TOKEN" \
   "$KONRO_URL/api/v1/runs/run_0123456789abcdef/artifacts/12"
 ```
 
-Each step retains up to 2 MiB of log text. The run page checks for new output every 1.5 seconds and masks secrets across the whole step, including earlier output when a secret is added.
+Each step keeps up to 2 MiB of log text. Konro stores it in small pieces, so saving new output takes the same time however long the log is. Upgrading from 0.2.1 or older moves existing logs into this format once: see [the upgrade notes](vps.md#4-updates).
 
-**Where time and RAM go.** Each step in the logs has `duration_seconds` (empty while it runs; `act` reports whole seconds). In a run's `resources`, `sampled_peak_ram_bytes` is the most RAM the run's containers used at once, as `docker stats` shows it (without page cache the kernel can free). It's sampled every `KONRO_METRICS_SAMPLE_INTERVAL_SECONDS` (default 2), so very short spikes can be missed. When `measurement_source` is `cgroup_v2`, `peak_ram_bytes` is the cgroup's peak, which also counts page cache, so it's usually higher than the RAM the run needs. Single-run details also list `containers`, each with its sampled peak RAM and CPU. The run page shows the same figures.
+## Where time and RAM go
+
+Each step in the logs has `duration_seconds` (empty while it runs; `act` reports whole seconds). In a run's `resources`, `sampled_peak_ram_bytes` is the most RAM the run's containers used at once, as `docker stats` shows it (without page cache the kernel can free). It's sampled every `KONRO_METRICS_SAMPLE_INTERVAL_SECONDS` (default 2), so very short spikes can be missed. When `measurement_source` is `cgroup_v2`, `peak_ram_bytes` is the cgroup's peak, which also counts page cache, so it's usually higher than the RAM the run needs. Single-run details also list `containers`, each with its sampled peak RAM and CPU. The [run page](runs.md#follow-a-run-live) shows the same figures.
 
 ## Wait for a run to finish
 
