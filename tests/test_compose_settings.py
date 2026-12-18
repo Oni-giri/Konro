@@ -402,6 +402,12 @@ def test_each_file_uses_only_the_keys_it_is_known_to_use(compose_file):
         )
         assert service.get("build", BUILD) == BUILD, f"{compose_file}: {name} builds from {service['build']!r}"
         assert isinstance(service.get("environment", {}), dict), f"{compose_file}: {name}'s environment isn't a mapping"
+        if service.get("privileged"):
+            # A privileged container owns the host; only the Docker-in-Docker sidecars need it.
+            image = str(service.get("image", ""))
+            assert image.startswith("docker:") and "-dind@sha256:" in image, (
+                f"{compose_file}: {name} is privileged but isn't a pinned Docker-in-Docker sidecar"
+            )
 
 
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES)

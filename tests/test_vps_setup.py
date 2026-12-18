@@ -117,6 +117,9 @@ def test_going_back_to_act_ci_renames_the_settings_as_konro_used_them(tmp_path: 
         "KONRO_CONCURRENT_JOBS=\n"
         "KONRO_CACHE_MAX_MB=''\n"
         "  KONRO_ARTIFACTS_DAYS=3\n"
+        "export KONRO_PRUNE_UNTIL=48h\n"
+        "ACT_CI_CSRF_SECRET=kept\n"
+        "KONRO_CSRF_SECRET=\" \"\n"
         "# KONRO_IMAGE=ghcr.io/oni-giri/act-ci:0.4.1\n",
         encoding="utf-8",
     )
@@ -130,6 +133,8 @@ def test_going_back_to_act_ci_renames_the_settings_as_konro_used_them(tmp_path: 
         "ACT_CI_MASTER_KEY=k3y-0123456789abcdef",
         "ACT_CI_CONCURRENT_JOBS=2",
         "  ACT_CI_ARTIFACTS_DAYS=3",
+        "export ACT_CI_PRUNE_UNTIL=48h",
+        "ACT_CI_CSRF_SECRET=kept",
         "# KONRO_IMAGE=ghcr.io/oni-giri/act-ci:0.4.1",
     ]
     assert (tmp_path / ".env.konro").read_text(encoding="utf-8").startswith("# Konro\nKONRO_LISTEN_HOST=")

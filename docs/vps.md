@@ -483,15 +483,15 @@ If an update misbehaves, wait for active runs to finish. Rollback to a version w
      ```bash
      cp .env .env.konro
      awk '{ name = ""; konro = 0; legacy = 0; blank = 0; eq = index($0, "=")
-       if (eq) { name = substr($0, 1, eq - 1); sub(/^[[:space:]]+/, "", name)
+       if (eq) { name = substr($0, 1, eq - 1); sub(/^[[:space:]]*(export[[:space:]]+)?/, "", name)
          konro = sub(/^KONRO_/, "", name); if (!konro) legacy = sub(/^ACT_CI_/, "", name)
-         blank = substr($0, eq + 1) ~ /^[[:space:]]*(""|\047\047)?[[:space:]]*$/ } }
+         blank = substr($0, eq + 1) ~ /^[[:space:]]*("[[:space:]]*"|\047[[:space:]]*\047)?[[:space:]]*$/ } }
        NR == FNR { if (konro && !blank) given[name] = 1; next }
        konro && !(name in given) { next }
        legacy && (name in given) { next }
        konro { sub(/KONRO_/, "ACT_CI_") }
        { print }' .env.konro .env.konro > .env
-     grep -n '^[[:space:]]*KONRO_' .env
+     grep -nE '^[[:space:]]*(export[[:space:]]+)?KONRO_' .env
      ```
      The last line must print nothing. `.env.konro` holds the same secrets as `.env`, and Act-CI's `.gitignore` lists neither, so don't commit them.
    - Published image: restore the Compose file and `.env` you saved, with the previous image pin and key values, under the names the previous version reads. Redo any setting you changed since the update, under its `ACT_CI_*` name if the previous version is Act-CI (its Compose file has no `KONRO_`):
