@@ -1675,8 +1675,8 @@ class RunnerWorker:
                 text=masker.mask(
                     f"Not running this workflow: {exc}\n"
                     "This repository isn't allowed to use Docker inside workflow jobs, so "
-                    "workflows can't ask for more access. See \"What jobs can reach on the "
-                    "network\" in the README.\n"
+                    "workflows can't ask for more access. See \"Container options\" in "
+                    "https://github.com/Oni-giri/Konro/blob/main/docs/security.md#container-options\n"
                 ),
             )
         except _RunnerBuildFailed as exc:

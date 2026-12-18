@@ -312,3 +312,20 @@ def test_verify_released_index_checks_digest_and_both_architectures():
     manifests.pop(1)
     with pytest.raises(RuntimeError, match="missing the following platforms: linux/arm64"):
         guard.verify_image(ref, digest=published_digest, runner=runner)
+
+
+def test_release_ci_uploads_the_screenshots_from_where_the_script_writes_them():
+    # The upload once read a folder the script no longer wrote to and passed with nothing in it.
+    import yaml
+
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci-publish.yml").read_text(encoding="utf-8"))
+    job = next(j for j in workflow["jobs"].values()
+               if any("capture_ui_screenshots.py" in s.get("run", "") for s in j.get("steps", [])))
+    steps = job["steps"]
+    capture = next(i for i, s in enumerate(steps) if "capture_ui_screenshots.py" in s.get("run", ""))
+    upload = next(s for s in steps[capture + 1:] if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+    folder = job["env"]["UI_SCREENSHOTS_DIR"]
+    assert folder.startswith("/")
+    assert 'capture_ui_screenshots.py --out "$UI_SCREENSHOTS_DIR"' in steps[capture]["run"]
+    assert upload["with"]["path"] == "${{ env.UI_SCREENSHOTS_DIR }}"
+    assert upload["with"]["if-no-files-found"] == "error"

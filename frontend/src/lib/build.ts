@@ -1,0 +1,115 @@
+// Which build of the app this tab is running, and whether the server has a newer one.
+//
+// The server writes the build ID into index.html (<meta name="konro-build">) and sends it with
+// every /admin/api response (X-Konro-Build). When they differ, the next navigation loads the
+// whole page, so an open tab never mixes old code with a new server.
+//
+// Both names are the server's too (src/act_ci/spa.py): tests/test_web_names.py fails when they
+// differ, and build.meta.test.ts checks the meta tag's name against scripts/buildinfo.mjs, which writes it.
+
+export const BUILD_HEADER = "X-Konro-Build";
+export const BUILD_META = "konro-build";
+
+let loaded: string | null | undefined;
+let server: string | null = null;
+
+export function loadedBuildId(): string | null {
+  if (loaded === undefined) {
+    loaded =
+      typeof document === "undefined"
+        ? null
+        : (document.querySelector(`meta[name="${BUILD_META}"]`)?.getAttribute("content") ?? null);
+  }
+  return loaded;
+}
+
+export function noteServerBuild(id: string | null): void {
+  if (id) server = id;
+}
+
+export function buildChanged(): boolean {
+  const mine = loadedBuildId();
+  return mine !== null && server !== null && server !== mine;
+}
+
+/** For tests only. A loaded ID of undefined reads the page's meta tag again. */
+export function resetBuildState(loadedId: string | null | undefined, serverId: string | null = null): void {
+  loaded = loadedId;
+  server = serverId;
+}
+
+const CHUNK_RELOAD_KEY = "konro:chunk-reload";
+
+/** True for the errors browsers raise when a lazily loaded file is missing, as after an upgrade. */
+export function isChunkLoadError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS/i.test(
+    error.message,
+  );
+}
+
+/**
+ * Why a code file didn't load:
+ * - "offline": the browser is offline, or Konro can't be reached. A reload would only show the
+ *   browser's own error page, so the app stays and tries again when the connection is back.
+ * - "new-build": Konro was upgraded (the server has another build), or it can't say (a login
+ *   proxy's redirect): only loading the whole page gets the new files.
+ * - "same-build": the server still has this build, so the file is there: loading it again works.
+ */
+export type ChunkFailureCause = "offline" | "new-build" | "same-build";
+
+export interface ChunkCheckDeps {
+  online: () => boolean;
+  fetch: typeof fetch;
+}
+
+const chunkCheckDeps: ChunkCheckDeps = {
+  online: () => typeof navigator === "undefined" || navigator.onLine !== false,
+  fetch: (...args) => globalThis.fetch(...args),
+};
+
+/** Asks the server which build it has (HEAD of the start page, no body) when it must. */
+export async function chunkFailureCause(deps: ChunkCheckDeps = chunkCheckDeps): Promise<ChunkFailureCause> {
+  if (!deps.online()) return "offline";
+  if (buildChanged()) return "new-build";
+  let response: Response;
+  try {
+    response = await deps.fetch("/", { method: "HEAD", cache: "no-store", credentials: "same-origin", redirect: "manual" });
+  } catch {
+    return "offline";
+  }
+  const id = response.type === "opaqueredirect" ? null : response.headers.get(BUILD_HEADER);
+  noteServerBuild(id);
+  const mine = loadedBuildId();
+  return id !== null && mine !== null && id === mine ? "same-build" : "new-build";
+}
+
+/** True when Konro answers at all (HEAD of the start page): the browser can reach it again. */
+export async function serverAnswers(deps: ChunkCheckDeps = chunkCheckDeps): Promise<boolean> {
+  if (!deps.online()) return false;
+  try {
+    await deps.fetch("/", { method: "HEAD", cache: "no-store", credentials: "same-origin", redirect: "manual" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reload the page once when a code file is missing, then give up so it never loops.
+ * Returns true when a reload was started.
+ */
+export function reloadOnceForMissingChunk(
+  storage: Pick<Storage, "getItem" | "setItem"> | null,
+  reload: () => void,
+): boolean {
+  const marker = loadedBuildId() ?? "unknown";
+  try {
+    if (!storage || storage.getItem(CHUNK_RELOAD_KEY) === marker) return false;
+    storage.setItem(CHUNK_RELOAD_KEY, marker);
+  } catch {
+    return false;
+  }
+  reload();
+  return true;
+}
