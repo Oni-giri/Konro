@@ -89,3 +89,47 @@ def test_vps_compose_and_license_files_present() -> None:
     assert "KONRO_MASTER_KEY" in vps_doc
     assert "Tailscale" in vps_doc
     assert "Rollback" in vps_doc
+
+
+def _vps_block_after(marker: str) -> str:
+    """The first ```bash block in docs/vps.md after `marker`, unindented."""
+    text = (REPO_ROOT / "docs" / "vps.md").read_text(encoding="utf-8")
+    after = text[text.index(marker):]
+    start = after.index("```bash\n") + len("```bash\n")
+    indent = len(after[:start].splitlines()[-1]) - len("```bash")
+    return "\n".join(line[indent:] for line in after[start:after.index("```", start)].splitlines()) + "\n"
+
+
+def test_going_back_to_act_ci_renames_the_settings_as_konro_used_them(tmp_path: Path) -> None:
+    # Act-CI reads only ACT_CI_*: the rollback step of docs/vps.md must give it each value Konro
+    # used, so it keeps the admin password, the Docker-in-jobs setting and the master key.
+    import subprocess
+
+    step = _vps_block_after("**Back to Act-CI**")
+    (tmp_path / ".env").write_text(
+        "# Konro\n"
+        "KONRO_LISTEN_HOST=100.64.1.2\n"
+        "ACT_CI_ADMIN_PASSWORD=old-password\n"
+        "KONRO_ADMIN_PASSWORD=new-pass=word\n"
+        "KONRO_ALLOW_DIND_JOBS=0\n"
+        "KONRO_MASTER_KEY=k3y-0123456789abcdef\n"
+        "ACT_CI_CONCURRENT_JOBS=2\n"
+        "KONRO_CONCURRENT_JOBS=\n"
+        "KONRO_CACHE_MAX_MB=''\n"
+        "  KONRO_ARTIFACTS_DAYS=3\n"
+        "# KONRO_IMAGE=ghcr.io/oni-giri/act-ci:0.4.1\n",
+        encoding="utf-8",
+    )
+    done = subprocess.run(["sh", "-c", step], cwd=tmp_path, capture_output=True, text=True)
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", "")  # the final grep finds nothing
+    assert (tmp_path / ".env").read_text(encoding="utf-8").splitlines() == [
+        "# Konro",
+        "ACT_CI_LISTEN_HOST=100.64.1.2",
+        "ACT_CI_ADMIN_PASSWORD=new-pass=word",
+        "ACT_CI_ALLOW_DIND_JOBS=0",
+        "ACT_CI_MASTER_KEY=k3y-0123456789abcdef",
+        "ACT_CI_CONCURRENT_JOBS=2",
+        "  ACT_CI_ARTIFACTS_DAYS=3",
+        "# KONRO_IMAGE=ghcr.io/oni-giri/act-ci:0.4.1",
+    ]
+    assert (tmp_path / ".env.konro").read_text(encoding="utf-8").startswith("# Konro\nKONRO_LISTEN_HOST=")
