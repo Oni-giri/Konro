@@ -205,10 +205,15 @@ def _toggle(page: Any, step_id: str, job: str = "build") -> Any:
     return _step(page, step_id, job).get_by_role("button").first
 
 
-def _wait_for_other_run(page: Any) -> str:
-    """The id of the run the page goes to next (not the one it shows)."""
-    current = page.url
-    page.wait_for_url(lambda url: url != current and re.search(r"/runs/run_[0-9a-f]+$", url) is not None)
+def _click_to_other_run(page: Any, target: Any) -> str:
+    """Clicks `target` and returns the id of the run the page goes to (not the one it showed).
+
+    The address is read before the click: on a slow machine, click() can return after the app
+    has already gone to the new run, and an address read then would be the new run's.
+    """
+    before = page.url
+    target.click()
+    page.wait_for_url(lambda url: url != before and re.search(r"/runs/run_[0-9a-f]+$", url) is not None)
     return page.url.rsplit("/", 1)[1]
 
 
@@ -404,8 +409,7 @@ def test_run_workflow_dialog_and_the_r_shortcut(site: Seeded, open_page: Any) ->
     dialog.get_by_label("Only this job (optional)").fill("lint")
     dialog.get_by_role("switch", name="Seal logs from viewer tokens").click()
     before = {r["id"] for r in site.db.list_runs(limit=500)}
-    dialog.get_by_role("button", name="Queue run").click()
-    new_id = _wait_for_other_run(page)
+    new_id = _click_to_other_run(page, dialog.get_by_role("button", name="Queue run"))
     assert new_id not in before
     row = site.run(new_id)
     assert (row["repo_name"], row["requested_ref"], row["event_name"], row["workflow_path"],
@@ -822,8 +826,7 @@ def test_rerun_commit_keeps_the_settings_and_never_the_overlay(site: Seeded, ope
     site.db.set_run_commit_sha(source, SHA)
     site.db.finish_run(source, status="passed", exit_code=0)
     page, _ = open_page(f"{site.url}/runs/{source}", wait=re.compile("^alpha"))
-    page.get_by_role("button", name="Re-run commit").click()
-    new_id = _wait_for_other_run(page)
+    new_id = _click_to_other_run(page, page.get_by_role("button", name="Re-run commit"))
     assert new_id != source
     row = site.run(new_id)
     assert (row["requested_ref"], bool(row["is_private"]), row["run_group"], row["event_name"],
@@ -840,8 +843,7 @@ def test_rerun_failed_jobs_goes_to_the_new_run(site: Seeded, open_page: Any) -> 
     site.step(run_id, "unit", "1", "Unit", "failed", "boom\n")
     site.db.finish_run(run_id, status="failed", exit_code=1)
     page, _ = open_page(f"{site.url}/runs/{run_id}", wait=re.compile("^alpha"))
-    page.get_by_role("button", name="Rerun failed jobs").click()
-    new_id = _wait_for_other_run(page)
+    new_id = _click_to_other_run(page, page.get_by_role("button", name="Rerun failed jobs"))
     assert new_id != run_id
     page.get_by_text("Partial — reruns failed jobs of run").wait_for()
     assert page.get_by_role("link", name=run_id).first.get_attribute("href") == f"/runs/{run_id}"
@@ -1040,8 +1042,7 @@ def test_reused_run_offers_run_again(site: Seeded, open_page: Any) -> None:
     page, _ = open_page(f"{site.url}/runs/{site.ids['reused']}", wait=re.compile("^beta"))
     page.get_by_text("Reused result: nothing ran").wait_for()
     assert page.get_by_role("link", name=site.ids["passed"]).first.get_attribute("href") == f"/runs/{site.ids['passed']}"
-    page.get_by_role("button", name="Run again").click()
-    new_id = _wait_for_other_run(page)
+    new_id = _click_to_other_run(page, page.get_by_role("button", name="Run again"))
     assert new_id != site.ids["reused"]
     assert site.run(new_id)["skip_reuse"] == 1
     site.db.finish_run(new_id, status="cancelled")
