@@ -7,7 +7,9 @@ name first, then the old one, then the code's own default), or be in that file's
 below with the reason. Each setting the code reads is in the table or in `NOT_DOCUMENTED`.
 Each value a file sets itself (paths, sidecar sockets, budgets) is pinned exactly, no slot may be
 the host's Docker, no service may mount the host's sockets, `web` is published only at the address
-it's told it's on, and the table's Default column must match both the files and the code.
+it's told it's on, and the table's Default column must match both the files and the code. Each
+file may use only the Compose keys it's known to use, so nothing (env_file, include, extends…)
+brings in settings or mounts from outside the file, where these checks can't see them.
 """
 
 from __future__ import annotations
@@ -88,9 +90,36 @@ PUBLISHED_HOST = "${KONRO_LISTEN_HOST:-${ACT_CI_LISTEN_HOST:-127.0.0.1}}"
 # so Konro asks for the admin password whenever it's published outside loopback.
 WEB_PORTS = [PUBLISHED_HOST + ":${KONRO_LISTEN_PORT:-${ACT_CI_LISTEN_PORT:-8755}}:8080"]
 
-# What a top-level volume may set: anything else (driver_opts, another driver, external) could
-# make it the host's own folder or socket.
+# What a top-level volume or network may set: anything else (driver_opts, another driver, external)
+# could make it the host's own folder, socket or network.
 PLAIN_VOLUME_KEYS = {"name", "labels"}
+
+# The only keys the three files may use, at the top and in a service: the ones they use today.
+# Everything this file checks reads the file alone, so a key that brings in settings, mounts or
+# services from elsewhere would get past every check. A new key goes here on purpose, after
+# checking it can't, and never one of NEVER_ALLOWED.
+TOP_LEVEL_KEYS = {"services", "volumes", "networks", "x-dind-sidecar"}
+SERVICE_KEYS = {
+    "build", "command", "depends_on", "entrypoint", "environment", "image", "init", "networks",
+    "ports", "privileged", "profiles", "restart", "stop_grace_period", "volumes",
+}
+NEVER_ALLOWED = {
+    "include": "adds the services, volumes and settings of other Compose files",
+    "extends": "copies a service, from another file or this one, with its mounts and settings",
+    "env_file": "hands web every line of another file, KONRO_DOCKER_HOST included",
+    "label_file": "reads a file from the host",
+    "secrets": "bind-mounts host files",
+    "configs": "bind-mounts host files",
+    "volumes_from": "takes another container's mounts",
+    "devices": "hands the container host devices",
+    "use_api_socket": "mounts the host's Docker socket",
+    "develop": "syncs host folders into the container",
+    "network_mode": "can put the container on the host's network",
+    "models": "brings in a model runner from the host's Docker",
+    "provider": "lets a host plugin create the service",
+}
+# A service's build may only be this checkout, with nothing else from the host (contexts, secrets, ssh).
+BUILD = "."
 
 # Act-CI 0.4.1 (the published image the VPS file pins, and the multi-slot file can run) reads
 # these with no fall-back for an empty value: int("") crashes, and an empty ENABLE_WORKER or
@@ -350,6 +379,35 @@ def test_compose_defaults_match_the_code(compose_file, monkeypatch):
     differ = {f for f in fields - set(expected) if getattr(plain, f) != getattr(composed, f)}
     assert differ == set(), "set by the Compose file: pin it in EXPECTED_COMPOSE_VALUES, or use the code's default"
     assert artifact_server_requested() == plain_artifact_server  # read outside Settings
+
+
+def test_no_allowed_key_brings_in_anything_from_outside():
+    assert TOP_LEVEL_KEYS & set(NEVER_ALLOWED) == set()
+    assert SERVICE_KEYS & set(NEVER_ALLOWED) == set()
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_each_file_uses_only_the_keys_it_is_known_to_use(compose_file):
+    # env_file, include, extends (from any file) and the rest of NEVER_ALLOWED would bring
+    # settings or mounts in from outside the file, where no check here can see them.
+    data = compose_data(compose_file)
+    assert set(data) <= TOP_LEVEL_KEYS, (
+        f"{compose_file}: top-level {sorted(set(data) - TOP_LEVEL_KEYS)} isn't in TOP_LEVEL_KEYS"
+    )
+    for name, spec in (data.get("networks") or {}).items():
+        assert set(spec or {}) <= PLAIN_VOLUME_KEYS, f"{compose_file}: network {name} sets {sorted(spec)}"
+    for name, service in data["services"].items():
+        assert set(service) <= SERVICE_KEYS, (
+            f"{compose_file}: {name} uses {sorted(set(service) - SERVICE_KEYS)}, not in SERVICE_KEYS"
+        )
+        assert service.get("build", BUILD) == BUILD, f"{compose_file}: {name} builds from {service['build']!r}"
+        assert isinstance(service.get("environment", {}), dict), f"{compose_file}: {name}'s environment isn't a mapping"
+        if service.get("privileged"):
+            # A privileged container owns the host; only the Docker-in-Docker sidecars need it.
+            image = str(service.get("image", ""))
+            assert image.startswith("docker:") and "-dind@sha256:" in image, (
+                f"{compose_file}: {name} is privileged but isn't a pinned Docker-in-Docker sidecar"
+            )
 
 
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES)

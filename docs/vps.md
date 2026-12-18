@@ -11,7 +11,7 @@
 - [Update Konro](#update-konro)
 - [Upgrade from Act-CI](#upgrade-from-act-ci)
 - [Roll back an update](#roll-back-an-update)
-- [Run a run's jobs in parallel](#run-a-runs-jobs-in-parallel)
+- [Change a setting](#change-a-setting)
 - [How Compose combines the two setting names](#how-compose-combines-the-two-setting-names)
 
 This guide covers a standalone Linux VPS or home server with Docker Compose: installing, remote access, backups, updates and rollback.
@@ -76,7 +76,7 @@ This builds Konro on the server from a clone of the repository, with [`docker-co
    ```
 4. [Back up the master key](#back-up-konro), which Konro made when it first started.
 
-Then [open Konro](#allow-remote-access) and [run your first workflow](../README.md#run-your-first-workflow). Every setting in the [configuration reference](configuration.md#environment-variables) can go in `.env`, except the few the Compose file sets itself (listed under the table). To change something in the Compose file itself, such as an extra mount, put the change in a `docker-compose.override.yml` next to it rather than editing `docker-compose.yml`: Compose reads that file whenever you don't pass `-f`, and [updates](#update-a-source-build) leave it alone. The address and port are the exception: set them with `KONRO_LISTEN_HOST` and `KONRO_LISTEN_PORT` in `.env`, as [Publish on another address](#publish-on-another-address) explains.
+Then [open Konro](#allow-remote-access) and [run your first workflow](../README.md#run-your-first-workflow). To change a setting later, see [Change a setting](#change-a-setting). To change something in the Compose file itself, such as an extra mount, put the change in a `docker-compose.override.yml` next to it rather than editing `docker-compose.yml`: Compose reads that file whenever you don't pass `-f`, and [updates](#update-a-source-build) leave it alone. The address and port are the exception: set them with `KONRO_LISTEN_HOST` and `KONRO_LISTEN_PORT` in `.env`, as [Publish on another address](#publish-on-another-address) explains.
 
 ## Install with the published image
 
@@ -125,14 +125,11 @@ This uses the published multi-arch image (`linux/amd64` and `linux/arm64`) with 
 
 `KONRO_ALLOW_DIND_JOBS` defaults to `0` in `docker-compose.vps.yml` and `docker-compose.multi.yml`. Versions up to 0.2.1 set it to `1`, so check this when you update. If a repository needs Docker in its jobs, set `KONRO_ALLOW_DIND_JOBS=1` in `.env`, then turn on **Allow Docker inside workflow jobs** for that repository only. Every other repository keeps it off.
 
-Every setting in the [configuration reference](configuration.md#environment-variables) can go in `.env`, except the few the Compose file sets itself (listed under the table). See [how Compose combines the two setting names](#how-compose-combines-the-two-setting-names) for the `KONRO_*` and older `ACT_CI_*` names.
+To change a setting later, see [Change a setting](#change-a-setting), and [how Compose combines the two setting names](#how-compose-combines-the-two-setting-names) for the `KONRO_*` and older `ACT_CI_*` names.
 
 ## Allow remote access
 
-First set an admin password. Put `KONRO_ADMIN_PASSWORD=…` (a long random value) in the `.env` file next to your Compose file, keep the file private with `chmod 600 .env`, and restart `web` so it reads it:
-
-- **Built from source**, in your clone: `docker compose -p act-ci up -d`
-- **Published image**, in `~/konro`: `docker compose -p act-ci -f docker-compose.vps.yml up -d`
+First set an admin password: `KONRO_ADMIN_PASSWORD=…`, a long random value, in `.env` (keep the file private with `chmod 600 .env`), then restart as in [Change a setting](#change-a-setting).
 
 To open Konro from another computer before remote access is set up, use an SSH tunnel: `ssh -L 8755:127.0.0.1:8755 <server>`, then open <http://127.0.0.1:8755> on your computer.
 
@@ -162,12 +159,7 @@ ci.example.internal {
 
 ### Publish on another address
 
-To publish Konro on another address, such as the server's Tailscale IP or `0.0.0.0` for every interface, set `KONRO_LISTEN_HOST` to it in `.env`, keep `KONRO_ADMIN_PASSWORD` set there, and restart:
-
-- **Built from source**, in your clone: `docker compose -p act-ci up -d`
-- **Published image**, in `~/konro`: `docker compose -p act-ci -f docker-compose.vps.yml up -d`
-
-`KONRO_LISTEN_PORT` changes the port the same way. Konro refuses to start without an admin password when `KONRO_LISTEN_HOST` is outside loopback.
+To publish Konro on another address, such as the server's Tailscale IP or `0.0.0.0` for every interface, set `KONRO_LISTEN_HOST` to it in `.env`, keep `KONRO_ADMIN_PASSWORD` set there, and restart as in [Change a setting](#change-a-setting). `KONRO_LISTEN_PORT` changes the port the same way. Konro refuses to start without an admin password when `KONRO_LISTEN_HOST` is outside loopback.
 
 Change the address and port only with these two settings, not with `ports` in a `docker-compose.override.yml`: Compose adds an override's ports to the file's own `127.0.0.1:8755` instead of replacing them, and Konro learns the address only from `KONRO_LISTEN_HOST`, so it would start on the extra address without asking for a password.
 
@@ -335,7 +327,7 @@ docker compose -p act-ci exec -T web sh -ec '
 ### Before you update
 
 1. **Check for active runs.** [Drain mode](queue.md#drain-before-a-restart) stops new runs from starting and tells you when it's safe to restart. Or check by hand:
-   - Open **Runs** in the web UI and select **Running**, or query the API:
+   - Open **Runs** in the web UI and select **Running**, or query the API with an [API token](repositories.md#api-tokens) (operator or viewer) in `KONRO_TOKEN`, set as in the [REST API guide](api.md):
      ```bash
      curl -fsS -H "Authorization: Bearer $KONRO_TOKEN" \
        "http://127.0.0.1:8755/api/v1/runs?status=running"
@@ -440,8 +432,8 @@ Konro was called Act-CI until 0.4.1. An existing installation keeps its names: t
      ```
      The copy is made in the container's temporary folder and deleted once it's sent. This also works on 0.4.0 and 0.4.1, if you'd rather have a plain copy.
 
-   Then check `.env` (step 3 there): Konro's Compose files pass on settings Act-CI's ignored, such as `PRUNE_UNTIL`, `ENABLE_WORKER`, `GITHUB_POLL_SECONDS`, `METRICS_SAMPLE_INTERVAL_SECONDS`, `RUN_WAIT_MAX_SECONDS`, `RUN_WAIT_MAX_WAITERS`, `ARTIFACT_SERVER`, `RAM_BUDGET_MB`, `CPU_BUDGET`, `DEFAULT_RUN_RAM_MB`, `DEFAULT_RUN_CPUS`, `MAX_SKIP_WAIT_SECONDS` and `DEFAULT_RUNNER_IMAGE`, and in `docker-compose.yml` the master key and CSRF secret. `RAM_BUDGET_MB` needs `CPU_BUDGET`, and `DEFAULT_RUN_RAM_MB` and `DEFAULT_RUN_CPUS` must fit within them, or `web` won't start.
-2. Keep the same project name (`-p act-ci`, or whatever yours is), volumes and `.env`, including the password, CSRF secret and master key values. Both setting prefixes work in Konro, so rename settings to `KONRO_*` only after the upgrade works, keeping the values identical.
+   Then check `.env` as in [Before you update](#before-you-update) step 3: Konro's Compose files pass on settings that Act-CI's ignored.
+2. Keep the same project name (`-p act-ci`, or whatever yours is), volumes and `.env`, including the password, CSRF secret and master key values. Keep the `ACT_CI_*` names too while you may still go back: Konro reads both prefixes, but Act-CI reads only `ACT_CI_*`. A setting you rename to `KONRO_*`, or add under that name, as these guides write them, would be lost to Act-CI, so going back renames them first (step 5).
 3. Get Konro, depending on how you run Act-CI:
    - **Act-CI built from source:** in your clone, follow [Update a source build](#update-a-source-build) from its step 2. Note the tag or commit you're on first (`git describe --tags`, such as `v0.4.1`): that's your way back.
    - **Act-CI from the published image:** no Konro image is published yet, so build Konro from source next to it. Clone the repository into a new folder, copy your `.env` into it without its image pin, and start it under the same project name, so it uses the same volumes. **Leave your Act-CI folder as it is**: it's your way back (step 5).
@@ -451,17 +443,19 @@ Konro was called Act-CI until 0.4.1. An existing installation keeps its names: t
      git clone https://github.com/Oni-giri/Konro.git ~/konro-src
      touch ~/konro-src/.env && chmod 600 ~/konro-src/.env
      grep -Ev '^[[:space:]]*(KONRO|ACT_CI)_IMAGE=' ~/act-ci/.env > ~/konro-src/.env
+     grep -Eq '^[[:space:]]*(KONRO|ACT_CI)_ALLOW_DIND_JOBS=[^[:space:]]' ~/konro-src/.env \
+       || echo 'KONRO_ALLOW_DIND_JOBS=0' >> ~/konro-src/.env
      cd ~/konro-src
      docker compose -p act-ci up -d --build
      curl -fsS http://127.0.0.1:8755/healthz
      docker compose -p act-ci exec -T web konro --version
      ```
-     The `grep` copies every line except `KONRO_IMAGE` and `ACT_CI_IMAGE`, the published image's pin: a source build doesn't use it, and `docker-compose.multi.yml` would run that Act-CI image instead of your build. The last line prints `Konro …` (Act-CI has no `konro` command). `docker-compose.yml` lets you allow Docker inside workflow jobs (the per-repository switch) unless `.env` says `KONRO_ALLOW_DIND_JOBS=0` (or `ACT_CI_ALLOW_DIND_JOBS=0`), so add that line unless a repository you fully trust needs Docker in its jobs. If you changed your Act-CI Compose file, carry the changes over: a different address or port as `KONRO_LISTEN_HOST` and `KONRO_LISTEN_PORT` in `~/konro-src/.env` (not as `ports` in an override file, see [Publish on another address](#publish-on-another-address)), and anything else, such as extra mounts, in a `docker-compose.override.yml` in `~/konro-src`. From now on, use the source-build commands in this guide.
+     The first `grep` copies every line except `KONRO_IMAGE` and `ACT_CI_IMAGE`, the published image's pin: a source build doesn't use it, and `docker-compose.multi.yml` would run that Act-CI image instead of your build. The next line turns Docker inside workflow jobs off before Konro first starts, unless `.env` already sets it: the published file's default is off, but `docker-compose.yml` lets you allow it (the per-repository switch) unless `.env` says `0`. Set it to `1` only if a repository you fully trust needs Docker in its jobs. The last line prints `Konro …` (Act-CI has no `konro` command). If you changed your Act-CI Compose file, carry the changes over: a different address or port as `KONRO_LISTEN_HOST` and `KONRO_LISTEN_PORT` in `~/konro-src/.env` (not as `ports` in an override file, see [Publish on another address](#publish-on-another-address)), and anything else, such as extra mounts, in a `docker-compose.override.yml` in `~/konro-src`. From now on, use the source-build commands in this guide.
    - **Once a Konro image is published**, Act-CI published-image installs can instead follow [Update the published image](#update-the-published-image): replace the Compose file, keeping your local changes, set the image, then check what runs.
 4. Reload any open admin tab: the pages change from the old server-rendered ones to Konro's.
 5. **To go back to Act-CI**, drain, then start your Act-CI install again:
-   - If it was built from source, follow [Roll back an update](#roll-back-an-update) with the tag or commit you noted. From Act-CI 0.3.0 or older, its step 3 puts the backup from step 1 back.
-   - If it ran the published image and you moved to a source build, start it again from its own folder, which you left as it was. It recreates `web` and the other services from Act-CI's Compose file and image, on the same volumes. From Act-CI 0.3.0 or older, put the backup from step 1 back first, before Act-CI starts on the upgraded database: stop Konro's `web` (**Built from source**, in `~/konro-src`: `docker compose -p act-ci stop web`), then, in your Act-CI folder, copy the backup in with the published-image command of step 3 of [Roll back an update](#roll-back-an-update). Then start Act-CI:
+   - If it was built from source, follow [Roll back an update](#roll-back-an-update) with the tag or commit you noted. Its step 2 renames the `KONRO_*` settings in `.env` back to `ACT_CI_*` before Act-CI starts. From Act-CI 0.3.0 or older, its step 3 puts the backup from step 1 back.
+   - If it ran the published image and you moved to a source build, start it again from its own folder, which you left as it was. Its `.env` is the one Act-CI used, with the `ACT_CI_*` names it reads: a setting you changed or added since only in `~/konro-src/.env`, such as a new admin password, isn't in it, so copy it over under its `ACT_CI_*` name. It recreates `web` and the other services from Act-CI's Compose file and image, on the same volumes. From Act-CI 0.3.0 or older, put the backup from step 1 back first, before Act-CI starts on the upgraded database: stop Konro's `web` (**Built from source**, in `~/konro-src`: `docker compose -p act-ci stop web`), then, in your Act-CI folder, copy the backup in with the published-image command of step 3 of [Roll back an update](#roll-back-an-update). Then start Act-CI:
 
      **Published image**, in your Act-CI folder:
      ```bash
@@ -485,7 +479,22 @@ If an update misbehaves, wait for active runs to finish. Rollback to a version w
      git checkout <the commit you noted>
      docker compose -p act-ci build
      ```
-   - Published image: restore the Compose file and `.env` you saved, with the previous image pin and key values:
+     **Back to Act-CI**, which is the case if `grep -c KONRO_ docker-compose.yml` now prints `0` (every tag up to `v0.4.1`): Act-CI reads only `ACT_CI_*` settings, so rename the `KONRO_*` lines in `.env` back first. Otherwise Act-CI starts without the admin password, master key or `ALLOW_DIND_JOBS=0` you set under the new name: its `docker-compose.yml` turns Docker inside jobs back on, and with `docker-compose.multi.yml` a master key kept only in `.env` is lost: Act-CI makes a new one that can't read your saved secrets. This keeps a copy as `.env.konro`, then writes each `KONRO_X` line as `ACT_CI_X`, in place of any `ACT_CI_X` line, as Konro used them (an empty `KONRO_X` line is dropped instead, as Konro used `ACT_CI_X` then):
+     ```bash
+     cp .env .env.konro
+     awk '{ name = ""; konro = 0; legacy = 0; blank = 0; eq = index($0, "=")
+       if (eq) { name = substr($0, 1, eq - 1); sub(/^[[:space:]]*(export[[:space:]]+)?/, "", name)
+         konro = sub(/^KONRO_/, "", name); if (!konro) legacy = sub(/^ACT_CI_/, "", name)
+         blank = substr($0, eq + 1) ~ /^[[:space:]]*("[[:space:]]*"|\047[[:space:]]*\047)?[[:space:]]*$/ } }
+       NR == FNR { if (konro && !blank) given[name] = 1; next }
+       konro && !(name in given) { next }
+       legacy && (name in given) { next }
+       konro { sub(/KONRO_/, "ACT_CI_") }
+       { print }' .env.konro .env.konro > .env
+     grep -nE '^[[:space:]]*(export[[:space:]]+)?KONRO_' .env
+     ```
+     The last line must print nothing. `.env.konro` holds the same secrets as `.env`, and Act-CI's `.gitignore` lists neither, so don't commit them.
+   - Published image: restore the Compose file and `.env` you saved, with the previous image pin and key values, under the names the previous version reads. Redo any setting you changed since the update, under its `ACT_CI_*` name if the previous version is Act-CI (its Compose file has no `KONRO_`):
      ```bash
      cp docker-compose.vps.yml.before-update docker-compose.vps.yml
      cp .env.before-update .env
@@ -534,27 +543,17 @@ If an update misbehaves, wait for active runs to finish. Rollback to a version w
 
 The next [source-build update](#update-a-source-build) starts with `git switch main`, which takes the clone off the commit you rolled back to.
 
-## Run a run's jobs in parallel
+## Change a setting
 
-By default, `act` runs a run's jobs one after another (`KONRO_CONCURRENT_JOBS=1`). On a server with idle cores, a higher value can make runs faster, but each job that runs at the same time needs its own RAM. Measure first, as [Parallel jobs](queue.md#parallel-jobs) explains. Without `KONRO_RAM_BUDGET_MB` and `KONRO_CPU_BUDGET`, peaks are sampled and can miss short spikes, so also watch `free -m` on the server during a run.
+Every setting in the [configuration reference](configuration.md#environment-variables) can go in the `.env` file next to your Compose file, except the few the Compose file sets itself (listed under the table). Check for active runs first ([Before you update](#before-you-update) step 1), as a restart fails them. Then change the line in `.env` and restart, so Konro reads it:
 
-To change it, add the value to `.env`, then restart `web` (check for active runs first, see [Before you update](#before-you-update)):
+- **Built from source**, in your clone: `docker compose -p act-ci up -d`
+- **Published image**, in `~/konro`: `docker compose -p act-ci -f docker-compose.vps.yml up -d`
 
-- Built from source, in your clone:
-  ```bash
-  echo 'KONRO_CONCURRENT_JOBS=2' >> .env
-  docker compose -p act-ci up -d web
-  ```
-- Published image, in `~/konro`:
-  ```bash
-  echo 'KONRO_CONCURRENT_JOBS=2' >> .env
-  docker compose -p act-ci -f docker-compose.vps.yml up -d web
-  ```
-
-Run the same workflow again and compare the duration and peak RAM. Keep the new value only if runs are faster and none ran out of memory; otherwise remove the line and restart `web` again.
+Some settings need more than that: measure before raising `KONRO_CONCURRENT_JOBS`, as [Parallel jobs](queue.md#parallel-jobs) explains, and change the address and port as [Publish on another address](#publish-on-another-address) explains.
 
 ## How Compose combines the two setting names
 
 For host-side settings such as `KONRO_IMAGE`, `KONRO_LISTEN_HOST` and `KONRO_LISTEN_PORT`, Compose uses the first nonempty value from `KONRO_*`, then `ACT_CI_*`, then the file's default. Use an empty value or remove the line to fall back. Compose treats a quoted whitespace-only value as set. Use empty values for Compose settings and use `0` when you intend to turn a numeric option off.
 
-For the admin password, master key and CSRF secret, the container receives both spellings. Konro ignores whitespace-only values and uses a nonblank `KONRO_*` value ahead of its corresponding `ACT_CI_*` value. The pre-Konro image reads only the legacy names. The VPS and multi-slot files pass new settings through to that image and refuse to start it if the two names would produce different credentials. When rolling back, keep one spelling or give both the same existing value.
+For the admin password, master key and CSRF secret, the container receives both spellings. Konro ignores whitespace-only values and uses a nonblank `KONRO_*` value ahead of its corresponding `ACT_CI_*` value. The pre-Konro image reads only the legacy names. The VPS and multi-slot files pass new settings through to that image and refuse to start it if the two names would produce different credentials. Act-CI reads only the `ACT_CI_*` names: when going back to it, keep that spelling, or give both names the same value ([Roll back an update](#roll-back-an-update) step 2 renames them).
