@@ -34,7 +34,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Verify package version consistency and tag match
@@ -69,7 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install Konro and test dependencies
@@ -96,7 +96,7 @@ jobs:
       UI_SCREENSHOTS_DIR: /tmp/konro-ui-screenshots
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install pinned nektos/act v0.2.98
@@ -251,7 +251,7 @@ jobs:
         with:
           repository: getumbrel/umbrel-apps
           path: umbrel-lint
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install Umbrel Compose validation dependency
