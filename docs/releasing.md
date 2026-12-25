@@ -1,3 +1,5 @@
+[Konro](../README.md) / [Documentation](README.md)
+
 # Releasing Konro
 
 ## Before tagging
@@ -14,4 +16,6 @@ For the follow-up in the Umbrel store, update the display name to **Konro**, the
 
 Act-CI is now **Konro**, a self-hosted service for running GitHub Actions workflows with nektos/act. Use `konro` and `KONRO_*` for new installations. Existing `act-ci` commands and `ACT_CI_*` settings keep working. Existing repositories, credentials, bearer tokens, API and MCP tools carry forward with the same data directory and keys. The MCP server now identifies itself as `konro`.
 
-For standalone installations, keep the same Compose project name and volumes. Drain active runs and save a database backup and its master key before switching to the published Konro image. Follow the [upgrade and rollback instructions](vps.md#4-updates).
+For standalone installations, keep the same Compose project name and volumes. Drain active runs and save a database backup and its master key before switching to the published Konro image. Follow the [upgrade and rollback instructions](vps.md#upgrade-from-act-ci).
+
+The Compose files now pass every documented setting on to Konro, so some settings in `.env` (or in the shell that runs Compose) that Act-CI 0.4.1's files ignored take effect after the update, and a few of them stop `web` from starting if they don't fit together. Check `.env` against the list in [Before you update](vps.md#before-you-update) first.

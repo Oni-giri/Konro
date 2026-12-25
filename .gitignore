@@ -17,7 +17,17 @@ htmlcov/
 *.db-shm
 *.db-wal
 master.key
+# Compose settings with the admin password and keys, and their .before-update copies
+.env
+.env.*
+!.env.example
 .DS_Store
 .dsh-write-probe
 docs/agents/
 .scratch-store/
+
+# React app: dependencies and build output (the Docker image builds it)
+frontend/node_modules/
+frontend/dist/
+src/act_ci/static/app/
+frontend/*.tsbuildinfo

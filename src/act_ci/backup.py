@@ -521,7 +521,8 @@ def _read_archive(
     except (tarfile.TarError, OSError, EOFError, zlib.error):
         raise BackupError(
             f"{archive} isn't a Konro backup (not a .tar.gz file). To restore a database "
-            "copied by hand, follow the manual steps in docs/vps.md."
+            "copied by hand, follow the manual steps in "
+            "https://github.com/Oni-giri/Konro/blob/main/docs/vps.md#roll-back-an-update"
         ) from None
     try:
         with tar:

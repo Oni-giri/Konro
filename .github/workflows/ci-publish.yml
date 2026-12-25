@@ -79,11 +79,21 @@ jobs:
       - name: Run Level 1 suite
         run: pytest -m "not docker" -v
 
+  frontend:
+    name: "Frontend"
+    needs: release-guard
+    if: inputs.only_level4 != 'true'
+    uses: ./.github/workflows/frontend.yml
+
   level2-and-level3-tests:
     name: "Level 2 & 3: Real DinD Runner + Compose Stack Smoke Tests"
     if: inputs.only_level4 != 'true'
     runs-on: ubuntu-latest
-    needs: level1-tests
+    # frontend: the screenshot step serves the frontend job's build.
+    needs: [level1-tests, frontend]
+    env:
+      # Where the screenshot step writes and the upload step reads: set here only.
+      UI_SCREENSHOTS_DIR: /tmp/konro-ui-screenshots
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -140,22 +150,28 @@ jobs:
         run: docker rm -f -v actci-test-dind actci-test-dind-2 || true
       - name: Run Level 3 Docker Compose stack smoke test
         run: python3 scripts/level3_smoke_test.py
+      - name: Get the frontend build for the screenshots
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
       - name: Capture Omakase UI screenshots for visual verification
         run: |
           python3 -m pip install playwright
           python3 -m playwright install --with-deps chromium
-          python3 scripts/capture_ui_screenshots.py
+          python3 scripts/capture_ui_screenshots.py --out "$UI_SCREENSHOTS_DIR"
       - name: Upload Omakase UI screenshots
         uses: actions/upload-artifact@v4
         with:
           name: omakase-ui-screenshots
-          path: /tmp/actci-ui-screenshots/*.png
+          path: ${{ env.UI_SCREENSHOTS_DIR }}
+          if-no-files-found: error
 
   publish-multiarch:
     name: "Publish Multi-Arch Image (linux/amd64, linux/arm64)"
     runs-on: ubuntu-latest
     if: github.event_name != 'workflow_dispatch'
-    needs: [release-guard, level1-tests, level2-and-level3-tests]
+    needs: [release-guard, level1-tests, frontend, level2-and-level3-tests]
     permissions:
       contents: read
       packages: write
@@ -217,8 +233,8 @@ jobs:
   level4-umbrel-package-checks:
     name: "Level 4: Umbrel Package Static & Containerized umbrelOS Verification"
     runs-on: ubuntu-latest
-    if: always() && needs.release-guard.result == 'success' && (inputs.only_level4 == 'true' || (needs.level1-tests.result == 'success' && needs.level2-and-level3-tests.result == 'success' && (needs.publish-multiarch.result == 'success' || needs.publish-multiarch.result == 'skipped')))
-    needs: [release-guard, level1-tests, level2-and-level3-tests, publish-multiarch]
+    if: always() && needs.release-guard.result == 'success' && (inputs.only_level4 == 'true' || (needs.level1-tests.result == 'success' && needs.frontend.result == 'success' && needs.level2-and-level3-tests.result == 'success' && (needs.publish-multiarch.result == 'success' || needs.publish-multiarch.result == 'skipped')))
+    needs: [release-guard, level1-tests, frontend, level2-and-level3-tests, publish-multiarch]
     steps:
       - name: Check out Konro verification scripts
         uses: actions/checkout@v4
