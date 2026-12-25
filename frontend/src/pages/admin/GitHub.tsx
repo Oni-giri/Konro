@@ -306,9 +306,13 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
             <span className="act-clip" title={repo.name}>
               {repo.name}
             </span>
-            <span className="act-clip act-adm-mono-sm" title={repo.github_repo ?? undefined}>
-              {repo.github_repo ?? "Not a github.com URL"}
-            </span>
+            {repo.github_repo === null ? (
+              <span className="act-adm-from">Not a github.com URL</span>
+            ) : (
+              <span className="act-clip act-adm-mono-sm" title={repo.github_repo}>
+                {repo.github_repo}
+              </span>
+            )}
           </span>
         </td>
         <td data-label="Automatic runs">
