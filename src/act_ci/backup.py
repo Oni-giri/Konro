@@ -78,6 +78,8 @@ ENCRYPTED_COLUMNS = (
     ("github_settings", "encrypted_read_token"),
     ("github_settings", "encrypted_status_token"),
     ("github_settings", "encrypted_webhook_secret"),
+    ("failure_alert_rules", "encrypted_url"),
+    ("failure_alert_rules", "encrypted_token"),
     ("runs", "encrypted_payload"),
 )
 CLI_ACTOR = "cli"
@@ -663,7 +665,7 @@ def _check_schema(versions: list[int], manifest: dict[str, Any]) -> None:
 
 
 @lru_cache(maxsize=1)
-def _known_schema_objects() -> frozenset[tuple[str, str]]:
+def _known_schema_objects() -> frozenset[tuple[str, str, str]]:
     """The triggers and views this version of Konro creates."""
     from act_ci.db import Database
 
@@ -677,11 +679,13 @@ def _known_schema_objects() -> frozenset[tuple[str, str]]:
             conn.close()
 
 
-def _schema_objects(conn: sqlite3.Connection) -> frozenset[tuple[str, str]]:
+def _schema_objects(conn: sqlite3.Connection) -> frozenset[tuple[str, str, str]]:
+    # The alert trigger is part of the schema. Its name alone cannot establish
+    # that the backup contains the trigger this version creates.
     rows = conn.execute(
-        "SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'view')"
+        "SELECT type, name, sql FROM sqlite_master WHERE type IN ('trigger', 'view')"
     ).fetchall()
-    return frozenset((str(r[0]), str(r[1])) for r in rows)
+    return frozenset((str(r[0]), str(r[1]), str(r[2])) for r in rows)
 
 
 def _check_schema_objects(db_file: Path) -> None:
@@ -695,7 +699,7 @@ def _check_schema_objects(db_file: Path) -> None:
     except sqlite3.DatabaseError as exc:
         raise BackupError(f"The backup's database is damaged ({exc}).") from None
     if extra:
-        kind, name = extra[0]
+        kind, name, _ = extra[0]
         raise BackupError(
             f"The backup's database has a {kind} Konro doesn't make ({name!r}). "
             "Nothing was changed."

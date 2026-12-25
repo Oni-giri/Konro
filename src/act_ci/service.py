@@ -432,6 +432,8 @@ class CiService:
     # ---- Masker Construction ----
 
     def build_masker_for_repo(self, repo_row: dict[str, Any] | None) -> SecretMasker:
+        from act_ci.failure_alerts import secret_values
+
         values: list[str] = []
         if repo_row:
             cred = self.secret_box.decrypt_str(repo_row.get("encrypted_credential") or "")
@@ -439,12 +441,15 @@ class CiService:
                 values.append(cred)
             sec_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
             values.extend(sec_dict.values())
+            values.extend(secret_values(self.db, self.secret_box, repo_row.get("id")))
         values.extend(self._global_git_credential_values())
         values.extend(self._github_secret_values())
         return SecretMasker(values)
 
     def build_global_masker(self) -> SecretMasker:
-        values: list[str] = []
+        from act_ci.failure_alerts import secret_values
+
+        values = secret_values(self.db, self.secret_box)
         for repo_row in self.db.list_repos():
             cred = self.secret_box.decrypt_str(repo_row.get("encrypted_credential") or "")
             if cred:
@@ -1354,6 +1359,12 @@ class CiService:
         self,
         principal: Principal,
         req: TriggerRunRequest,
+        *,
+        push_branch: str = "",
+        push_default_branch: str = "",
+        push_before: str | None = None,
+        schedule_id: int | None = None,
+        in_transaction: Callable[[sqlite3.Connection, dict[str, Any]], None] | None = None,
     ) -> RunPublicView:
         repo_name = req.repo.strip()
         self._require_role(
@@ -1382,7 +1393,11 @@ class CiService:
                 principal, "runs.trigger", "invalid_request:ref", repo_name=repo_name
             )
             raise ValidationApiError(f"Invalid git ref: {ref_reason}")
-        fork_reason = github_store.fork_ref_reason(self.db, int(repo_row["id"]), ref)
+        # A signed push can fast-forward a branch to a former fork head. The runner still
+        # checks that such a commit is a branch head on the Git server before running it.
+        fork_reason = None if push_branch else github_store.fork_ref_reason(
+            self.db, int(repo_row["id"]), ref
+        )
         if fork_reason:
             # It would run fork code as trusted code, with secrets (ACT-3).
             self._audit(
@@ -1467,8 +1482,23 @@ class CiService:
             )
             if cancel_outdated and not run_group:
                 raise ValidationApiError("cancel_outdated requires a non-empty group")
-            if cancel_outdated:
-                may_cancel = self._never_cancel_pr_runs(may_cancel)
+            if push_branch:
+                # Only a verified push supplies this metadata, never a public request with
+                # the same group or event. Each delivery needs its own atomic queue claim.
+                merge_identical = False
+
+                def may_cancel(old: dict[str, Any]) -> bool:
+                    # Deliveries can arrive out of order. When GitHub tells us what
+                    # moved, replace only that previous tip, never its successor.
+                    return (
+                        old.get("push_branch") == push_branch
+                        and old["triggered_by"] == principal.token_name
+                        and old["token_id"] is None
+                        and not old.get("rerun_of_run_id")
+                        and (push_before is None or old["requested_ref"] == push_before)
+                    )
+            elif cancel_outdated:
+                may_cancel = self._never_cancel_github_runs(may_cancel)
             resolved_ram_mb, ram_limit_source, resolved_cpus, cpu_limit_source = (
                 self._resolve_run_limits(
                     repo_row=repo_row,
@@ -1525,6 +1555,10 @@ class CiService:
             job_filter=job_filter,
             skip_reuse=not req.reuse,
             token_id=principal.token_id,
+            push_branch=push_branch,
+            push_default_branch=push_default_branch,
+            schedule_id=schedule_id,
+            in_transaction=in_transaction,
         )
 
         if run_row.get("merged_into_existing"):
@@ -1639,13 +1673,14 @@ class CiService:
 
         return run_group, True, may_cancel, True
 
-    def _never_cancel_pr_runs(
+    def _never_cancel_github_runs(
         self, may_cancel: Callable[[dict[str, Any]], bool] | None
     ) -> Callable[[dict[str, Any]], bool]:
-        """Runs the GitHub integration started for a pull request (ACT-2) are only replaced by
-        that pull request's newer commits, even if a request uses the same group."""
+        """Manual requests can't replace automatic PR or push runs using the same group."""
 
         def allowed(old: dict[str, Any]) -> bool:
+            if old.get("push_branch"):
+                return False
             if github_store.pr_commit_for_run_or_original(self.db, old["id"]) is not None:
                 return False
             return may_cancel is None or may_cancel(old)
@@ -2371,6 +2406,8 @@ class CiService:
             job_filter=row.get("job_filter"),
             skip_reuse=True,
             token_id=principal.token_id,
+            push_branch=row["push_branch"],
+            push_default_branch=row["push_default_branch"],
         )
         self._audit(
             principal,

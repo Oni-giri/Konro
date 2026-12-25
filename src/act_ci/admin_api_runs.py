@@ -154,7 +154,7 @@ def admin_rerun_failed(run_id: str, request: Request) -> AdminRerunFailed:
     )
 
 
-@router.get("/runs/{run_id}/actions", response_model=AdminRunActions)
+@router.get("/runs/{run_id}/actions", response_model=AdminRunActions, response_model_exclude_none=True)
 def admin_run_actions(run_id: str, request: Request) -> AdminRunActions:
     """Whether Re-run commit and Rerun failed jobs apply. Fetched once, and again when the run
     finishes; never polled (finding failed jobs reads the run's steps)."""
@@ -166,6 +166,7 @@ def admin_run_actions(run_id: str, request: Request) -> AdminRunActions:
     fork_pr_run = bool(pr_commit and pr_commit["is_fork"])
     return AdminRunActions(
         can_rerun_commit=not fork_pr_run,
+        rerun_push=True if row["push_branch"] else None,
         rerun_jobs=[] if fork_pr_run else rerun_failed.rerunnable_jobs(svc, row),
     )
 

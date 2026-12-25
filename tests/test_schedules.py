@@ -310,7 +310,7 @@ def test_a_run_that_cant_start_is_recorded_and_not_retried_every_tick(
     app, svc, repo_id = _app(tmp_path)
     row = schedules.create_schedule_admin(svc, repo_id, cron="0 * * * *", ref="main", now=T0)
 
-    def refuse(principal, req):
+    def refuse(principal, req, **kwargs):
         raise ValidationApiError("RAM limit is above the server budget")
 
     monkeypatch.setattr(svc, "trigger_run", refuse)

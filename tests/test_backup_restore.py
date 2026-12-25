@@ -216,6 +216,39 @@ def test_backup_during_writes_restores_to_a_working_database(tmp_path: Path) -> 
     assert len(restored) == 1 and restored[0][0].startswith("ok:")
 
 
+async def test_alert_credentials_and_queue_survive_a_backup(tmp_path: Path) -> None:
+    from act_ci import failure_alerts
+    from act_ci.admin_api_repos_models import AlertUpdate
+    from act_ci.models import TriggerRunRequest
+    from act_ci.ui_routes import ADMIN_PRINCIPAL
+
+    source = tmp_path / "source"
+    app = _app_with_secrets(source)
+    svc = app.state.service
+    rule = AlertUpdate(url="https://192.0.2.1/notify/test-path", bearer_token="test-alert-bearer")
+    await failure_alerts.save_rule(svc, 1, rule)
+    run = svc.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="app", event="push", ref="main"))
+    svc.db.finish_run(run.id, status="failed")
+    _close(app)
+
+    archive = _make_backup(source, tmp_path / "backups")
+    contents = _read_entries(archive)[backup.DB_NAME]
+    assert rule.url.encode() not in contents and rule.bearer_token.encode() not in contents
+    target = _restore_dir(tmp_path)
+    backup.restore_backup(archive, target, env_key=None)
+    restored = create_app(_settings(target, key=None))
+    try:
+        db = restored.state.db
+        assert failure_alerts.secret_values(db, restored.state.secret_box, 1) == [
+            rule.url, rule.bearer_token,
+        ]
+        with db.connection() as conn:
+            row = conn.execute("SELECT run_id, state FROM failure_alert_deliveries").fetchone()
+            assert tuple(row) == (run.id, "queued")
+    finally:
+        _close(restored)
+
+
 def test_restore_keeps_the_old_database_aside(tmp_path: Path) -> None:
     source = tmp_path / "source"
     _close(_app_with_secrets(source))
@@ -781,7 +814,8 @@ def test_changed_backup_is_refused(tmp_path: Path) -> None:
     backup.restore_backup(archive, data_dir, env_key=KEY)
 
 
-def test_signed_backup_with_a_trigger_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("replace_alert_trigger", [False, True])
+def test_signed_backup_with_a_trigger_is_refused(tmp_path: Path, replace_alert_trigger: bool) -> None:
     """Defense in depth: even a correctly signed database may not bring its own triggers."""
     import hashlib
 
@@ -791,10 +825,14 @@ def test_signed_backup_with_a_trigger_is_refused(tmp_path: Path) -> None:
     work = tmp_path / "trigger.db"
     work.write_bytes(_read_entries(archive)[backup.DB_NAME])
     conn = sqlite3.connect(work)
-    conn.execute(
-        "CREATE TRIGGER keep_backdoor AFTER UPDATE OF revoked_at ON tokens "
-        "BEGIN UPDATE tokens SET revoked_at = NULL; END"
-    )
+    if replace_alert_trigger:
+        conn.execute("DROP TRIGGER queue_failure_alert")
+        conn.execute("CREATE TRIGGER queue_failure_alert AFTER UPDATE ON runs BEGIN SELECT 1; END")
+    else:
+        conn.execute(
+            "CREATE TRIGGER keep_backdoor AFTER UPDATE OF revoked_at ON tokens "
+            "BEGIN UPDATE tokens SET revoked_at = NULL; END"
+        )
     conn.commit()
     conn.close()
     signed = tmp_path / "signed-trigger.tar.gz"

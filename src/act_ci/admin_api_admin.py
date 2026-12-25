@@ -268,6 +268,9 @@ def _github_repo(repo: Any, options: dict[str, Any]) -> AdminGitHubRepo:
         github_repo=f"{owner_repo[0]}/{owner_repo[1]}" if owner_repo else None,
         pr_auto_run=bool(options.get("pr_auto_run")),
         post_statuses=bool(options.get("post_statuses")),
+        push_auto_run=bool(options.get("push_auto_run")),
+        push_branches=options.get("push_branches", ""),
+        post_job_statuses=bool(options.get("post_job_statuses")),
     )
 
 
@@ -357,13 +360,7 @@ def admin_github_repo(
     repo = db.get_repo_by_id(repo_id)
     if repo is None:
         raise NotFoundError("Repository not found")
-    with _partial_save:
-        old = store.get_repo_settings(db, repo_id)
-        saved = gh.set_repo_options_admin(
-            repo_id,
-            pr_auto_run=bool(old["pr_auto_run"]) if body.pr_auto_run is None else body.pr_auto_run,
-            post_statuses=bool(old["post_statuses"]) if body.post_statuses is None else body.post_statuses,
-        )
+    saved = gh.set_repo_options_admin(repo_id, **body.model_dump(exclude_none=True))
     return _github_repo(repo, saved)
 
 

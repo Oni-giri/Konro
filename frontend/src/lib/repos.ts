@@ -284,3 +284,20 @@ export function scheduleBody(fields: ScheduleFields): ScheduleInput {
     enabled: fields.enabled,
   };
 }
+
+// ---- Failure alerts ----
+
+export type AlertRule = ApiSchema<"AlertRule">;
+export type AlertUpdate = ApiSchema<"AlertUpdate">;
+
+export function useRepoAlerts(repoId: string) {
+  const params = { repo_id: repoId };
+  const path = "/admin/api/repos/{repo_id}/alerts";
+  const query = getQuery(path, params);
+  const update = (saved: AlertRule, _v: unknown, client: QueryClient) => client.setQueryData(query.queryKey, saved);
+  const rule = useQuery(query);
+  const save = useAction((body: AlertUpdate) => send("put", path, params, body), update, [query.queryKey]);
+  const remove = useAction(() => send("delete", path, params), update, [query.queryKey]);
+  const test = useAction(() => send("post", "/admin/api/repos/{repo_id}/alerts/test", params));
+  return { rule, save, remove, test };
+}

@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import re
 
+from act_ci.models import ValidationApiError
+from act_ci.queue_policy import is_valid_branch_name
+
 SHA_RE = re.compile(r"[0-9a-f]{40,64}")
 
 
@@ -63,3 +66,27 @@ def unsafe_ref_reason(ref: str) -> str | None:
     if ".." in ref or "@{" in ref:
         return "a ref can't contain '..' or '@{'"
     return None
+
+
+def is_push_branch(name: str) -> bool:
+    """A bare, exact branch name for push events and alert filters."""
+    return (
+        is_valid_branch_name(name)
+        and not unsafe_ref_reason(name)
+        and name != "HEAD"
+        and not name.startswith("refs/")
+        and not name.endswith(".")
+        and not re.search(r"[\ud800-\udfff]", name)
+        and all(part and not part.startswith(".") and not part.endswith(".lock")
+                for part in name.split("/"))
+    )
+
+
+def clean_branch_list(raw: str) -> str:
+    """Blank means only the default branch. Reject empty entries in an explicit list."""
+    if not raw.strip():
+        return ""
+    names = dict.fromkeys(part.strip() for part in raw.split(","))
+    if not all(is_push_branch(name) for name in names):
+        raise ValidationApiError("Enter exact branch names separated by commas, such as main,release")
+    return ",".join(names)

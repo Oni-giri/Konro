@@ -1,13 +1,9 @@
 [Konro](../README.md) / [Documentation](README.md)
 
-# GitHub pull requests and commit statuses
+# GitHub pushes, pull requests and commit statuses
 
-Konro can optionally:
-
-- run CI for each new pull request commit,
-- run fork pull requests after an admin approves each commit,
-- start those runs from GitHub webhooks, and
-- show each run's result on its commit in GitHub.
+Konro can start runs for [pushes](#run-pushes) and [pull requests](#run-new-pull-request-commits).
+You can also [post results](#commit-statuses) for a whole workflow, individual jobs, or both.
 
 **Everything here is off by default.** Until you turn it on in the **GitHub** page, Konro
 never contacts GitHub's API and the webhook address answers `404 Not Found`.
@@ -15,6 +11,28 @@ never contacts GitHub's API and the webhook address answers `404 Not Found`.
 Only `github.com` repositories are supported.
 
 ---
+
+## Run pushes
+
+1. Set up a [signed webhook](#webhooks-optional) for **Pushes**. Pushes need no polling token.
+2. On the **GitHub** page, under **Repositories**, tick **Run pushes** for the repository.
+3. Leave **Push branches** blank for the default branch. Konro uses the default branch configured
+   for the repository, then the one in GitHub's event, falling back to `main`. To select branches
+   explicitly, enter exact, case-sensitive names such as `main,release/next` and click **Save**.
+   Include the default branch in that list if you want to keep running it.
+
+Only enable branches whose contributors you trust. A push runs with the repository's normal
+permissions. The checks for secrets marked default branch only still use the Git server's
+current default branch head.
+
+Each matching push tests the exact commit from the event's `after` field, even if the branch
+moves before checkout. The workflow sees a `push` event with the branch ref and SHA.
+Tags and branch deletions are ignored. **Cancel outdated branch runs** lets a newer push
+replace a push on the same feature branch. When GitHub supplies the previous tip, only that
+commit's run can be replaced, even if deliveries arrive out of order. This leaves the default branch, `main`,
+`master`, pull requests and manual runs alone.
+
+You can also [send failure alerts](repositories.md#failure-alerts) for these runs.
 
 ## Run new pull request commits
 
@@ -104,9 +122,9 @@ network access, and a container escape could reach the sidecar and the server.
 
 ## Webhooks (optional)
 
-Webhooks start runs as soon as GitHub sends an event, instead of at the next check. They're only
-useful if GitHub can reach your server. Checks keep running either way, and a commit found by
-both runs only once. The same rules apply, including fork approvals.
+Webhooks require GitHub to reach your server. Push runs start only from webhooks. For pull
+requests, polling continues and a commit found by both methods runs only once. The same
+fork approvals apply.
 
 1. Create a random secret, for example with `openssl rand -hex 32`.
 2. In **GitHub > Webhook**, paste the secret, tick **Turn the webhook on**, and save.
@@ -114,11 +132,15 @@ both runs only once. The same rules apply, including fork approvals.
    - Payload URL: `https://<your public address>/api/v1/github/webhook`
    - Content type: `application/json`
    - Secret: the same secret
-   - Events: **Let me select individual events > Pull requests**
+   - Under **Let me select individual events**, choose **Pushes**, **Pull requests** or both.
 
 Konro checks the `X-Hub-Signature-256` signature of every request and refuses requests that
-don't match. GitHub's redeliveries of the same event are ignored. The webhook answers only
-`{"ok": true, "result": ...}` and never returns run details. Accepted requests are recorded in
+don't match. Konro keeps delivery IDs for seven days to ignore duplicate deliveries.
+If queueing a push fails, Konro returns HTTP 503 with `{"ok": false, "result": "queue_error"}`.
+Redelivering that event retries only the repositories that still need a run. Responses
+never include run details.
+
+Accepted requests are recorded in
 the **Activity log** as `github-webhook`. Refused ones (bad signature, too large) are recorded at
 most once a minute per reason, with how many more there were, so anyone sending requests can't
 fill the log. Requests while the webhook is off aren't recorded.
@@ -190,10 +212,24 @@ Konro can show each run's result on the commit it tested.
 3. Optionally set **Link results to**, the address people use to open Konro, such as
    `https://ci.example.com`. Results then link to the run page. Leave it blank if Konro is only
    on your private network: a link GitHub users can't open is worse than none.
-4. On the same page, under **Repositories**, tick **Post results** for each repository and click
-   the **Save** button in its row.
+4. Under **Repositories**, tick **Post results** for the run, **Post job results** for each
+   job, or both. Click **Save** in that repository's row.
 
-What gets posted:
+### Job results and branch protection
+
+Use `konro/<job_id>` as the required status. For example, a job declared under `jobs.lint`
+reports as `konro/lint` on pushes, pull requests and reruns. Renaming a workflow or changing
+the job's display name keeps this context when act supplies the same job ID. Use distinct
+IDs for different required jobs across workflows. Jobs sharing an ID share a status.
+
+Konro discovers jobs from act's step logs. A job that never appears in the logs has no
+status, so choose required jobs that run on every relevant commit. When the job ID and SHA
+are known, a queued or running job reports `pending`. A skipped job reports `success`.
+A timeout ends unfinished jobs with `failure`, and cancellation ends them with `error`.
+Rerunning one failed job updates just that job on the original commit, even if act also
+runs dependencies. Each status links to the run when **Link results to** is set.
+
+### Run results
 
 | Run | Commit status | Description |
 | --- | --- | --- |
@@ -208,9 +244,12 @@ What gets posted:
   the same commit don't overwrite each other. Use these names in branch protection rules.
 - A run of only one job adds the job: `act-ci/<workflow file>/<job>`. It never changes the
   status of the whole workflow, so a passing job can't hide a failing workflow.
-- `pending` is posted as soon as the commit is known: when a PR run is queued, or when a branch
-  run has checked out its commit.
-- Only runs created after you tick **Post results** are posted. Private runs and runs with
+- Konro can post `pending` once the commit is known. A webhook push or PR has a known SHA
+  at queue time. A manual branch run gets its SHA at checkout.
+
+### Delivery rules for both options
+
+- Each option applies only to runs created after you enable it. Private runs and runs with
   overlay files or a replacement workflow are never posted, because they don't test the commit
   as it is. A finished run more than 7 days old whose result couldn't be posted (for example
   because GitHub was unreachable all that time) is no longer retried.

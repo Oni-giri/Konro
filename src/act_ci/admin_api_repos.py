@@ -26,13 +26,16 @@ from typing import Any
 from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 
-from act_ci import insights, schedules
+from act_ci import failure_alerts, insights, schedules
 from act_ci.admin_api import new_admin_api_router
 from act_ci.admin_api_repos_models import (
     AdminRepo,
     AdminRepoLimits,
     AdminRepos,
     AdminRepoSchedules,
+    AlertRule,
+    AlertTest,
+    AlertUpdate,
     CacheCleared,
     DependencyCache,
     GitConnection,
@@ -576,3 +579,34 @@ def admin_delete_schedule(repo_id: int, schedule_id: int, request: Request) -> S
     if not schedules.delete_schedule_admin(svc, repo_id, schedule_id):
         raise NotFoundError("Schedule not found")
     return schedules.to_view(existing)
+
+
+# ---- Failure alerts ----
+
+
+@router.get("/repos/{repo_id}/alerts", response_model=AlertRule)
+def admin_repo_alerts(repo_id: int, request: Request) -> AlertRule:
+    svc = _svc(request)
+    _repo_or_404(svc, repo_id)
+    return failure_alerts.rule_view(svc.db, repo_id)
+
+
+@router.put("/repos/{repo_id}/alerts", response_model=AlertRule)
+async def admin_save_alerts(repo_id: int, body: AlertUpdate, request: Request) -> AlertRule:
+    svc = _svc(request)
+    _repo_or_404(svc, repo_id)
+    return await failure_alerts.save_rule(svc, repo_id, body)
+
+
+@router.delete("/repos/{repo_id}/alerts", response_model=AlertRule)
+def admin_remove_alerts(repo_id: int, request: Request) -> AlertRule:
+    svc = _svc(request)
+    _repo_or_404(svc, repo_id)
+    return failure_alerts.remove_rule(svc.db, repo_id)
+
+
+@router.post("/repos/{repo_id}/alerts/test", response_model=AlertTest)
+async def admin_test_alerts(repo_id: int, request: Request) -> AlertTest:
+    svc = _svc(request)
+    await failure_alerts.send_test(svc, _repo_or_404(svc, repo_id))
+    return AlertTest(sent=True)

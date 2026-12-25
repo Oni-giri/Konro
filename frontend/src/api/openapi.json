@@ -1589,6 +1589,220 @@
         }
       }
     },
+    "/admin/api/repos/{repo_id}/alerts": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Repo Alerts",
+        "operationId": "admin_repo_alerts",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertRule"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Save Alerts",
+        "operationId": "admin_save_alerts",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertRule"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Remove Alerts",
+        "operationId": "admin_remove_alerts",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertRule"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/repos/{repo_id}/alerts/test": {
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Test Alerts",
+        "operationId": "admin_test_alerts",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertTest"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/api/tokens": {
       "get": {
         "tags": [
@@ -2709,6 +2923,18 @@
           "post_statuses": {
             "type": "boolean",
             "title": "Post Statuses"
+          },
+          "push_auto_run": {
+            "type": "boolean",
+            "title": "Push Auto Run"
+          },
+          "push_branches": {
+            "type": "string",
+            "title": "Push Branches"
+          },
+          "post_job_statuses": {
+            "type": "boolean",
+            "title": "Post Job Statuses"
           }
         },
         "type": "object",
@@ -2717,7 +2943,10 @@
           "name",
           "github_repo",
           "pr_auto_run",
-          "post_statuses"
+          "post_statuses",
+          "push_auto_run",
+          "push_branches",
+          "post_job_statuses"
         ],
         "title": "AdminGitHubRepo"
       },
@@ -2744,6 +2973,41 @@
               }
             ],
             "title": "Post Statuses"
+          },
+          "push_auto_run": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Auto Run"
+          },
+          "push_branches": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Branches",
+            "description": "Exact branch names separated by commas. Blank selects the default branch."
+          },
+          "post_job_statuses": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Post Job Statuses"
           }
         },
         "additionalProperties": false,
@@ -4018,6 +4282,18 @@
             "title": "Can Rerun Commit",
             "description": "False for fork pull request runs: each needs an admin to approve its commit."
           },
+          "rerun_push": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerun Push",
+            "description": "Use run-again to preserve a signed push's original branch and commit."
+          },
           "rerun_jobs": {
             "items": {
               "type": "string"
@@ -4778,6 +5054,128 @@
         ],
         "title": "AdminTriggerRun",
         "description": "Run a workflow, as the Run workflow dialog and Re-run commit do. Blank text means unset."
+      },
+      "AlertRule": {
+        "properties": {
+          "on_push": {
+            "type": "boolean",
+            "title": "On Push",
+            "default": true
+          },
+          "on_schedule": {
+            "type": "boolean",
+            "title": "On Schedule",
+            "default": true
+          },
+          "branches": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Branches",
+            "description": "Push branches, comma separated. Blank follows the default branch.",
+            "default": ""
+          },
+          "on_failed": {
+            "type": "boolean",
+            "title": "On Failed",
+            "default": true
+          },
+          "on_timed_out": {
+            "type": "boolean",
+            "title": "On Timed Out",
+            "default": true
+          },
+          "notify_on_recovery": {
+            "type": "boolean",
+            "title": "Notify On Recovery",
+            "default": false
+          },
+          "configured": {
+            "type": "boolean",
+            "title": "Configured"
+          },
+          "has_token": {
+            "type": "boolean",
+            "title": "Has Token"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "configured",
+          "has_token"
+        ],
+        "title": "AlertRule"
+      },
+      "AlertTest": {
+        "properties": {
+          "sent": {
+            "type": "boolean",
+            "title": "Sent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sent"
+        ],
+        "title": "AlertTest"
+      },
+      "AlertUpdate": {
+        "properties": {
+          "on_push": {
+            "type": "boolean",
+            "title": "On Push",
+            "default": true
+          },
+          "on_schedule": {
+            "type": "boolean",
+            "title": "On Schedule",
+            "default": true
+          },
+          "branches": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Branches",
+            "description": "Push branches, comma separated. Blank follows the default branch.",
+            "default": ""
+          },
+          "on_failed": {
+            "type": "boolean",
+            "title": "On Failed",
+            "default": true
+          },
+          "on_timed_out": {
+            "type": "boolean",
+            "title": "On Timed Out",
+            "default": true
+          },
+          "notify_on_recovery": {
+            "type": "boolean",
+            "title": "Notify On Recovery",
+            "default": false
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Url",
+            "description": "Blank keeps the saved URL.",
+            "default": ""
+          },
+          "bearer_token": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Bearer Token",
+            "description": "Blank keeps a token only for the same destination.",
+            "default": ""
+          },
+          "clear_token": {
+            "type": "boolean",
+            "title": "Clear Token",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AlertUpdate"
       },
       "CacheCleared": {
         "properties": {

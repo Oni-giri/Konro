@@ -17,7 +17,7 @@ Pick a branch, tag, or commit. Konro runs your workflow in Docker while you foll
 
 ![Konro's page for a failed run of my-service: the failed test, expected 2 attempts after a timeout but got 1, its step log, and buttons to rerun the failed jobs or re-run the commit](assets/run-detail.png)
 
-Konro clones the revision you ask for and uses [`nektos/act`](https://github.com/nektos/act) to run the Linux workflows you already have in `.github/workflows/`. It manages its own queue: you don't register a runner with GitHub or set up a GitHub App, OAuth, or webhooks. You start runs from the browser, a script, or a coding agent, and you can also [schedule them](docs/queue.md#scheduled-runs) or [run new pull request commits and post results to GitHub](docs/github.md).
+Konro clones the revision you ask for and uses [`nektos/act`](https://github.com/nektos/act) to run the Linux workflows you already have in `.github/workflows/`. It manages its own queue. Start runs from the browser, a script or a coding agent without registering a GitHub runner. You can also [schedule runs](docs/queue.md#scheduled-runs), [run pushes and pull requests and post results to GitHub](docs/github.md), or [receive failure alerts](docs/repositories.md#failure-alerts).
 
 ## Quickstart
 

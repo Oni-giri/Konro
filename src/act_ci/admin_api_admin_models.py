@@ -151,6 +151,9 @@ class AdminGitHubRepo(BaseModel):
     github_repo: str | None = Field(description="owner/name, or null when not on github.com.")
     pr_auto_run: bool
     post_statuses: bool
+    push_auto_run: bool
+    push_branches: str
+    post_job_statuses: bool
 
 
 class AdminPrCommit(BaseModel):
@@ -197,6 +200,12 @@ class AdminGitHubRepoOptions(_Body):
 
     pr_auto_run: StrictBool | None = None
     post_statuses: StrictBool | None = None
+    push_auto_run: StrictBool | None = None
+    push_branches: str | None = Field(
+        default=None, max_length=2048,
+        description="Exact branch names separated by commas. Blank selects the default branch.",
+    )
+    post_job_statuses: StrictBool | None = None
 
 
 class AdminApproval(_Body):

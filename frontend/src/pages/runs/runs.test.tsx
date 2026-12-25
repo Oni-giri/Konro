@@ -599,6 +599,18 @@ describe("Run details", () => {
     expect(toasts()).toEqual(["success: Run stopped"]);
   });
 
+  it("Re-run commit asks the server to preserve a GitHub push's branch", async () => {
+    server((url, method) => method === "POST" && url.endsWith("/run-again") ? json(run({ id: "run_b" })) : undefined, {
+      run: () => details(run({ status: "failed" })),
+      actions: { can_rerun_commit: true, rerun_push: true, rerun_jobs: [] },
+    });
+    const { router } = await render("/runs/run_a");
+    await press(button("Re-run commit"));
+    await settle(100);
+    expect(sent("POST", "/runs/run_a/run-again")).toHaveLength(1);
+    expect(router.state.location.pathname).toBe("/runs/run_b");
+  });
+
   it("Re-run commit keeps the focus while queueing and after a failure; Rerun failed jobs waits meanwhile", async () => {
     const queue = later();
     server((url, method) => (method === "POST" && url.endsWith("/admin/api/runs") ? queue.promise : undefined), {

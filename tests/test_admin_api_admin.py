@@ -389,7 +389,8 @@ def test_github_repo_options(gh: TestClient, gh_app: FastAPI) -> None:
     saved = _send(gh, "PUT", f"/admin/api/github/repos/{repo['id']}",
                   {"pr_auto_run": True, "post_statuses": True})
     assert saved.json() == {"id": repo["id"], "name": "app", "github_repo": "example/app",
-                            "pr_auto_run": True, "post_statuses": True}
+                            "pr_auto_run": True, "post_statuses": True, "push_auto_run": False,
+                            "push_branches": "", "post_job_statuses": False}
     refused = _send(gh, "PUT", f"/admin/api/github/repos/{other['id']}",
                     {"pr_auto_run": True, "post_statuses": False})
     assert refused.status_code == 422 and "isn't a github.com repository" in refused.json()["detail"]
@@ -397,6 +398,32 @@ def test_github_repo_options(gh: TestClient, gh_app: FastAPI) -> None:
                         {"pr_auto_run": False, "post_statuses": False})) == (404, "not_found")
     assert _error(_send(gh, "PUT", f"/admin/api/github/repos/{repo['id']}",
                         {"pr_auto_run": "yes", "post_statuses": False})) == (422, "invalid_request")
+
+
+def test_github_push_and_job_options(gh: TestClient, gh_app: FastAPI) -> None:
+    repo = add_github_repo(gh_app, auto_run=False)
+    repo_id = repo["id"]
+    url = f"/admin/api/github/repos/{repo_id}"
+    saved = _send(gh, "PUT", url, {
+        "push_auto_run": True, "push_branches": "main, feature/foo, main", "post_job_statuses": True,
+    }).json()
+    assert saved["push_auto_run"] and saved["push_branches"] == "main,feature/foo"
+    assert saved["post_job_statuses"] and not saved["post_statuses"]
+    db = gh_app.state.db
+    since = store.get_repo_settings(db, repo_id)["job_statuses_since"]
+    assert since
+    # A legacy client can keep editing the original pair independently.
+    changed = _send(gh, "PUT", url, {"pr_auto_run": True, "post_statuses": True}).json()
+    assert changed == {**saved, "pr_auto_run": True, "post_statuses": True}
+    assert store.get_repo_settings(db, repo_id)["job_statuses_since"] == since
+    for bad in [{"push_branches": s} for s in ("*", "refs/tags/foo", "main,", "a..b", "a//b")] + [
+        {"push_auto_run": 1}, {"post_job_statuses": "yes"},
+    ]:
+        assert _error(_send(gh, "PUT", url, bad)) == (422, "invalid_request")
+    assert gh.get("/admin/api/github").json()["repos"] == [changed]
+    cleared = _send(gh, "PUT", url, {"push_branches": "", "post_job_statuses": False}).json()
+    assert cleared == {**changed, "push_branches": "", "post_job_statuses": False}
+    assert store.get_repo_settings(db, repo_id)["job_statuses_since"] is None
 
 
 async def _waiting_commit(app: FastAPI, head: str) -> dict[str, Any]:

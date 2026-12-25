@@ -1,4 +1,4 @@
-"""Optional GitHub integration: automatic PR runs, fork approvals, webhooks and commit statuses.
+"""Optional GitHub integration: PR and push runs, fork approvals, webhooks and commit statuses.
 
 All of it is off by default. Background loops only start with the worker, never touch the
 runner's scheduling, and catch every GitHub error, so GitHub problems never affect runs.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import posixpath
@@ -21,6 +22,7 @@ from urllib.parse import urlparse
 from act_ci import github_store as store
 from act_ci.config import Settings
 from act_ci.db import Database, utc_now_iso
+from act_ci.git_refs import clean_branch_list, is_push_branch
 from act_ci.github import (
     SHA_RE,
     GitHubClient,
@@ -30,11 +32,14 @@ from act_ci.github import (
     full_name,
     parse_github_repo,
     pull_request_head,
+    valid_full_name,
     verify_webhook_signature,
 )
-from act_ci.models import ValidationApiError
+from act_ci.models import Principal, TriggerRunRequest, ValidationApiError
+from act_ci.queue_policy import outdated_branch_name
+from act_ci.rerun_failed import NOT_JOBS
 from act_ci.security import SecretBox, SecretMasker
-from act_ci.service import CiService
+from act_ci.service import CiService, default_branch_group, job_status
 
 logger = logging.getLogger("act_ci.github")
 
@@ -98,6 +103,53 @@ def status_for_run(run: dict[str, Any]) -> tuple[str, str]:
     if run.get("replaced_by_run_id"):
         return "error", "Cancelled: replaced by a newer Konro run"
     return "error", "Cancelled in Konro"
+
+
+def statuses_for_jobs(
+    run: dict[str, Any], steps: list[dict[str, Any]]
+) -> dict[str, tuple[str, str]]:
+    """One stable context per act job ID, independent of the workflow and trigger."""
+    selected = run.get("job_filter")
+    # act also executes the selected job's dependencies. A partial run mustn't replace
+    # their statuses. We know the selected ID even before act starts, e.g. on a rerun.
+    jobs: dict[str, list[str]] = {}
+    if selected and selected not in NOT_JOBS:
+        jobs[selected] = []
+    summaries: dict[str, str] = {}
+    for step in steps:
+        job = step["job_id"]
+        if not job or job in NOT_JOBS or (selected and job != selected):
+            continue
+        jobs.setdefault(job, []).append(step["status"])
+        if step["step_id"] == "__job__":
+            summaries[job] = step["status"]
+
+    results = {}
+    active = run["status"] in ("queued", "running")
+    for job, states in jobs.items():
+        # A step may be allowed to fail. Prefer act's final job result when available.
+        summary = summaries.get(job)
+        status = summary or ("timed_out" if "timed_out" in states else job_status(states))
+        # A dependency may fail before the selected job starts, or a timeout may
+        # interrupt it between steps. Neither is evidence that the retry passed.
+        incomplete_retry = selected and (
+            (active and summary == "skipped")
+            or (not active and run["status"] != "passed" and summary != "passed")
+        )
+        # Between steps all the steps seen so far may have passed. Wait for act's
+        # job summary or for the whole run to end before reporting success.
+        if not states or status == "running" or (active and not summary) or incomplete_retry:
+            # Also covers unfinished steps after a worker restart.
+            result = status_for_run(run)
+        elif status == "cancelled" and run["status"] == "timed_out":
+            # finish_run marks every still-running step cancelled on a timeout.
+            result = status_for_run(run)
+        elif status == "skipped":
+            result = ("success", "Skipped in Konro")
+        else:
+            result = status_for_run({"status": status})
+        results[f"konro/{job}"] = result
+    return results
 
 
 def clean_public_base_url(raw: str) -> str:
@@ -246,17 +298,31 @@ class GitHubIntegration:
         store.update_settings(self.db, **fields)
 
     def set_repo_options_admin(
-        self, repo_id: int, *, pr_auto_run: bool, post_statuses: bool
+        self,
+        repo_id: int,
+        *,
+        pr_auto_run: bool | None = None,
+        post_statuses: bool | None = None,
+        push_auto_run: bool | None = None,
+        push_branches: str | None = None,
+        post_job_statuses: bool | None = None,
     ) -> dict[str, Any]:
         repo = self.db.get_repo_by_id(repo_id)
         if repo is None:
             raise ValidationApiError("Repository not found")
-        if (pr_auto_run or post_statuses) and parse_github_repo(repo["git_url"]) is None:
+        enabling = pr_auto_run or post_statuses or push_auto_run or post_job_statuses
+        if enabling and parse_github_repo(repo["git_url"]) is None:
             raise ValidationApiError(
                 f"'{repo['name']}' isn't a github.com repository, so GitHub features can't be used"
             )
         return store.set_repo_settings(
-            self.db, repo_id, pr_auto_run=pr_auto_run, post_statuses=post_statuses
+            self.db,
+            repo_id,
+            pr_auto_run=pr_auto_run,
+            post_statuses=post_statuses,
+            push_auto_run=push_auto_run,
+            push_branches=clean_branch_list(push_branches) if push_branches is not None else None,
+            post_job_statuses=post_job_statuses,
         )
 
     # ---- PR commits ----
@@ -490,11 +556,17 @@ class GitHubIntegration:
         self, event: str, delivery_id: str | None, body: bytes
     ) -> dict[str, Any]:
         """Process a webhook whose signature was already checked."""
-        delivery = delivery_id if delivery_id and DELIVERY_ID_RE.match(delivery_id) else None
+        delivery = delivery_id if delivery_id and DELIVERY_ID_RE.fullmatch(delivery_id) else None
+        if event == "push" and not delivery:
+            delivery = "push:" + hashlib.sha256(body).hexdigest()
         if delivery and store.delivery_seen(self.db, delivery):
             return {"result": "duplicate_delivery"}
         if event == "ping":
             result: dict[str, Any] = {"result": "pong"}
+        elif event == "push" and delivery:
+            result = self._handle_push_event(body, delivery)
+            if result["result"] == "queue_error":
+                return result  # leave failed repositories eligible for redelivery
         elif event != "pull_request":
             result = {"result": "ignored_event"}
         else:
@@ -502,6 +574,97 @@ class GitHubIntegration:
         if delivery:
             store.record_delivery(self.db, delivery)
         return result
+
+    def _handle_push_event(self, body: bytes, delivery: str) -> dict[str, Any]:
+        try:
+            payload = json.loads(body)
+        except (ValueError, RecursionError):
+            return {"result": "invalid_payload"}
+        if not isinstance(payload, dict):
+            return {"result": "invalid_payload"}
+        repos = store.list_push_repos(self.db)
+        if not repos and not payload:
+            return {"result": "ignored_event"}  # legacy empty pushes when disabled
+        repository = payload.get("repository")
+        if not isinstance(repository, dict) or not valid_full_name(repository.get("full_name")):
+            return {"result": "invalid_payload"}
+        ref = payload.get("ref")
+        after = payload.get("after")
+        before = payload.get("before")
+        deleted = payload.get("deleted", False)
+        github_default = repository.get("default_branch", "")
+        if (
+            not isinstance(ref, str)
+            or not isinstance(after, str) or not SHA_RE.fullmatch(after.lower())
+            or ("before" in payload and (not isinstance(before, str) or not SHA_RE.fullmatch(before.lower())))
+            or not isinstance(deleted, bool)
+            or not isinstance(github_default, str)
+            or (github_default and not is_push_branch(github_default))
+        ):
+            return {"result": "invalid_payload"}
+        if ref.startswith("refs/tags/"):
+            return {"result": "ignored_tag"}
+        branch = ref.removeprefix("refs/heads/")
+        if ref == branch or not is_push_branch(branch):
+            return {"result": "invalid_payload"}
+        if deleted or after == "0" * 40:
+            return {"result": "ignored_deletion"}
+        outcomes: dict[str, str] = {}
+        for repo in repos:
+            owner_repo = parse_github_repo(repo["git_url"])
+            if not owner_repo or full_name(owner_repo).lower() != repository["full_name"].lower():
+                continue
+            default = repo["default_branch"] or github_default or "main"
+            branches = repo["push_branches"].split(",") if repo["push_branches"] else [default]
+            if branch not in branches:
+                outcomes[repo["name"]] = "ignored_branch"
+                continue
+            try:
+                self._queue_push_run(
+                    repo, delivery, branch, default, after.lower(),
+                    before=before.lower() if before else None,
+                    cancel=bool(repo["cancel_outdated_branches"])
+                    and branch != github_default and outdated_branch_name(ref, default) is not None,
+                )
+                outcomes[repo["name"]] = "started"
+            except _AlreadyHandled:
+                outcomes[repo["name"]] = "duplicate_delivery"
+            except Exception as exc:
+                outcomes[repo["name"]] = "queue_error"
+                logger.warning(
+                    "Could not queue a push for %s: %s", repo["name"], self.masker().mask(str(exc))
+                )
+        if not outcomes:
+            return {"result": "repository_not_enabled"}
+        result = next(
+            name for name in ("queue_error", "started", "duplicate_delivery", "ignored_branch")
+            if name in outcomes.values()
+        )
+        return {"result": "ok" if result == "started" else result, "repos": outcomes}
+
+    def _queue_push_run(
+        self, repo: dict[str, Any], delivery: str, branch: str, default: str, sha: str,
+        *, before: str | None, cancel: bool,
+    ) -> None:
+        def claim(conn: sqlite3.Connection, run: dict[str, Any]) -> None:
+            # One GitHub repo may have several Konro configurations. Claim each match with
+            # its run, so a crash or a concurrent redelivery can't enqueue a second copy.
+            if run["repo_id"] != repo["id"] or not store.push_settings_unchanged(conn, repo):
+                raise ValidationApiError("Push settings changed during delivery")
+            if not store.record_delivery(self.db, f"{delivery}:{repo['id']}", connection=conn):
+                raise _AlreadyHandled()
+
+        self.service.trigger_run(
+            Principal(role="operator", token_id=None, token_name="github-push (webhook)", source="api"),
+            TriggerRunRequest(
+                repo=repo["name"], event="push", ref=sha, group=default_branch_group(f"branch:{branch}"),
+                cancel_outdated=cancel, reuse=False,
+            ),
+            push_branch=branch,
+            push_default_branch=default,
+            push_before=before,
+            in_transaction=claim,
+        )
 
     def _handle_pull_request_event(self, body: bytes) -> dict[str, Any]:
         try:
@@ -545,7 +708,7 @@ class GitHubIntegration:
                 )
         return {"result": "ok", "repos": outcomes}
 
-    # ---- Commit statuses (ACT-5) ----
+    # ---- Commit statuses (ACT-5, ACT-58) ----
 
     async def publish_statuses_once(self) -> int:
         """Post commit statuses that changed. Returns how many were posted."""
@@ -555,12 +718,11 @@ class GitHubIntegration:
         if not candidates:
             return 0
         token = self.status_token()
-        settings_row = store.get_settings(self.db)
-        base_url = settings_row["public_base_url"]
+        base_url = store.get_settings(self.db)["public_base_url"]
         masker = self.masker()
         repos: dict[int, dict[str, Any] | None] = {}
+        job_maskers: dict[int, SecretMasker] = {}
         posted = 0
-        now = datetime.now(timezone.utc)
         for run in candidates:
             repo_id = int(run["repo_id"])
             if repo_id not in repos:
@@ -568,83 +730,122 @@ class GitHubIntegration:
             repo = repos[repo_id]
             owner_repo = parse_github_repo(repo["git_url"]) if repo else None
             sha = (run.get("commit_sha") or run.get("pr_head_sha") or "").lower()
-            is_pr = run.get("pr_number") is not None
-            context = status_context(run, is_pr)
             terminal = run["status"] not in ("queued", "running")
-            key = {
-                "repo_id": repo_id,
-                "commit_sha": sha,
-                "context": context,
-                "run_created_at": run["created_at"],
-            }
-            if owner_repo is None or not token:
-                # Nothing to post to; stop looking at this run once it's finished.
-                if terminal:
-                    store.upsert_commit_status(self.db, run["id"], done=1, **key)
-                continue
-            if not SHA_RE.match(sha):
-                if terminal:
-                    store.upsert_commit_status(
-                        self.db, run["id"], done=1, last_error="No commit to report on", **key
-                    )
-                continue
-            next_at = run.get("next_attempt_at")
-            if next_at and next_at > utc_now_iso():
-                continue
-            state, description = status_for_run(run)
-            if run.get("posted_state") == state and run.get("cs_context") == context:
-                if terminal:
-                    store.upsert_commit_status(self.db, run["id"], done=1, **key)
-                continue
-            if store.newer_status_exists(self.db, run_id=run["id"], **key):
-                store.upsert_commit_status(self.db, run["id"], done=1, **key)
-                continue
-            store.upsert_commit_status(self.db, run["id"], **key)
             target_url = f"{base_url}/runs/{run['id']}" if base_url else None
-            try:
-                await self.client.create_commit_status(
-                    owner_repo,
-                    sha,
-                    token,
-                    state=state,
-                    context=context,
-                    description=f"{description} · {run['id']}",
-                    target_url=target_url,
+            if run["report_run"]:
+                context = status_context(run, is_pr=run.get("pr_number") is not None)
+                sent, _ = await self._publish_status(
+                    run, owner_repo, sha, token, masker, target_url,
+                    context, status_for_run(run), previous=run, job=False,
                 )
-            except GitHubError as exc:
-                attempts = int(run.get("attempts") or 0) + 1
-                if isinstance(exc, GitHubRateLimited):
-                    self._status_retry_at = exc.retry_at
-                delay = min(3600, 30 * (2 ** (attempts - 1)))
-                store.upsert_commit_status(
-                    self.db,
-                    run["id"],
-                    attempts=attempts,
-                    done=1 if attempts >= STATUS_MAX_ATTEMPTS else 0,
-                    next_attempt_at=(now + timedelta(seconds=delay)).strftime(
-                        "%Y-%m-%dT%H:%M:%S.%fZ"
-                    ),
-                    last_error=masker.mask(str(exc))[:500],
-                    **key,
-                )
-                logger.warning(
-                    "Could not post the commit status of %s: %s", run["id"], masker.mask(str(exc))
-                )
-                if isinstance(exc, GitHubRateLimited):
-                    break
-                continue
-            posted += 1
-            store.upsert_commit_status(
-                self.db,
-                run["id"],
-                posted_state=state,
-                attempts=0,
-                next_attempt_at=None,
-                last_error=None,
-                done=1 if terminal else 0,
-                **key,
-            )
+                posted += sent
+                if time.time() < self._status_retry_at:
+                    return posted
+
+            if run["report_jobs"]:
+                complete = terminal
+                if owner_repo and token and SHA_RE.fullmatch(sha):
+                    if repo_id not in job_maskers:
+                        job_maskers[repo_id] = self.service.build_masker_for_repo(repo)
+                    job_masker = job_maskers[repo_id]
+                    source = run["reused_from_run_id"] or run["id"]
+                    steps = self.db.list_run_step_meta(source)
+                    previous = store.list_job_statuses(self.db, run["id"])
+                    for context, result in statuses_for_jobs(run, steps).items():
+                        # act sometimes supplies a display name in place of a job ID.
+                        # Never store or publish a context containing a secret.
+                        if job_masker.mask(context) != context:
+                            continue
+                        sent, settled = await self._publish_status(
+                            run, owner_repo, sha, token, job_masker, target_url,
+                            context, result, previous=previous.get(context, {}), job=True,
+                        )
+                        posted += sent
+                        if time.time() < self._status_retry_at:
+                            return posted
+                        complete = complete and settled
+                if complete:
+                    store.finish_job_statuses(self.db, run["id"])
         return posted
+
+    async def _publish_status(
+        self,
+        run: dict[str, Any],
+        owner_repo: tuple[str, str] | None,
+        sha: str,
+        token: str,
+        masker: SecretMasker,
+        target_url: str | None,
+        context: str,
+        result: tuple[str, str],
+        *,
+        previous: dict[str, Any],
+        job: bool,
+    ) -> tuple[bool, bool]:
+        """Post one context. Return (posted, no more attempts needed for this state)."""
+        run_id = run["id"]
+        key = {
+            "repo_id": run["repo_id"],
+            "commit_sha": sha,
+            "context": context,
+            "run_created_at": run["created_at"],
+            "job": job,
+        }
+        terminal = run["status"] not in ("queued", "running")
+        if owner_repo is None or not token or not SHA_RE.fullmatch(sha):
+            if terminal:
+                error = "No commit to report on" if owner_repo and token else None
+                store.upsert_commit_status(self.db, run_id, done=1, last_error=error, **key)
+            return False, terminal
+
+        state, description = result
+        if job and previous.get("attempted_state") != state:
+            # Even if all attempts to report pending failed, still send the result.
+            previous = {}
+        if previous.get("done"):
+            return False, True
+        next_at = previous.get("next_attempt_at")
+        if next_at and next_at > utc_now_iso():
+            return False, False
+        if previous.get("posted_state") == state and (job or previous.get("cs_context") == context):
+            if terminal:
+                store.upsert_commit_status(self.db, run_id, done=1, **key)
+            return False, True
+        if store.newer_status_exists(self.db, run_id=run_id, **key):
+            store.upsert_commit_status(self.db, run_id, done=1, **key)
+            return False, True
+
+        # Record ownership before contacting GitHub, so an older retry can't replace us.
+        store.upsert_commit_status(self.db, run_id, **key)
+        if job:
+            key["attempted_state"] = state
+        try:
+            await self.client.create_commit_status(
+                owner_repo, sha, token, state=state, context=context,
+                description=f"{description} · {run_id}", target_url=target_url,
+            )
+        except GitHubError as exc:
+            attempts = int(previous.get("attempts") or 0) + 1
+            if isinstance(exc, GitHubRateLimited):
+                self._status_retry_at = exc.retry_at
+            delay = min(3600, 30 * (2 ** (attempts - 1)))
+            done = attempts >= STATUS_MAX_ATTEMPTS
+            error = masker.mask(str(exc))
+            store.upsert_commit_status(
+                self.db, run_id, attempts=attempts, done=int(done),
+                next_attempt_at=(datetime.now(timezone.utc) + timedelta(seconds=delay)).strftime(
+                    "%Y-%m-%dT%H:%M:%S.%fZ"
+                ),
+                last_error=error[:500], **key,
+            )
+            logger.warning("Could not post the commit status of %s: %s", run_id, error)
+            return False, done
+
+        store.upsert_commit_status(
+            self.db, run_id, posted_state=state, attempts=0,
+            next_attempt_at=None, last_error=None, done=int(terminal), **key,
+        )
+        return True, True
 
     # ---- Background loops ----
 
