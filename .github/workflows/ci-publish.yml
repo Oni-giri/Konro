@@ -161,7 +161,7 @@ jobs:
           python3 -m playwright install --with-deps chromium
           python3 scripts/capture_ui_screenshots.py --out "$UI_SCREENSHOTS_DIR"
       - name: Upload Omakase UI screenshots
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: omakase-ui-screenshots
           path: ${{ env.UI_SCREENSHOTS_DIR }}

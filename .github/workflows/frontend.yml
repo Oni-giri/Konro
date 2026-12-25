@@ -38,7 +38,7 @@ jobs:
       - name: Name check (the build says Konro, never Act-CI)
         run: npm run brand
       - name: Keep the build for the browser tests
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: frontend-dist
           path: frontend/dist
