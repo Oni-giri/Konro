@@ -33,7 +33,7 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -68,7 +68,7 @@ jobs:
     if: inputs.only_level4 != 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -95,7 +95,7 @@ jobs:
       # Where the screenshot step writes and the upload step reads: set here only.
       UI_SCREENSHOTS_DIR: /tmp/konro-ui-screenshots
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -178,7 +178,7 @@ jobs:
     outputs:
       image_ref: ${{ steps.verify.outputs.image_ref }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx
@@ -237,17 +237,17 @@ jobs:
     needs: [release-guard, level1-tests, frontend, level2-and-level3-tests, publish-multiarch]
     steps:
       - name: Check out Konro verification scripts
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: konro-repo
       - name: Check out Umbrel store repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: Oni-giri/yakitoris-app-store
           fetch-depth: 0
           path: store
       - name: Check out getumbrel/umbrel-apps linter
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: getumbrel/umbrel-apps
           path: umbrel-lint
