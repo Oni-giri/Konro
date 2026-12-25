@@ -79,6 +79,13 @@ def full_name(owner_repo: tuple[str, str]) -> str:
     return f"{owner_repo[0]}/{owner_repo[1]}"
 
 
+def valid_full_name(value: Any) -> bool:
+    parts = value.split("/") if isinstance(value, str) else []
+    return len(parts) == 2 and all(
+        _NAME_RE.fullmatch(part) and part not in (".", "..") for part in parts
+    )
+
+
 @dataclass(frozen=True)
 class PullRequestHead:
     number: int

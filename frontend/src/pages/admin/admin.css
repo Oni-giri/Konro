@@ -125,11 +125,11 @@
   word-break: break-all;
 }
 
-/* Cut with an ellipsis in their tables (the whole in a title). */
-
-.act-adm-gh {
-  max-width: 13rem;
+.act-adm-branches.om-fld {
+  width: 10rem;
 }
+
+/* Cut with an ellipsis in their tables (the whole in a title). */
 
 .act-adm-audit-token {
   max-width: 9rem;

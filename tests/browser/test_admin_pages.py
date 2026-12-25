@@ -493,10 +493,19 @@ def test_github_repo_settings(admin_app: LiveApp, open_page: Any) -> None:
     auto = page.get_by_label(f"Run new PR commits for {repo['name']}")
     auto.check()
     page.get_by_label(f"Post results for {repo['name']}").check()
+    page.get_by_label(f"Post job results for {repo['name']}").check()
+    page.get_by_label(f"Run pushes for {repo['name']}").check()
+    branches = page.get_by_label(f"Push branches for {repo['name']}")
+    branches.fill("main, release/next")
     page.get_by_role("button", name=f"Save GitHub options for {repo['name']}").click()
     page.get_by_text(f"Saved {repo['name']}'s GitHub options").wait_for()
     saved = store.list_repo_settings(admin_app.app.state.db)[repo["id"]]
     assert saved["pr_auto_run"] and saved["post_statuses"]
+    assert saved["push_auto_run"] and saved["post_job_statuses"]
+    assert saved["push_branches"] == "main,release/next"
+    page.reload()
+    branches.wait_for()
+    assert branches.input_value() == "main,release/next"
 
 
 def test_fork_commit_approval_records_the_approver(admin_app: LiveApp, open_page: Any) -> None:

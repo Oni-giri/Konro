@@ -14,7 +14,7 @@ import { usePageTitle } from "../../lib/page";
 import { isActive, statusLabel } from "../../lib/runFormat";
 import {
   openSteps,
-  rerunCommitBody,
+  useRerunCommit,
   runHref,
   runsHref,
   useRerunFailed,
@@ -22,7 +22,6 @@ import {
   useRunActions,
   useRunLogs,
   useRunReport,
-  useTriggerRun,
   type RunActions,
   type RunDetails,
 } from "../../lib/runs";
@@ -177,7 +176,7 @@ function HeaderButton(props: ComponentProps<typeof ActionButton>) {
 function HeaderActions({ details, actions }: { details: RunDetails; actions: RunActions | undefined }) {
   const run = details.run;
   const go = useGo();
-  const trigger = useTriggerRun();
+  const trigger = useRerunCommit();
   const rerun = useRerunFailed();
   const rerunJobs = actions?.rerun_jobs ?? [];
   // One header action at a time: both queue runs of this commit.
@@ -189,7 +188,7 @@ function HeaderActions({ details, actions }: { details: RunDetails; actions: Run
           variant="primary"
           off={busy}
           onClick={() =>
-            void trigger.run(rerunCommitBody(run), {
+            void trigger.run({ run, push: !!actions.rerun_push }, {
               onStart: rerun.reset,
               onSuccess: (created) => {
                 toast.success(

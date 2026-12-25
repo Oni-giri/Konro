@@ -549,3 +549,52 @@ def test_hold_to_remove_question_fits_a_phone(repo_app: LiveApp, open_page: Any,
         repo = db.get_repo_by_name("zz-phone")
         if repo is not None:
             svc.delete_repo_admin(repo["id"])
+
+
+def test_repository_failure_alerts(
+    repo_app: LiveApp, open_page: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    import httpx
+
+    requests: list[httpx.Request] = []
+
+    async def accept(self, request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(204)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", accept)
+    repo_id = _ids(repo_app)["pier"]
+    page, _ = open_page(f"{repo_app.url}/repos?edit={repo_id}", wait="Failure alerts · pier")
+    card = page.get_by_role("region", name="Failure alerts · pier")
+    send = card.get_by_role("button", name="Send test alert")
+    assert send.is_disabled()
+    url = card.get_by_label("Alert webhook URL")
+    token = card.get_by_label("Alert bearer token")
+    card.get_by_role("button", name="Save alerts").click()
+    assert url.get_attribute("aria-invalid") == "true"
+    assert url.evaluate("el => el === document.activeElement")
+    url.fill(f"https://192.0.2.1/hook/{SECRET}")
+    token.fill(TOKEN)
+    card.get_by_label("First passing run after a failure").check()
+    card.get_by_label("Push branches for alerts").fill("main,dev")
+    card.get_by_role("button", name="Save alerts").click()
+    page.get_by_text("Failure alerts saved").wait_for()
+    assert url.input_value() == token.input_value() == ""
+    _no_secret_anywhere(page, SECRET, TOKEN)
+    assert not requests
+    page.reload()
+    card.get_by_text("On", exact=True).wait_for()
+    assert card.get_by_label("Push branches for alerts").input_value() == "main,dev"
+    assert card.get_by_label("First passing run after a failure").is_checked()
+    assert SECRET not in page.content() and TOKEN not in page.content()
+    send.click()
+    page.get_by_text("Test alert sent").wait_for()
+    assert len(requests) == 1 and json.loads(requests[0].content)["event"] == "test"
+    assert requests[0].headers["Authorization"] == f"Bearer {TOKEN}"
+    page.set_viewport_size(PHONE)
+    _no_sideways_scroll(page)
+    assert _axe(page) == []
+    _hold(card.get_by_role("button", name="Hold to remove alerts"))
+    page.get_by_text("Failure alerts removed").wait_for()
+    assert send.is_disabled()

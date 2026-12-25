@@ -122,7 +122,11 @@ CREATE TABLE IF NOT EXISTS runs (
     finished_at TEXT,
     token_id INTEGER,
     rerun_of_run_id TEXT,
-    schedule_id INTEGER
+    schedule_id INTEGER,
+    push_branch TEXT NOT NULL DEFAULT '',
+    push_default_branch TEXT NOT NULL DEFAULT '',
+    job_statuses_done INTEGER NOT NULL DEFAULT 0,
+    joined_schedule_id INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at ASC);
@@ -138,6 +142,49 @@ CREATE INDEX IF NOT EXISTS idx_runs_repo_id_created ON runs(repo_id, created_at)
 -- The newest runs (the sidebar, the runs list): read backwards, it gives created_at DESC,
 -- rowid DESC (the rowid ends every index) with no sort. A DESC index would sort the rowids.
 CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at);
+
+-- A repository without a rule never queues alerts. Credentials never enter the outbox.
+CREATE TABLE IF NOT EXISTS failure_alert_rules (
+    repo_id INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,
+    encrypted_url TEXT NOT NULL,
+    encrypted_token TEXT NOT NULL,
+    on_push INTEGER NOT NULL,
+    on_schedule INTEGER NOT NULL,
+    branches TEXT NOT NULL,
+    on_failed INTEGER NOT NULL,
+    on_timed_out INTEGER NOT NULL,
+    notify_on_recovery INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS failure_alert_deliveries (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    repo_id INTEGER NOT NULL REFERENCES failure_alert_rules(repo_id) ON DELETE CASCADE,
+    stream TEXT,
+    state TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt REAL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_failure_alert_due ON failure_alert_deliveries(next_attempt)
+    WHERE next_attempt IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_failure_alert_stream ON failure_alert_deliveries(repo_id, stream);
+
+-- Enqueue in completion order in the same transaction, including interrupted runs on restart.
+-- The worker handles filtering, secrets and all network activity outside the runner.
+CREATE TRIGGER IF NOT EXISTS queue_failure_alert
+AFTER UPDATE OF status ON runs
+WHEN OLD.status IN ('queued', 'running') AND NEW.status IN ('failed', 'timed_out', 'passed')
+    AND NEW.is_private = 0 AND NEW.has_overlay = 0 AND NEW.has_replacement_workflow = 0
+BEGIN
+    -- A pass closes a failure even when recoveries are off. Remember the choice
+    -- at completion time so enabling notifications later can't replay it.
+    INSERT OR IGNORE INTO failure_alert_deliveries(run_id, repo_id, state)
+        SELECT NEW.id, repo_id,
+            CASE WHEN NEW.status = 'passed' AND NOT notify_on_recovery THEN 'silent' ELSE 'queued' END
+        FROM failure_alert_rules WHERE repo_id = NEW.repo_id
+        AND ((NEW.status = 'failed' AND on_failed)
+          OR (NEW.status = 'timed_out' AND on_timed_out)
+          OR NEW.status = 'passed');
+END;
 
 CREATE TABLE IF NOT EXISTS run_steps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -275,7 +322,11 @@ CREATE TABLE IF NOT EXISTS github_repo_settings (
     pr_baseline_done INTEGER NOT NULL DEFAULT 0 CHECK (pr_baseline_done IN (0, 1)),
     post_statuses INTEGER NOT NULL DEFAULT 0 CHECK (post_statuses IN (0, 1)),
     statuses_since TEXT,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    push_auto_run INTEGER NOT NULL DEFAULT 0 CHECK (push_auto_run IN (0, 1)),
+    push_branches TEXT NOT NULL DEFAULT '',
+    post_job_statuses INTEGER NOT NULL DEFAULT 0 CHECK (post_job_statuses IN (0, 1)),
+    job_statuses_since TEXT
 );
 
 -- One row per PR head commit Act-CI has seen. The UNIQUE key makes each commit start once.
@@ -318,6 +369,28 @@ CREATE TABLE IF NOT EXISTS github_commit_statuses (
 
 CREATE INDEX IF NOT EXISTS idx_github_commit_statuses_commit
     ON github_commit_statuses(repo_id, commit_sha, context);
+
+-- Each job has its own delivery and retry state, independent of the run's status.
+CREATE TABLE IF NOT EXISTS github_job_statuses (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    repo_id INTEGER NOT NULL,
+    commit_sha TEXT NOT NULL,
+    context TEXT NOT NULL,
+    run_created_at TEXT NOT NULL,
+    posted_state TEXT,
+    attempted_state TEXT,
+    done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    last_error TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, context)
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_job_statuses_commit
+    ON github_job_statuses(repo_id, commit_sha, context);
+CREATE INDEX IF NOT EXISTS idx_github_pending_jobs
+    ON github_job_statuses(run_id) WHERE posted_state = 'pending' AND done = 0;
 
 CREATE TABLE IF NOT EXISTS github_webhook_deliveries (
     delivery_id TEXT PRIMARY KEY,
@@ -1004,8 +1077,41 @@ class Database:
                     except Exception:
                         conn.execute("ROLLBACK;")
                         raise
+                self._migrate_github_options(conn, now)
             finally:
                 conn.close()
+
+    @staticmethod
+    def _migrate_github_options(conn: sqlite3.Connection, now: str) -> None:
+        """Migration 23: push runs, per-job commit statuses and schedule attribution for alerts."""
+        if conn.execute("SELECT 1 FROM schema_migrations WHERE version = 23").fetchone():
+            return
+        columns = {
+            "github_repo_settings": {
+                "push_auto_run": "INTEGER NOT NULL DEFAULT 0 CHECK (push_auto_run IN (0, 1))",
+                "push_branches": "TEXT NOT NULL DEFAULT ''",
+                "post_job_statuses": "INTEGER NOT NULL DEFAULT 0 CHECK (post_job_statuses IN (0, 1))",
+                "job_statuses_since": "TEXT",
+            },
+            "runs": {
+                "push_branch": "TEXT NOT NULL DEFAULT ''",
+                "push_default_branch": "TEXT NOT NULL DEFAULT ''",
+                "job_statuses_done": "INTEGER NOT NULL DEFAULT 0",
+                "joined_schedule_id": "INTEGER",
+            },
+        }
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for table, additions in columns.items():
+                existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+                for column, definition in additions.items():
+                    if column not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (23, ?)", (now,))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
     @staticmethod
     def _migrate_rerun_link(conn: sqlite3.Connection, now: str) -> None:
@@ -1536,6 +1642,9 @@ class Database:
         job_filter: str | None = None,
         skip_reuse: bool = False,
         token_id: int | None = None,
+        push_branch: str = "",
+        push_default_branch: str = "",
+        schedule_id: int | None = None,
         may_cancel: Callable[[dict[str, Any]], bool] | None = None,
         merge_identical: bool = False,
         in_transaction: Callable[[sqlite3.Connection, dict[str, Any]], None] | None = None,
@@ -1576,6 +1685,14 @@ class Database:
                     skip_reuse=skip_reuse,
                 )
                 if twin is not None:
+                    if schedule_id is not None:
+                        # The manual run retains its owner. The first schedule to
+                        # join it gets the one alert and subsequent recovery.
+                        conn.execute(
+                            "UPDATE runs SET joined_schedule_id = ? WHERE id = ? "
+                            "AND schedule_id IS NULL AND joined_schedule_id IS NULL",
+                            (schedule_id, twin["id"]),
+                        )
                     return {**twin, "merged_into_existing": True}, []
             conn.execute(
                 """
@@ -1583,8 +1700,8 @@ class Database:
                     id, repo_id, repo_name, requested_ref, workflow_path, event_name,
                     is_private, has_overlay, has_replacement_workflow, encrypted_payload,
                     callback_url, status, triggered_by, run_group, job_filter, skip_reuse,
-                    created_at, token_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)
+                    created_at, token_id, push_branch, push_default_branch, commit_sha, schedule_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -1604,6 +1721,10 @@ class Database:
                     1 if skip_reuse else 0,
                     now,
                     token_id,
+                    push_branch,
+                    push_default_branch,
+                    requested_ref if push_branch else None,
+                    schedule_id,
                 ),
             )
             if (
@@ -3101,6 +3222,8 @@ class Database:
               AND rr.requested_ram_mb IS ? AND rr.requested_cpus IS ?
               AND COALESCE(rr.allow_dind, 0) = ?
               AND r.job_filter IS ? AND r.skip_reuse = ?
+              -- Push runs carry a signed event and branch context that manual runs don't.
+              AND r.push_branch = ''
               -- Pull request runs (ACT-2) follow their own rules, and a fork's need approval.
               AND NOT EXISTS (SELECT 1 FROM github_pr_commits g WHERE g.run_id = r.id)
             ORDER BY r.created_at ASC, r.rowid ASC

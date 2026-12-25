@@ -99,9 +99,10 @@ async def github_webhook(request: Request) -> Response:
     event = (request.headers.get("x-github-event") or "")[:64]
     result = gh.handle_webhook_event(event, request.headers.get("x-github-delivery"), body)
     repos = result.get("repos") or {}
+    ok = result["result"] != "queue_error"
     _audit_webhook(
         request,
-        f"ok:{event}:{result['result']}",
+        f"{'ok' if ok else 'error'}:{event}:{result['result']}",
         repo_name=", ".join(sorted(repos))[:256] or None,
     )
-    return JSONResponse({"ok": True, "result": result["result"]})
+    return JSONResponse({"ok": ok, "result": result["result"]}, status_code=200 if ok else 503)

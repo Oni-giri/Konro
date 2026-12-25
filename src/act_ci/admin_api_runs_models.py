@@ -120,6 +120,9 @@ class AdminRunActions(BaseModel):
     can_rerun_commit: bool = Field(
         description="False for fork pull request runs: each needs an admin to approve its commit."
     )
+    rerun_push: bool | None = Field(
+        default=None, description="Use run-again to preserve a signed push's original branch and commit."
+    )
     rerun_jobs: list[str] = Field(
         description="The failed jobs Rerun failed jobs would rerun: empty while active, for fork "
         "pull request runs, and when no job failed."

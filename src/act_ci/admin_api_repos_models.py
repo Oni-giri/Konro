@@ -263,3 +263,30 @@ class ScheduleInput(_Strict):
     workflow: str | None = Field(default=None, max_length=512)
     event: str | None = Field(default=None, max_length=128)
     enabled: bool = True
+
+
+# ---- Failure alerts ----
+
+
+class AlertFilters(_Strict):
+    on_push: bool = True
+    on_schedule: bool = True
+    branches: str = Field(default="", max_length=2048, description="Push branches, comma separated. Blank follows the default branch.")
+    on_failed: bool = True
+    on_timed_out: bool = True
+    notify_on_recovery: bool = False
+
+
+class AlertUpdate(AlertFilters):
+    url: str = Field(default="", max_length=MAX_URL_CHARS, description="Blank keeps the saved URL.")
+    bearer_token: str = Field(default="", max_length=2048, description="Blank keeps a token only for the same destination.")
+    clear_token: bool = False
+
+
+class AlertRule(AlertFilters):
+    configured: bool
+    has_token: bool
+
+
+class AlertTest(BaseModel):
+    sent: bool

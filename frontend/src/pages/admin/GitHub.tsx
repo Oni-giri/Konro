@@ -40,7 +40,7 @@ export function Component() {
     <AdminPage>
       <AdminHeader
         title="GitHub"
-        lede="Optional: run CI for new pull request commits, approve fork pull requests, and post results to GitHub. Everything here is off until you turn it on."
+        lede="Run CI for pushes and pull requests, approve fork commits and post results to GitHub. All options are off by default."
       />
       {data ? (
         <>
@@ -218,10 +218,17 @@ function Repositories({ data }: { data: GitHubPage }) {
   return (
     <AdminCard title="Repositories">
       <p>
-        <strong>Run new PR commits</strong>: Konro checks GitHub every {data.settings.poll_seconds} seconds and runs
-        each new pull request commit once. A newer commit replaces the older run of the same PR. Pull requests already
-        open when you turn this on only run after their next commit. <strong>Post results</strong>: shows each run's
-        result on its commit in GitHub.
+        Konro checks for new pull request commits every {data.settings.poll_seconds} seconds. Each new commit
+        replaces the previous run of that pull request. Open pull requests start with their next commit.
+      </p>
+      <p>
+        <strong>Run pushes</strong> requires the webhook below{data.settings.webhook_enabled ? "" : " (currently off)"}.
+        Leave branches blank for the default branch only, or enter exact names separated by commas.
+        Only include branches whose code you trust.
+      </p>
+      <p>
+        <strong>Post results</strong> reports the whole run on GitHub. <strong>Post job results</strong> reports
+        individual jobs as <span className="om-mono">konro/&lt;job&gt;</span>. Both use the commit status token.
       </p>
       {data.repos.length ? (
         <TableBox label="Repositories table">
@@ -230,9 +237,9 @@ function Repositories({ data }: { data: GitHubPage }) {
               <th scope="col" className="act-c-fill">
                 Repository
               </th>
-              <th scope="col">GitHub</th>
-              <th scope="col">Run new PR commits</th>
-              <th scope="col">Post results</th>
+              <th scope="col">Automatic runs</th>
+              <th scope="col">Push branches</th>
+              <th scope="col">Commit statuses</th>
               <th scope="col" className="act-c-act">
                 <span className="om-sr">Save</span>
               </th>
@@ -254,60 +261,78 @@ function Repositories({ data }: { data: GitHubPage }) {
 function RepoRow({ repo }: { repo: GitHubRepo }) {
   const save = useSaveGitHubRepo(repo.id);
   const toast = useToast();
-  // Each box shows the server's value until ticked or unticked; a save sends only those.
+  // Each field follows the server until edited. Send only the edited fields.
   const autoRun = useDraft(repo.pr_auto_run);
   const statuses = useDraft(repo.post_statuses);
+  const pushes = useDraft(repo.push_auto_run);
+  const branches = useDraft(repo.push_branches);
+  const jobs = useDraft(repo.post_job_statuses);
   const usable = repo.github_repo !== null;
   const submit = () => {
-    const sent = [autoRun.edit, statuses.edit] as const;
+    const fields = [autoRun, statuses, pushes, branches, jobs];
     void save.run(
       {
         ...(autoRun.dirty ? { pr_auto_run: autoRun.value } : {}),
         ...(statuses.dirty ? { post_statuses: statuses.value } : {}),
+        ...(pushes.dirty ? { push_auto_run: pushes.value } : {}),
+        ...(branches.dirty ? { push_branches: branches.value } : {}),
+        ...(jobs.dirty ? { post_job_statuses: jobs.value } : {}),
       },
       {
         onSuccess: () => {
-          autoRun.settle(sent[0]);
-          statuses.settle(sent[1]);
+          fields.forEach((field) => field.settle(field.edit));
           toast.success(`Saved ${repo.name}'s GitHub options`);
         },
       },
     );
   };
+  const toggle = (label: string, field: typeof autoRun) => (
+    <label className="act-adm-check">
+      <input
+        type="checkbox"
+        aria-label={`${label} for ${repo.name}`}
+        checked={field.value}
+        disabled={!usable}
+        onChange={(e) => field.set(e.target.checked)}
+      />
+      {label}
+    </label>
+  );
   return (
     <>
       <tr>
         <td className="act-c-fill">
-          <span className="act-clip" title={repo.name}>
-            {repo.name}
+          <span className="act-stack">
+            <span className="act-clip" title={repo.name}>
+              {repo.name}
+            </span>
+            <span className="act-clip act-adm-mono-sm" title={repo.github_repo ?? undefined}>
+              {repo.github_repo ?? "Not a github.com URL"}
+            </span>
           </span>
         </td>
-        <td className="act-adm-mono-sm" data-label="GitHub">
-          {repo.github_repo ? (
-            <span className="act-clip act-adm-gh" title={repo.github_repo}>
-              {repo.github_repo}
-            </span>
-          ) : (
-            "Not a github.com URL"
-          )}
+        <td data-label="Automatic runs">
+          <div className="act-adm-stack">
+            {toggle("Run new PR commits", autoRun)}
+            {toggle("Run pushes", pushes)}
+          </div>
         </td>
-        <td data-label="Run new PR commits">
+        <td data-label="Push branches">
           <input
-            type="checkbox"
-            aria-label={`Run new PR commits for ${repo.name}`}
-            checked={autoRun.value}
+            className="om-fld act-adm-branches"
+            aria-label={`Push branches for ${repo.name}`}
+            placeholder="Default branch"
+            value={branches.value}
+            maxLength={2048}
             disabled={!usable}
-            onChange={(e) => autoRun.set(e.target.checked)}
+            onChange={(e) => branches.set(e.target.value)}
           />
         </td>
-        <td data-label="Post results">
-          <input
-            type="checkbox"
-            aria-label={`Post results for ${repo.name}`}
-            checked={statuses.value}
-            disabled={!usable}
-            onChange={(e) => statuses.set(e.target.checked)}
-          />
+        <td data-label="Commit statuses">
+          <div className="act-adm-stack">
+            {toggle("Post results", statuses)}
+            {toggle("Post job results", jobs)}
+          </div>
         </td>
         <td className="act-c-act">
           <ActionButton
@@ -502,11 +527,11 @@ function WebhookForm({ settings }: { settings: GitHubSettings }) {
       <form onSubmit={submit} autoComplete="off" noValidate>
         <div className="om-card-b act-adm-body">
           <p className="act-adm-wrap">
-            Only if GitHub can reach this server. Starts PR runs as soon as GitHub sends an event, instead of waiting for
-            the next check. The same rules apply, including fork approvals. Webhook address:{" "}
+            GitHub must be able to reach this server to start push runs or send pull request commits before the
+            next check. The same fork approval rules apply. Send events to{" "}
             <span className="om-mono">{settings.webhook_path}</span>, content type{" "}
-            <span className="om-mono">application/json</span>, event <span className="om-mono">Pull requests</span>.
-            Expose only this path, never the whole app: see{" "}
+            <span className="om-mono">application/json</span>. Select <strong>Pushes</strong>, <strong>Pull requests</strong>
+            {" "}or both. See{" "}
             <a className="om-link act-link-inline" href="https://github.com/Oni-giri/Konro/blob/main/docs/github.md#expose-only-the-webhook-address" target="_blank" rel="noopener">
               Expose only the webhook address
             </a>

@@ -31,6 +31,7 @@ from act_ci.config import (
     validate_scheduler_settings,
 )
 from act_ci.db import Database
+from act_ci.failure_alerts import deliver_alerts
 from act_ci.github_integration import GitHubIntegration
 from act_ci.github_routes import github_webhook_router
 from act_ci.log_cursors import LogCursorSigner
@@ -139,6 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await worker.start()
             await github.start()
             await schedules.start()
+            alerts = asyncio.create_task(deliver_alerts(service), name="failure-alerts")
         app.state.spa.check_at_startup()
         drain_signals = install_drain_signal_handlers(service) if cfg.enable_worker else []
         service.run_waiters.open()
@@ -150,6 +152,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             remove_release_signal_handlers(wait_signals)
             remove_drain_signal_handlers(drain_signals)
             if cfg.enable_worker:
+                alerts.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await alerts
                 await schedules.stop()
                 await github.stop()
                 await worker.stop()

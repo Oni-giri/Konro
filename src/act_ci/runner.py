@@ -50,7 +50,8 @@ from act_ci.cgroup_ctl import (
 )
 from act_ci.config import Settings
 from act_ci.db import Database, utc_now_iso
-from act_ci.github import parse_github_repo
+from act_ci.failure_alerts import secret_values as alert_secret_values
+from act_ci.github import full_name, parse_github_repo
 from act_ci.github_integration import build_pr_event, github_secret_values
 from act_ci.dep_cache import MIB, CacheAccess, DependencyCache, RunCache, cache_access
 from act_ci.image_cleanup import (
@@ -208,7 +209,11 @@ def map_act_json_event(event: dict[str, Any]) -> dict[str, Any]:
         step_id_raw = "/".join(str(x) for x in raw_stepid) or step_name or "__job__"
     else:
         step_id_raw = str(raw_stepid or step_name or "__job__")
-    if stage and stage != "Main" and step_id_raw != "__job__":
+    # Reserve __job__ for act's setup/summary events. A workflow may give a
+    # regular step this literal ID, but it cannot finish the job by doing so.
+    if step_id_raw == "__job__" and (raw_stepid or step_name):
+        step_id = f"{stage}:__job__"
+    elif stage and stage != "Main" and step_id_raw != "__job__":
         step_id = f"{stage}:{step_id_raw}"
     else:
         step_id = step_id_raw
@@ -1272,6 +1277,7 @@ class RunnerWorker:
             credential,
             *secrets_dict.values(),
             *github_secret_values(self.db, self.secret_box),
+            *alert_secret_values(self.db, self.secret_box, run_row["repo_id"]),
         ]
         masker = SecretMasker(mask_values)
         # Pull request runs started by the GitHub integration. Fork PR code is untrusted: it
@@ -1363,7 +1369,10 @@ class RunnerWorker:
                 slot_state=slot_state,
                 read_remote_refs=bool(default_branch_only) and not changed,
                 fork_check_repo_id=None if pr_commit is not None else int(repo_row["id"]),
+                push_branch=run_row.get("push_branch"),
             )
+            if run_row.get("push_branch") and commit_sha != run_row["requested_ref"]:
+                raise _CloneFailed(1, "The checked out commit does not match the pushed commit")
             self.db.set_run_commit_sha(run_id, commit_sha)
             if (
                 pr_commit is None
@@ -1390,6 +1399,18 @@ class RunnerWorker:
                     workspace_dir=workspace_dir,
                     run_tmp_dir=run_tmp_dir,
                 )
+            elif run_row.get("push_branch"):
+                # Act uses the ref for branch filters. Never pass on the raw webhook body.
+                owner_repo = parse_github_repo(repo_row["git_url"])
+                event_path = run_tmp_dir / "push-event.json"
+                event_path.write_text(json.dumps({
+                    "ref": f"refs/heads/{run_row['push_branch']}",
+                    "after": commit_sha,
+                    "repository": {
+                        "full_name": full_name(owner_repo) if owner_repo else "",
+                        "default_branch": run_row["push_default_branch"],
+                    },
+                }), encoding="utf-8")
             self._append_system_step(
                 run_id,
                 step_id="checkout",
@@ -1891,6 +1912,7 @@ class RunnerWorker:
         slot_state: SlotState | None = None,
         read_remote_refs: bool = False,
         fork_check_repo_id: int | None = None,
+        push_branch: str | None = None,
     ) -> str:
         git_env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -2051,7 +2073,7 @@ class RunnerWorker:
         commit_sha = sha_out.strip()
         # Attach a local branch so nektos/act can always resolve GITHUB_REF (even when
         # requested_ref was a raw commit SHA rather than a branch/tag name).
-        branch_name = (
+        branch_name = push_branch or (
             requested_ref
             if re.match(r"^[A-Za-z0-9._-]+$", requested_ref)
             and requested_ref not in ("HEAD", commit_sha)  # Git doesn't allow a branch named HEAD
@@ -2924,6 +2946,10 @@ class RunnerWorker:
             # Fork code never gets a result it didn't produce, and its result is never stored
             # for others (ACT-3).
             note("Not reused, because fork pull request runs always run.")
+            return False
+        if run_row.get("push_branch"):
+            # The signed event's branch context isn't part of a manual run's reuse key.
+            note("Not reused, because GitHub push runs always run.")
             return False
         reason = deployment_reason(
             run_row.get("event_name"), read_workflow_texts(workspace_dir, workflow_arg)

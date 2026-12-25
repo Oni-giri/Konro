@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
@@ -21,6 +22,10 @@ REPO_SETTINGS_DEFAULTS: dict[str, Any] = {
     "pr_baseline_done": 0,
     "post_statuses": 0,
     "statuses_since": None,
+    "push_auto_run": 0,
+    "push_branches": "",
+    "post_job_statuses": 0,
+    "job_statuses_since": None,
 }
 DELIVERY_RETENTION_DAYS = 7
 
@@ -75,31 +80,51 @@ def list_repo_settings(db: Database) -> dict[int, dict[str, Any]]:
 
 
 def set_repo_settings(
-    db: Database, repo_id: int, *, pr_auto_run: bool, post_statuses: bool
+    db: Database,
+    repo_id: int,
+    *,
+    pr_auto_run: bool | None = None,
+    post_statuses: bool | None = None,
+    push_auto_run: bool | None = None,
+    push_branches: str | None = None,
+    post_job_statuses: bool | None = None,
 ) -> dict[str, Any]:
-    now = utc_now_iso()
+    """Merge a partial save inside the same transaction that sets each opt-in time."""
     with db.connection(write=True) as conn:
+        now = utc_now_iso()
         old = conn.execute(
             "SELECT * FROM github_repo_settings WHERE repo_id = ?", (repo_id,)
-        ).fetchone()
-        old_auto = bool(old and old["pr_auto_run"])
-        old_status = bool(old and old["post_statuses"])
+        ).fetchone() or REPO_SETTINGS_DEFAULTS
+        if pr_auto_run is None:
+            pr_auto_run = bool(old["pr_auto_run"])
+        if post_statuses is None:
+            post_statuses = bool(old["post_statuses"])
+        if push_auto_run is None:
+            push_auto_run = bool(old["push_auto_run"])
+        if push_branches is None:
+            push_branches = old["push_branches"]
+        if post_job_statuses is None:
+            post_job_statuses = bool(old["post_job_statuses"])
         # Turning auto-runs on (again) records the PRs already open without running them.
-        baseline_done = int(old["pr_baseline_done"]) if (old and old_auto and pr_auto_run) else 0
+        baseline_done = int(old["pr_baseline_done"]) if old["pr_auto_run"] and pr_auto_run else 0
         # Statuses are only posted for runs created after they were turned on.
-        statuses_since = old["statuses_since"] if (old and old_status and post_statuses) else (
-            now if post_statuses else None
-        )
+        statuses_since = (old["statuses_since"] or now) if post_statuses else None
+        job_statuses_since = (old["job_statuses_since"] or now) if post_job_statuses else None
         conn.execute(
             """
             INSERT INTO github_repo_settings
-                (repo_id, pr_auto_run, pr_baseline_done, post_statuses, statuses_since, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+                (repo_id, pr_auto_run, pr_baseline_done, post_statuses, statuses_since, updated_at,
+                 push_auto_run, push_branches, post_job_statuses, job_statuses_since)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repo_id) DO UPDATE SET
                 pr_auto_run = excluded.pr_auto_run,
                 pr_baseline_done = excluded.pr_baseline_done,
                 post_statuses = excluded.post_statuses,
                 statuses_since = excluded.statuses_since,
+                push_auto_run = excluded.push_auto_run,
+                push_branches = excluded.push_branches,
+                post_job_statuses = excluded.post_job_statuses,
+                job_statuses_since = excluded.job_statuses_since,
                 updated_at = excluded.updated_at
             """,
             (
@@ -109,6 +134,10 @@ def set_repo_settings(
                 1 if post_statuses else 0,
                 statuses_since,
                 now,
+                int(push_auto_run),
+                push_branches,
+                int(post_job_statuses),
+                job_statuses_since,
             ),
         )
     return get_repo_settings(db, repo_id)
@@ -126,6 +155,25 @@ def list_auto_run_repos(db: Database) -> list[dict[str, Any]]:
             """
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+_PUSH_REPOS = """
+    SELECT r.id, r.name, r.git_url, r.default_branch, r.cancel_outdated_branches, s.push_branches
+    FROM repos r JOIN github_repo_settings s ON s.repo_id = r.id
+    JOIN github_settings g ON g.id = 1
+    WHERE s.push_auto_run = 1 AND g.webhook_enabled = 1 AND g.encrypted_webhook_secret != ''
+"""
+
+
+def list_push_repos(db: Database) -> list[dict[str, Any]]:
+    with db.connection() as conn:
+        return [dict(row) for row in conn.execute(_PUSH_REPOS + " ORDER BY r.name")]
+
+
+def push_settings_unchanged(conn: sqlite3.Connection, repo: dict[str, Any]) -> bool:
+    """Recheck the opt-in, repository identity and branch rules inside the queue transaction."""
+    row = conn.execute(_PUSH_REPOS + " AND r.id = ?", (repo["id"],)).fetchone()
+    return row is not None and dict(row) == repo
 
 
 def mark_baseline_done(db: Database, repo_id: int) -> None:
@@ -361,36 +409,51 @@ def delivery_seen(db: Database, delivery_id: str) -> bool:
     return row is not None
 
 
-def record_delivery(db: Database, delivery_id: str) -> None:
-    with db.connection(write=True) as conn:
+def record_delivery(
+    db: Database, delivery_id: str, *, connection: sqlite3.Connection | None = None
+) -> bool:
+    """Claim a delivery, returning False if another request already handled it."""
+    with (
+        nullcontext(connection) if connection is not None else db.connection(write=True)
+    ) as conn:
         conn.execute(
             "DELETE FROM github_webhook_deliveries WHERE received_at < ?",
             (_iso_ago(DELIVERY_RETENTION_DAYS),),
         )
-        conn.execute(
+        cur = conn.execute(
             "INSERT OR IGNORE INTO github_webhook_deliveries (delivery_id, received_at) VALUES (?, ?)",
             (delivery_id, utc_now_iso()),
         )
+        return cur.rowcount == 1
 
 
 # ---- Commit statuses ----
 
 
 STATUS_WINDOW_DAYS = 7
-_STATUS_COLUMNS = """
+_REPORT_RUN = """
+    s.post_statuses = 1 AND r.created_at >= s.statuses_since AND COALESCE(cs.done, 0) = 0
+"""
+_REPORT_JOBS = """
+    s.post_job_statuses = 1 AND r.created_at >= s.job_statuses_since AND r.job_statuses_done = 0
+    AND (r.status != 'queued' OR (
+        (r.commit_sha IS NOT NULL OR p.head_sha IS NOT NULL OR r.rerun_of_run_id IS NOT NULL)
+        AND (r.job_filter IS NOT NULL OR EXISTS (SELECT 1 FROM run_steps WHERE run_id = r.id))
+    ))
+"""
+_STATUS_COLUMNS = f"""
     r.id, r.repo_id, r.status, r.commit_sha, r.workflow_path, r.job_filter, r.created_at,
     r.started_at, r.finished_at, r.exit_code, r.replaced_by_run_id,
     p.head_sha AS pr_head_sha, p.pr_number AS pr_number,
     cs.posted_state AS posted_state, cs.attempts AS attempts,
     cs.next_attempt_at AS next_attempt_at, cs.context AS cs_context,
     cs.commit_sha AS cs_commit_sha, r.rerun_of_run_id AS rerun_of_run_id,
-    r.requested_ref AS requested_ref
+    r.requested_ref AS requested_ref, r.reused_from_run_id,
+    ({_REPORT_RUN}) AS report_run, ({_REPORT_JOBS}) AS report_jobs
 """
-_STATUS_FILTER = """
-    s.post_statuses = 1 AND s.statuses_since IS NOT NULL
-    AND r.created_at >= s.statuses_since
-    AND r.is_private = 0 AND r.has_overlay = 0 AND r.has_replacement_workflow = 0
-    AND COALESCE(cs.done, 0) = 0
+_STATUS_FILTER = f"""
+    r.is_private = 0 AND r.has_overlay = 0 AND r.has_replacement_workflow = 0
+    AND (({_REPORT_RUN}) OR ({_REPORT_JOBS}))
 """
 
 
@@ -402,25 +465,29 @@ def list_status_candidates(db: Database, limit: int = 100) -> list[dict[str, Any
 
     This runs every few seconds, so it only looks at runs created in the last
     ``STATUS_WINDOW_DAYS`` days (through an index on runs.created_at) and at runs
-    still queued or running (through the runs(status, created_at) index), and returns at once
-    when no repository posts statuses.
+    still queued or running (through the runs(status, created_at) index). For a long queue
+    wait we also finish pending jobs on runs that ended recently, via a partial index.
+    Returns at once when no repository posts statuses.
     """
     limit = max(1, min(limit, 500))
     with db.connection() as conn:
         posting = conn.execute(
-            "SELECT 1 FROM github_repo_settings WHERE post_statuses = 1 "
-            "AND statuses_since IS NOT NULL LIMIT 1"
+            "SELECT 1 FROM github_repo_settings WHERE "
+            "(post_statuses = 1 AND statuses_since IS NOT NULL) OR "
+            "(post_job_statuses = 1 AND job_statuses_since IS NOT NULL) LIMIT 1"
         ).fetchone()
         if posting is None:
             return []
-        recent = conn.execute(
+        # A long queue of unchanged, pending statuses must never crowd out the
+        # results of finished runs. Give each set a share of the batch.
+        finished = conn.execute(
             f"""
             SELECT {_STATUS_COLUMNS}, r.rowid AS _rowid
             FROM github_repo_settings s
             JOIN runs r ON r.repo_id = s.repo_id AND r.created_at >= ?
             LEFT JOIN github_pr_commits p ON p.run_id = r.id
             LEFT JOIN github_commit_statuses cs ON cs.run_id = r.id
-            WHERE {_STATUS_FILTER}
+            WHERE r.status NOT IN ('queued', 'running') AND {_STATUS_FILTER}
             ORDER BY r.created_at ASC, r.rowid ASC
             LIMIT ?
             """,
@@ -433,16 +500,24 @@ def list_status_candidates(db: Database, limit: int = 100) -> list[dict[str, Any
             JOIN github_repo_settings s ON s.repo_id = r.repo_id
             LEFT JOIN github_pr_commits p ON p.run_id = r.id
             LEFT JOIN github_commit_statuses cs ON cs.run_id = r.id
-            WHERE r.status IN ('queued', 'running') AND {_STATUS_FILTER}
+            WHERE (r.status IN ('queued', 'running') OR
+                   (r.finished_at >= ? AND r.id IN (
+                       SELECT run_id FROM github_job_statuses
+                       WHERE posted_state = 'pending' AND done = 0
+                   )))
+                AND {_STATUS_FILTER}
             ORDER BY r.created_at ASC, r.rowid ASC
             LIMIT ?
             """,
-            (limit,),
+            (_iso_ago(STATUS_WINDOW_DAYS), limit),
         ).fetchall()
-    found: dict[str, dict[str, Any]] = {}
-    for row in [*recent, *active]:
+    reserved = min(len(active), limit // 2)
+    found = {row["id"]: dict(row) for row in finished[:limit - reserved]}
+    for row in active:
+        if len(found) >= limit:
+            break
         found.setdefault(row["id"], dict(row))
-    ordered = sorted(found.values(), key=lambda r: (r["created_at"], r["_rowid"]))[:limit]
+    ordered = sorted(found.values(), key=lambda r: (r["created_at"], r["_rowid"]))
     for row in ordered:
         del row["_rowid"]
         if row.get("rerun_of_run_id"):
@@ -464,6 +539,20 @@ def _fill_rerun_status_fields(db: Database, row: dict[str, Any]) -> None:
         row["commit_sha"] = ref
 
 
+def list_job_statuses(db: Database, run_id: str) -> dict[str, dict[str, Any]]:
+    with db.connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM github_job_statuses WHERE run_id = ?", (run_id,)
+        ).fetchall()
+    return {row["context"]: dict(row) for row in rows}
+
+
+def finish_job_statuses(db: Database, run_id: str) -> None:
+    """Stop polling a finished run once every job has been handled (including no jobs)."""
+    with db.connection(write=True) as conn:
+        conn.execute("UPDATE runs SET job_statuses_done = 1 WHERE id = ?", (run_id,))
+
+
 def upsert_commit_status(
     db: Database,
     run_id: str,
@@ -472,46 +561,45 @@ def upsert_commit_status(
     commit_sha: str,
     context: str,
     run_created_at: str,
+    job: bool = False,
     **fields: Any,
 ) -> None:
     allowed = {"posted_state", "done", "attempts", "next_attempt_at", "last_error"}
+    if job:
+        allowed.add("attempted_state")
     unknown = set(fields) - allowed
     if unknown:
         raise ValueError(f"Unknown status fields: {sorted(unknown)}")
-    now = utc_now_iso()
+    table = "github_job_statuses" if job else "github_commit_statuses"
+    key = "run_id, context" if job else "run_id"
+    fields.update(commit_sha=commit_sha, context=context, updated_at=utc_now_iso())
     with db.connection(write=True) as conn:
         conn.execute(
-            """
-            INSERT OR IGNORE INTO github_commit_statuses
-                (run_id, repo_id, commit_sha, context, run_created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            f"""
+            INSERT INTO {table} (run_id, repo_id, run_created_at, {", ".join(fields)})
+            VALUES (?, ?, ?, {", ".join("?" for _ in fields)})
+            ON CONFLICT ({key}) DO UPDATE SET
+                {", ".join(f"{name} = excluded.{name}" for name in fields)}
             """,
-            (run_id, repo_id, commit_sha, context, run_created_at, now),
+            (run_id, repo_id, run_created_at, *fields.values()),
         )
-        conn.execute(
-            "UPDATE github_commit_statuses SET commit_sha = ?, context = ?, updated_at = ? WHERE run_id = ?",
-            (commit_sha, context, now, run_id),
-        )
-        for key, value in fields.items():
-            conn.execute(
-                f"UPDATE github_commit_statuses SET {key} = ? WHERE run_id = ?",
-                (value, run_id),
-            )
 
 
 def newer_status_exists(
-    db: Database, *, run_id: str, repo_id: int, commit_sha: str, context: str, run_created_at: str
+    db: Database, *, run_id: str, repo_id: int, commit_sha: str, context: str,
+    run_created_at: str, job: bool = False,
 ) -> bool:
     """True if a newer run reports to the same commit and context, so this one mustn't."""
+    table = "github_job_statuses" if job else "github_commit_statuses"
     with db.connection() as conn:
         row = conn.execute(
-            """
-            SELECT 1 FROM github_commit_statuses
-            WHERE repo_id = ? AND commit_sha = ? AND context = ? AND run_id != ?
-              AND run_created_at > ?
+            f"""
+            SELECT 1 FROM {table} cs JOIN runs r ON r.id = cs.run_id
+            WHERE cs.repo_id = ? AND cs.commit_sha = ? AND cs.context = ?
+              AND (cs.run_created_at, r.rowid) > (?, (SELECT rowid FROM runs WHERE id = ?))
             LIMIT 1
             """,
-            (repo_id, commit_sha, context, run_id, run_created_at),
+            (repo_id, commit_sha, context, run_created_at, run_id),
         ).fetchone()
     return row is not None
 

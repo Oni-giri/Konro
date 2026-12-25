@@ -11,7 +11,8 @@ New to Konro? [Start the server](../README.md#quickstart) and [run your first wo
 | Follow a run, read long logs, or retry a failure | [Follow and investigate runs](runs.md) |
 | Connect a private repo or protect deployment secrets | [Repositories and secrets](repositories.md) |
 | Understand why a workflow behaves differently on GitHub | [Runner compatibility](runners.md) |
-| Run pull requests and post results to GitHub | [GitHub integration](github.md) |
+| Run pushes and pull requests or post job results to GitHub | [GitHub integration](github.md) |
+| Receive failure and recovery notifications | [Failure alerts](repositories.md#failure-alerts) |
 | Schedule runs, prioritize work, or limit CPU and memory | [Queue and resources](queue.md) |
 | Save dependencies or download files from a run | [Cache and artifacts](storage.md) |
 | Preinstall tools and browsers | [Runner images](runner-images.md) |

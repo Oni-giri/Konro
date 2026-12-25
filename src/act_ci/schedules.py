@@ -390,7 +390,9 @@ class ScheduleRunner:
             reuse=False,
         )
         try:
-            run = svc.trigger_run(schedule_principal(schedule_id), req)
+            # Link the schedule in the queue transaction, even if it joins a
+            # manual run. A fast worker may finish before trigger_run returns.
+            run = svc.trigger_run(schedule_principal(schedule_id), req, schedule_id=schedule_id)
         except ApiError as exc:
             msg = f"Not started at {now_iso[:16]}Z: {exc.detail}"
             with svc.db.connection(write=True) as conn:
@@ -400,10 +402,6 @@ class ScheduleRunner:
 
         merged = bool(run.merged_into_existing)
         with svc.db.connection(write=True) as conn:
-            if not merged:
-                conn.execute(
-                    "UPDATE runs SET schedule_id = ? WHERE id = ?", (schedule_id, run.id)
-                )
             msg = (
                 f"Joined the identical queued run {run.id}" if merged else f"Started {run.id}"
             )

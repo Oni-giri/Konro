@@ -44,6 +44,7 @@ import {
 } from "./repoForm";
 import { toast } from "../../lib/toasts";
 import { Mark, Select, Switch, Textarea } from "../../omakase";
+import { RepoAlerts } from "./RepoAlerts";
 import "./repos.css";
 
 export function Component() {
@@ -138,6 +139,7 @@ function ReposContent({ data, edit }: { data: Repos; edit: string | null }) {
         missingEdit={edit !== null && editRepo === null ? edit : null}
         onAdded={() => setAdded((n) => n + 1)}
       />
+      {found ? <RepoAlerts key={found.id} repo={found} /> : null}
       <RepoTable data={data} editing={editRepo?.id ?? null} />
       {data.dependency_cache ? <DependencyCacheCard cache={data.dependency_cache} /> : null}
     </>

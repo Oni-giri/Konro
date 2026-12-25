@@ -116,7 +116,7 @@ def test_upgraded_0_2_1_database_matches_a_new_one(tmp_path: Path) -> None:
 # The schema 0.3.0 (0f6dfed) creates, taken from its sqlite_master: migrations 1-12, 14, 15.
 SCHEMA_0_3_0 = Path(__file__).with_name("schema_0_3_0.sql")
 VERSIONS_0_3_0 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15]
-NEW_VERSIONS = [17, 18, 20, 22]
+NEW_VERSIONS = [17, 18, 20, 22, 23]
 
 
 def _make_0_3_0_database(path: Path) -> None:
@@ -190,6 +190,8 @@ def test_upgraded_0_3_0_database_matches_a_new_one(tmp_path: Path) -> None:
     run = upgraded.get_run("run_old")
     assert run is not None and run["status"] == "failed"
     assert run["rerun_of_run_id"] is None and run["schedule_id"] is None
+    assert run["push_branch"] == run["push_default_branch"] == ""
+    assert run["job_statuses_done"] == 0
     assert upgraded.get_repo_by_name("old-repo")["runner_build"] == "off"  # type: ignore[index]
     assert upgraded.failed_job_ids("run_old") == ["test"]
     # Opening an upgraded database again changes nothing.
@@ -225,3 +227,17 @@ def test_each_new_migration_runs_on_its_own(tmp_path: Path) -> None:
     finally:
         conn.close()
     assert applied[20] == "earlier"  # not run again
+
+
+def test_github_options_preserve_existing_settings_on_upgrade(tmp_path: Path) -> None:
+    path = tmp_path / "github.db"
+    _make_0_3_0_database(path)
+    with sqlite3.connect(path) as conn:
+        conn.execute("INSERT INTO github_repo_settings VALUES (1, 1, 1, 1, 'since', 'saved')")
+    db = Database(path)
+    with db.connection() as conn:
+        row = conn.execute("SELECT * FROM github_repo_settings WHERE repo_id = 1").fetchone()
+        assert row["pr_auto_run"] == row["pr_baseline_done"] == row["post_statuses"] == 1
+        assert row["statuses_since"] == "since"
+        assert row["push_auto_run"] == row["post_job_statuses"] == 0
+        assert row["push_branches"] == "" and row["job_statuses_since"] is None

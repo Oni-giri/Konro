@@ -166,9 +166,20 @@ function cacheQueue(client: QueryClient, queue: QueueStatus): void {
 
 const runPath = (runId: string, action: string) => `/runs/${encodeURIComponent(runId)}/${action}`;
 
-/** Run workflow (and Re-run commit). */
+/** Run workflow. */
 export function useTriggerRun() {
   return useRunsAction((body: TriggerRun) => send<ApiOk<"/admin/api/runs", "post">>("/runs", "POST", body));
+}
+
+/** Only the server can copy the authenticated branch and SHA from a push. */
+export function useRerunCommit() {
+  return useRunsAction(async ({ run, push }: { run: Run; push: boolean }) => {
+    if (push) {
+      const created = await send<Run>(runPath(run.id, "run-again"), "POST");
+      return { run: created, merged_into_existing: false };
+    }
+    return send<ApiOk<"/admin/api/runs", "post">>("/runs", "POST", rerunCommitBody(run));
+  });
 }
 
 /** Stop a run. The answer says whether it stopped already or is stopping. */

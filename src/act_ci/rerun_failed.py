@@ -210,6 +210,8 @@ def rerun_failed_jobs(
                     job_filter=job,
                     skip_reuse=True,
                     token_id=principal.token_id,
+                    push_branch=row["push_branch"],
+                    push_default_branch=row["push_default_branch"],
                     in_transaction=link,
                     connection=conn,
                 )
