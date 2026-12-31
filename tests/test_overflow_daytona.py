@@ -1,12 +1,14 @@
 """Adapter contract against a fake SDK. No cloud account is used."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
+from daytona.v2 import errors
 
 from act_ci import daytona_provider as adapter
 from act_ci.overflow import BootFailed, NotProvisioned, Overflow
+from tests.overflow_contract import ProviderContract
 
 
 @pytest.fixture
@@ -18,23 +20,53 @@ def provider(monkeypatch):
     return adapter.DaytonaProvider(Overflow("provider-fixture-credential"))
 
 
-async def test_adapter_contract(provider, tmp_path):
+@pytest.fixture
+def ready_provider(provider):
     api = provider.api
-    labels = {"konro": "owner", "run": "run"}
     box = api.create.return_value
     box.id = "mine"
     box.state = "queued"
-    box.labels = labels
     box.process.run.return_value.exit_code = 0
+    job = box.process.start.return_value
+    job.wait.return_value.exit_code = 1
+
+    async def events(encoding):
+        assert encoding == "base64"
+        yield SimpleNamespace(type="log", frame=SimpleNamespace(data="dGVzdA=="))
 
     async def listing():
         yield SimpleNamespace(labels=None)
         yield SimpleNamespace(labels={"konro": "foreign", "run": "run"})
-        yield box
+        if not api.delete.await_count:
+            box.labels = api.create.call_args.kwargs["labels"]
+            yield box
 
+    job.stream_logs = events
     api.iter = listing
+    api.delete.side_effect = [None, errors.NotFoundError("already gone")]
+    return provider
+
+
+class TestDaytona(ProviderContract):
+    @pytest.fixture
+    def rejected_provider(self, provider, request):
+        error = {
+            "refused_key": errors.AuthenticationError,
+            "no_capacity": errors.LimitExceededError,
+            "rate_limit": errors.RateLimitError,
+        }[request.param]
+        provider.api.create.side_effect = error("denied")
+        return provider
+
+
+async def test_daytona_request_and_readiness(ready_provider, tmp_path):
+    provider = ready_provider
+    api = provider.api
+    box = api.create.return_value
+    labels = {"konro": "owner", "run": "run"}
     machine = await provider.create(labels, lambda: 400)
     kwargs = api.create.call_args.kwargs
+    assert kwargs["labels"] == labels
     assert kwargs["persistent"] is False
     assert kwargs["create_timeout_seconds"] == 60
     assert kwargs["wait_seconds"] == 0
@@ -42,30 +74,40 @@ async def test_adapter_contract(provider, tmp_path):
     assert kwargs["lifecycle_policy"] == {"timeout_seconds": 400, "on_timeout": "delete"}
     assert kwargs["resources"].cpu == kwargs["resources"].cpu_max == 2
     assert kwargs["resources"].memory_mib == kwargs["resources"].memory_max_mib == 8192
-    assert [item async for item in provider.machines("owner")] == [("mine", "run")]
+    assert machine.id == "mine"
     await machine.wait_ready()
     box.wait.assert_awaited_once_with(until="started", timeout=60)
     box.docker.wait_until_ready.assert_awaited_once()
     await machine.prepare(tmp_path / "bundle")
     box.fs.upload_file.assert_awaited_once()
     await provider.delete(machine.id)
-    api.delete.side_effect = adapter.NotFoundError("already gone")
     await provider.delete(machine.id)
-    assert api.delete.await_count == 2
+    assert api.delete.await_args_list == [call("mine", timeout=20)] * 2
 
 
 @pytest.mark.parametrize(
     "error",
     [
-        adapter.AuthenticationError,
-        adapter.ForbiddenError,
-        adapter.NotFoundError,
-        adapter.RateLimitError,
+        errors.ForbiddenError,
+        errors.NotFoundError,
+        errors.ProjectBudgetExceededError,
+        errors.OrgSuspendedError,
+        errors.UnprocessableEntityError,
     ],
 )
 async def test_rejected_create(provider, error):
     provider.api.create.side_effect = error("denied")
     with pytest.raises(NotProvisioned):
+        await provider.create({}, lambda: 200)
+
+
+@pytest.mark.parametrize(
+    "error", [errors.BadRequestError, errors.ServiceUnavailableError, errors.ConnectionError]
+)
+async def test_ambiguous_allocations_keep_the_reservation(provider, error):
+    # Even a successful create with a missing ID is a BadRequestError in the SDK.
+    provider.api.create.side_effect = error("unknown outcome")
+    with pytest.raises(error):
         await provider.create({}, lambda: 200)
 
 
@@ -76,19 +118,14 @@ async def test_image_unavailable(provider):
     provider.api.create.assert_not_awaited()
 
 
-async def test_stream(provider):
+async def test_stream(ready_provider):
+    provider = ready_provider
     box = provider.api.create.return_value
     job = box.process.start.return_value
-    job.wait.return_value.exit_code = 1
-
-    async def events(encoding):
-        assert encoding == "base64"
-        yield SimpleNamespace(type="log", frame=SimpleNamespace(data="dGVzdA=="))
 
     async def lost(encoding):
         yield SimpleNamespace(type="warning")
 
-    job.stream_logs = events
     machine = await provider.create({}, lambda: 200)
     assert [item async for item in machine.execute(["act"])] == [b"test", 1]
     command = box.process.start.call_args.kwargs["argv"]
@@ -98,10 +135,9 @@ async def test_stream(provider):
         await anext(machine.execute(["act"]))
 
 
-async def test_failed_boot_reports_machine_for_cleanup_and_accounting(provider):
-    provider.api.create.side_effect = adapter.SandboxTerminalStateError(
-        "failed-id", "error", operation="create"
-    )
+@pytest.mark.parametrize("error", [errors.SandboxTerminalStateError, errors.QueueTimeoutError])
+async def test_failed_boot_reports_machine_for_cleanup_and_accounting(provider, error):
+    provider.api.create.side_effect = error("failed-id", "error", operation="create")
     with pytest.raises(BootFailed) as err:
         await provider.create({}, lambda: 200)
     assert err.value.machine_id == "failed-id"

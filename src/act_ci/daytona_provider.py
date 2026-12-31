@@ -13,8 +13,11 @@ from daytona.v2.errors import (
     AuthenticationError,
     ForbiddenError,
     NotFoundError,
+    OrgSuspendedError,
+    ProjectBudgetExceededError,
     RateLimitError,
     SandboxTerminalStateError,
+    UnprocessableEntityError,
 )
 from daytona.v2.types import DaytonaConfig, Resources
 
@@ -135,7 +138,17 @@ class DaytonaProvider:
         except SandboxTerminalStateError as exc:
             # A terminal boot still has a machine ID and can use billed time.
             raise BootFailed(exc.sandbox_id) from None
-        except (AuthenticationError, ForbiddenError, NotFoundError, RateLimitError):
+        except (
+            AuthenticationError,
+            ForbiddenError,
+            NotFoundError,
+            OrgSuspendedError,
+            ProjectBudgetExceededError,
+            RateLimitError,
+            UnprocessableEntityError,
+        ):
+            # Only definite refusals. Even a BadRequestError can mean an
+            # accepted allocation whose response was missing the machine ID.
             raise NotProvisioned from None
         return DaytonaMachine(sandbox)
 
