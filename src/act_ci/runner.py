@@ -1422,6 +1422,10 @@ class RunnerWorker:
         used_cgroup_v2 = False
         cleanup_ok = True
         requeue_local = False
+        remote_started = False
+        # A local retry can replace a remote checkout with another SHA of
+        # exactly the same length. Don't reuse its live-log cursor.
+        checkout_step = "overflow-checkout" if slot.remote else "checkout"
         act_finished = False  # only save cache entries if act ended by itself
         ctl = slot.cgroup_ctl if self.settings.budgets_enabled else None
         image_watcher: ImageUseWatcher | None = None
@@ -1432,6 +1436,11 @@ class RunnerWorker:
             if deferred_sha is not None:
                 self.db.set_run_commit_sha(run_id, deferred_sha)
                 deferred_sha = None
+
+        def before_remote_start() -> None:
+            nonlocal remote_started
+            record_deferred_commit()
+            remote_started = True  # Never requeue if act could have started.
 
         try:
             # Never let this run use the previous run's refs or cache.
@@ -1485,7 +1494,7 @@ class RunnerWorker:
             # Step 1: Clone & checkout exact commit
             self._append_system_step(
                 run_id,
-                step_id="checkout",
+                step_id=checkout_step,
                 step_name="Clone repository",
                 status="running",
                 text=f"Cloning {masker.mask(repo_row['git_url'])} at ref '{masker.mask(run_row['requested_ref'])}'...\n",
@@ -1538,12 +1547,7 @@ class RunnerWorker:
                 # a pending status for this SHA until remote setup has succeeded.
                 deferred_sha = commit_sha
             else:
-                try:
-                    self.db.set_run_commit_sha(run_id, commit_sha)
-                except sqlite3.Error:
-                    if not slot.remote:
-                        raise
-                    raise overflow.LocalOnly from None
+                self.db.set_run_commit_sha(run_id, commit_sha)
             if known_fork and not is_branch_head(slot_state.remote_refs, commit_sha):
                 # Asked for by hand (for example with a pull request ref): it isn't linked to
                 # an approved commit, so it would run fork code with secrets (ACT-3). Once the
@@ -1579,7 +1583,7 @@ class RunnerWorker:
                 }), encoding="utf-8")
             self._append_system_step(
                 run_id,
-                step_id="checkout",
+                step_id=checkout_step,
                 step_name="Clone repository",
                 status="passed",
                 exit_code=0,
@@ -1594,7 +1598,7 @@ class RunnerWorker:
             if run_secrets.withheld:
                 self._append_system_step(
                     run_id,
-                    step_id="secrets",
+                    step_id="overflow-secrets" if slot.remote else "secrets",
                     step_name="Secrets",
                     status="passed",
                     exit_code=0,
@@ -1630,7 +1634,7 @@ class RunnerWorker:
             if slot.remote:
                 store_key_after_pass = False
                 act_rc = await self._invoke_act(
-                    on_remote_start=record_deferred_commit,
+                    on_remote_start=before_remote_start,
                     run_id=run_id,
                     repo_row=repo_row,
                     run_row=run_row,
@@ -1899,26 +1903,30 @@ class RunnerWorker:
             final_error = masker.mask(str(exc))
             self._append_system_step(
                 run_id,
-                step_id="checkout",
+                step_id=checkout_step,
                 step_name="Clone repository",
                 status="failed",
                 exit_code=exc.exit_code,
                 text=masker.mask(f"{exc}\n"),
             )
         except Exception as exc:
-            if slot.remote and self.db.get_run(run_id) is None:
-                return
-            final_status = "failed"
-            final_exit_code = 1
-            final_error = masker.mask(str(exc))
-            self._append_system_step(
-                run_id,
-                step_id="lifecycle",
-                step_name="Runner error",
-                status="failed",
-                exit_code=1,
-                text=masker.mask(f"Runner error: {exc}\n"),
-            )
+            if slot.remote and not remote_started and isinstance(exc, sqlite3.Error):
+                logger.warning("Database unavailable during overflow setup for %s", run_id)
+                requeue_local = True
+            else:
+                if slot.remote and self.db.get_run(run_id) is None:
+                    return
+                final_status = "failed"
+                final_exit_code = 1
+                final_error = masker.mask(str(exc))
+                self._append_system_step(
+                    run_id,
+                    step_id="lifecycle",
+                    step_name="Runner error",
+                    status="failed",
+                    exit_code=1,
+                    text=masker.mask(f"Runner error: {exc}\n"),
+                )
         finally:
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
             # act has stopped by now, so its uploads are complete: keep them first (ACT-36).
@@ -2067,14 +2075,22 @@ class RunnerWorker:
         return event_path, act_cwd
 
     def _is_cancelled(
-        self, run_id: str, slot_state: SlotState | None = None
+        self, run_id: str, slot_state: SlotState | None = None, *, polling: bool = False
     ) -> bool:
         if slot_state is not None and slot_state.cancel_event.is_set():
             return True
         for st in self.slots:
             if st.active_run_id == run_id and st.cancel_event.is_set():
                 return True
-        fresh = self.db.get_run(run_id)
+        try:
+            fresh = self.db.get_run(run_id)
+        except sqlite3.Error:
+            # A missed poll shouldn't kill a running job. Preflight checks,
+            # including every check before uploading or starting, stay strict.
+            if not polling or slot_state is None or not slot_state.slot.remote:
+                raise
+            logger.debug("Could not poll cancellation for %s", run_id)
+            return False
         if fresh is None:
             # Deleting a repository removes its runs. Don't keep paying for
             # a machine whose run can no longer be polled or cancelled.
@@ -2346,7 +2362,7 @@ class RunnerWorker:
         comm_task = asyncio.create_task(proc.communicate())
         try:
             while not comm_task.done():
-                if self._is_cancelled(run_id, slot_state):
+                if self._is_cancelled(run_id, slot_state, polling=True):
                     await self._terminate_process_group(proc)
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(comm_task, timeout=1.0)
@@ -2795,8 +2811,8 @@ class RunnerWorker:
             if act_cwd is not None and act_cwd != workspace_dir:
                 raise overflow.LocalOnly
 
-            def remaining_time() -> float:
-                if self._is_cancelled(run_id, target_state):
+            def remaining_time(*, polling: bool = False) -> float:
+                if self._is_cancelled(run_id, target_state, polling=polling):
                     raise _RunCancelled()
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
@@ -2814,7 +2830,7 @@ class RunnerWorker:
             )
             try:
                 while not packing.done():
-                    await asyncio.wait([packing], timeout=min(remaining_time(), 0.25))
+                    await asyncio.wait([packing], timeout=min(remaining_time(polling=True), 0.25))
                 packing.result()
             except (OSError, tarfile.TarError):
                 remaining_time()  # A simultaneous timeout or cancellation wins over requeue.
@@ -2849,7 +2865,7 @@ class RunnerWorker:
                 await _stream_stdout(output)
                 # A cancel arriving after this point must not discard the
                 # workflow result while the machine is being deleted.
-                if self._is_cancelled(run_id, target_state):
+                if self._is_cancelled(run_id, target_state, polling=True):
                     interrupted = _RunCancelled()
                 elif asyncio.get_running_loop().time() >= deadline:
                     interrupted = _RunTimedOut()
@@ -2869,14 +2885,14 @@ class RunnerWorker:
             )
             try:
                 while not job.done() and run_id not in self.pool.cleaning:
-                    await asyncio.wait([job], timeout=min(remaining_time(), 0.25))
+                    await asyncio.wait([job], timeout=min(remaining_time(polling=True), 0.25))
                 result = await job
                 if interrupted:
                     raise interrupted
                 return result
             except overflow.LocalOnly:
                 # Setup can finish between two polls, including during cancellation.
-                remaining_time()
+                remaining_time(polling=True)
                 raise
             finally:
                 if not job.done():

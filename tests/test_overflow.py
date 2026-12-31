@@ -1081,7 +1081,9 @@ def remember_fork_head(setup, repo, sha):
     )
 
 
-@pytest.mark.parametrize("stage", ["policy", "checkout_sha", "deferred_sha"])
+@pytest.mark.parametrize(
+    "stage", ["policy", "checkout_start", "checkout_end", "checkout_sha", "deferred_sha"]
+)
 async def test_transient_database_failure_before_execution_requeues_locally(
     setup, monkeypatch, stage, caplog
 ):
@@ -1095,10 +1097,14 @@ async def test_transient_database_failure_before_execution_requeues_locally(
     if stage == "policy":
         # The checkout reads the repo first. Fail its first pre-rental policy check.
         check = fail_once(monkeypatch, setup.db, "get_repo_by_id", after=1)
+    elif stage in {"checkout_start", "checkout_end"}:
+        check = fail_once(
+            monkeypatch, setup.db, "upsert_step_log", after=int(stage == "checkout_end")
+        )
     else:
         check = fail_once(monkeypatch, setup.db, "set_run_commit_sha")
     await w.execute_claimed_run(claim)
-    assert check.call_count == (2 if stage == "policy" else 1)
+    assert check.call_count == (2 if stage in {"policy", "checkout_end"} else 1)
     assert setup.db.get_run(run_id)["status"] == "queued"
     assert not setup.db.list_active_reservations()
     assert not w.pool.provider.ready.is_set()
@@ -1107,7 +1113,55 @@ async def test_transient_database_failure_before_execution_requeues_locally(
     assert w._claim_next([]) is None
     local = w._claim_next(["slot-0"])
     assert local["id"] == run_id
-    assert bool(local["commit_sha"]) == (stage == "policy")
+    assert bool(local["commit_sha"]) == (stage in {"policy", "checkout_end"})
+
+
+@pytest.mark.parametrize("stage", ["waiting", "upload_check", "running", "fallback"])
+async def test_cancellation_poll_failure_never_repeats_a_remote_job(
+    setup, stage, monkeypatch, caplog
+):
+    w = setup.worker
+    p = w.pool.provider
+    run_id = enqueue(setup)
+    observed = asyncio.Event()
+    attempts = []
+    get_run = setup.db.get_run
+
+    def fail_read(run):
+        monkeypatch.setattr(setup.db, "get_run", get_run)
+        observed.set()
+        raise sqlite3.OperationalError("private storage details")
+
+    async def ready():
+        if stage in {"waiting", "upload_check"}:
+            monkeypatch.setattr(setup.db, "get_run", fail_read)
+            if stage == "waiting":
+                await asyncio.wait_for(observed.wait(), 3)
+        elif stage == "fallback":
+            monkeypatch.setattr(setup.db, "get_run", fail_read)
+            raise RuntimeError("machine unavailable")
+
+    async def execute(argv):
+        attempts.append(argv)
+        if stage == "running":
+            monkeypatch.setattr(setup.db, "get_run", fail_read)
+            await asyncio.wait_for(observed.wait(), 3)
+        yield 0
+
+    monkeypatch.setattr(p, "wait_ready", ready)
+    monkeypatch.setattr(p, "execute", execute)
+    await w.execute_claimed_run(w._claim_next([]))
+    assert observed.is_set()
+    assert p.deleted == [p.id] and not p.live
+    assert not setup.db.list_active_reservations()
+    assert "private storage details" not in caplog.text
+    if stage in {"upload_check", "fallback"}:
+        assert not hasattr(p, "files") and not attempts
+        assert get_run(run_id)["status"] == "queued"
+        assert w._claim_next([]) is None
+    else:
+        assert len(attempts) == 1
+        assert get_run(run_id)["status"] == "passed"
 
 
 @pytest.mark.parametrize("at_head", [True, False])
@@ -1150,16 +1204,30 @@ async def test_fork_commit_must_be_a_current_branch_head_before_remote_execution
 async def test_branch_head_after_local_only_or_failed_setup(setup, monkeypatch, case):
     from unittest.mock import AsyncMock
 
+    from act_ci.live_logs import StepRequest, step_logs
+
     w = setup.worker
     repo = setup.db.get_repo_by_name("demo")
     original = await git(repo["git_url"], "rev-parse", "HEAD")
     setup.db.set_repo_branch_rules(repo["id"], cancel_outdated_branches=True, default_branch="main")
     if case == "merged_fork":
         remember_fork_head(setup, repo, original)
+
+    def checkout_log(cursor=None):
+        step = setup.db.list_run_step_meta(run_id)[0]
+        request = StepRequest(step["job_id"], step["step_id"], cursor)
+        return step_logs(setup.service, setup.log_cursors, run_id, [request])["steps"][0]
+
+    before = []
+
+    async def fail_after_checkout(bundle):
+        before.append(checkout_log())
+        raise RuntimeError("machine unavailable")
+
     if case == "protected":
         setup.db.set_repo_default_branch_secret_keys(repo["id"], ["DEMO"])
     else:
-        w.pool.provider.result = "preparation"
+        monkeypatch.setattr(w.pool.provider, "prepare", fail_after_checkout)
     run_id = enqueue(setup)
     await w.execute_claimed_run(w._claim_next([]))
     assert setup.db.get_run(run_id)["status"] == "queued"
@@ -1190,6 +1258,12 @@ async def test_branch_head_after_local_only_or_failed_setup(setup, monkeypatch, 
     expected = head if follow_branch else original
     assert ran == [(expected, "main", {"DEMO": "sample-secret"})]
     assert setup.db.get_run(run_id)["commit_sha"] == expected
+    if case == "merged_fork":
+        # A browser can miss the queued state and have the complete first
+        # checkout log. It must see the new SHA even at the same text length.
+        assert original in before[0]["text"] and before[0]["complete"]
+        after = checkout_log(before[0]["cursor"])
+        assert after["reset"] and head in after["text"] and original not in after["text"]
 
 
 @pytest.mark.parametrize("reason", ["cancelled", "timed_out", "shutdown"])
