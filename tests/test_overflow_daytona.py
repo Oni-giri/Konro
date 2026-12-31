@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from act_ci import daytona_provider as adapter
-from act_ci.overflow import NotProvisioned, Overflow
+from act_ci.overflow import BootFailed, NotProvisioned, Overflow
 
 
 @pytest.fixture
@@ -15,7 +15,7 @@ def provider(monkeypatch):
     api.images.pull.return_value = SimpleNamespace(id="image")
     monkeypatch.setattr(adapter, "AsyncDaytona", lambda config: api)
     monkeypatch.setattr(adapter.platform, "machine", lambda: "x86_64")
-    return adapter.DaytonaProvider(Overflow("example"))
+    return adapter.DaytonaProvider(Overflow("provider-fixture-credential"))
 
 
 async def test_adapter_contract(provider, tmp_path):
@@ -88,19 +88,19 @@ async def test_stream(provider):
     machine = await provider.create({}, lambda: 200)
     assert [item async for item in machine.execute(["act"])] == [b"test", 1]
     command = box.process.start.call_args.kwargs["argv"]
-    assert "-i" in command and "example" not in str(command)
+    assert "-i" in command and provider.config.api_key not in str(command)
     job.stream_logs = lost
     with pytest.raises(RuntimeError):
         await anext(machine.execute(["act"]))
 
 
-async def test_failed_boot_cleans_up_terminal_sandbox(provider):
+async def test_failed_boot_reports_machine_for_cleanup_and_accounting(provider):
     provider.api.create.side_effect = adapter.SandboxTerminalStateError(
         "failed-id", "error", operation="create"
     )
-    with pytest.raises(NotProvisioned):
+    with pytest.raises(BootFailed) as err:
         await provider.create({}, lambda: 200)
-    provider.api.delete.assert_awaited_once_with("failed-id", timeout=20)
+    assert err.value.machine_id == "failed-id"
 
 
 def test_secret_pipe_unlinks_file_before_act_and_preserves_input(tmp_path):
@@ -133,6 +133,25 @@ def test_secret_pipe_unlinks_file_before_act_and_preserves_input(tmp_path):
         check=True,
     )
     assert result.stdout == content
+    assert not (tmp_path / "input").exists()
+
+
+def test_secret_pipe_closes_when_act_exits_without_reading(tmp_path):
+    import subprocess
+
+    work = tmp_path / "work"
+    work.mkdir()
+    (tmp_path / "act.secrets").write_text("EXAMPLE=fixture")
+    result = subprocess.run(
+        ["sh", "-c", adapter._START_ACT, "konro", "sh", "-c", "echo invalid >&2; exit 42"],
+        check=False,
+        cwd=work,
+        capture_output=True,
+        timeout=5,
+    )
+    assert result.returncode == 42
+    assert result.stdout == b"invalid\n"
+    assert not (tmp_path / "act.secrets").exists()
     assert not (tmp_path / "input").exists()
 
 

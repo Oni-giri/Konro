@@ -96,6 +96,7 @@ def available(conn: sqlite3.Connection, cfg: Overflow, now: datetime) -> float:
 
 # Bound provisioning separately so an unavailable provider can't hold the queue.
 SETUP_SECONDS = 120
+CLEANUP_BACKOFF_SECONDS = 5
 GRACE_SECONDS = 60
 
 
@@ -135,6 +136,14 @@ class Provider(Protocol):
 
 class NotProvisioned(Exception):
     """The provider definitely did not create a machine."""
+
+
+class BootFailed(Exception):
+    """The provider allocated a machine but could not start it."""
+
+    def __init__(self, machine_id: str):
+        super().__init__("Machine failed to boot")
+        self.machine_id = machine_id
 
 
 class LocalOnly(Exception):
@@ -235,7 +244,7 @@ class Pool:
         self.owner = _installation_id(db.db_path.parent)
         self.active: set[str] = set()
         self.cleaning: set[str] = set()
-        self._lost_create = asyncio.Event()
+        self._cleanup_needed = asyncio.Event()
 
     def finish(self, run_id: str) -> None:
         with self.db.connection(write=True) as conn:
@@ -250,6 +259,8 @@ class Pool:
                 await self.provider.delete(machine_id)
         except Exception:  # noqa: BLE001 - retry any provider failure without logging API data
             logger.warning("Overflow deletion pending for %s; will retry during cleanup", run_id)
+            if run_id in self.active:  # Wake once on release, never loop on sweep failures.
+                self._cleanup_needed.set()
         else:
             try:
                 self.finish(run_id)
@@ -302,15 +313,17 @@ class Pool:
                 await self.sweep()
             except Exception:  # noqa: BLE001 - the periodic cleanup task must survive
                 logger.warning("Overflow cleanup interrupted; will retry")
-            # A create with no response can still be billable. Look now, then
-            # once more after the provider's queue and listing have settled.
+            # Lost create responses and failed deletions can both be billable.
+            # Retry shortly, then again after the provider's queue has settled.
             try:
-                await asyncio.wait_for(self._lost_create.wait(), SETUP_SECONDS if retry else 600)
+                async with asyncio.timeout(SETUP_SECONDS if retry else 600):
+                    await self._cleanup_needed.wait()
             except TimeoutError:
                 retry = False
             else:
-                self._lost_create.clear()
+                self._cleanup_needed.clear()
                 retry = True
+                await asyncio.sleep(CLEANUP_BACKOFF_SECONDS)
 
     async def run(
         self,
@@ -321,7 +334,7 @@ class Pool:
         consume: Callable[[RemoteOutput], Awaitable[None]],
         can_upload: Callable[[], bool],
     ) -> int:
-        machine = None
+        machine_id = None
         requested = False
 
         def begin() -> int:
@@ -343,14 +356,21 @@ class Pool:
                 raise LocalOnly
             try:
                 async with asyncio.timeout(SETUP_SECONDS):
-                    machine = await self.provider.create(
-                        {"konro": self.owner, "run": run_id}, begin
-                    )
-                    with self.db.connection(write=True) as conn:
-                        conn.execute(
-                            "UPDATE overflow_leases SET machine = ? WHERE run_id = ?",
-                            (machine.id, run_id),
+                    try:
+                        machine = await self.provider.create(
+                            {"konro": self.owner, "run": run_id}, begin
                         )
+                        machine_id = machine.id
+                    except BootFailed as exc:
+                        machine_id = exc.machine_id
+                        raise
+                    finally:
+                        if machine_id is not None:
+                            with self.db.connection(write=True) as conn:
+                                conn.execute(
+                                    "UPDATE overflow_leases SET machine = ? WHERE run_id = ?",
+                                    (machine_id, run_id),
+                                )
                     if not can_upload():
                         raise LocalOnly
                     await machine.wait_ready()
@@ -392,8 +412,8 @@ class Pool:
         finally:
             self.cleaning.add(run_id)
             try:
-                if machine is not None:
-                    cleanup = asyncio.create_task(self.release(run_id, machine.id))
+                if machine_id is not None:
+                    cleanup = asyncio.create_task(self.release(run_id, machine_id))
                     try:
                         await asyncio.shield(cleanup)
                     except asyncio.CancelledError:
@@ -402,5 +422,5 @@ class Pool:
             finally:
                 self.active.discard(run_id)
                 self.cleaning.discard(run_id)
-                if requested and machine is None:
-                    self._lost_create.set()
+                if requested and machine_id is None:
+                    self._cleanup_needed.set()

@@ -299,10 +299,10 @@ def impact_summary(
         # Runs that may have been queued or running inside the window.
         rows = conn.execute(
             """
-            SELECT id, status, created_at, started_at, finished_at, replaced_by_run_id,
-                   reused_from_run_id
-            FROM runs
-            WHERE created_at >= ? OR finished_at IS NULL OR finished_at >= ?
+            SELECT r.status, r.created_at, r.started_at, r.finished_at, r.replaced_by_run_id,
+                   r.reused_from_run_id, rr.slot_id
+            FROM runs r LEFT JOIN run_resources rr ON rr.run_id = r.id
+            WHERE r.created_at >= ? OR r.finished_at IS NULL OR r.finished_at >= ?
             """,
             (since_iso, since_iso),
         ).fetchall()
@@ -328,7 +328,8 @@ def impact_summary(
         queue_end = started or finished or (now if r["status"] == "queued" else None)
         if queue_end is not None:
             queued_intervals.append((max(created, since), min(queue_end, now)))
-        if started is not None:
+        # Capacity counts the server's own Docker slots, even with overflow enabled.
+        if started is not None and not (r["slot_id"] or "").startswith("overflow-"):
             run_end = finished or (now if r["status"] == "running" else started)
             running_intervals.append((max(started, since), min(run_end, now)))
 

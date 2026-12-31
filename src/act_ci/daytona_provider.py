@@ -18,7 +18,7 @@ from daytona.v2.errors import (
 )
 from daytona.v2.types import DaytonaConfig, Resources
 
-from act_ci.overflow import ROOT, NotProvisioned, Overflow
+from act_ci.overflow import ROOT, BootFailed, NotProvisioned, Overflow
 
 # Feed act through a one-use pipe. Unlink the regular file before starting
 # act so even a job that can mount the sandbox disk won't find it there.
@@ -27,9 +27,17 @@ set -eu
 exec 3<../act.secrets
 rm ../act.secrets
 mkfifo ../input
-(cat <&3 >../input && rm ../input) &
+# Open the FIFO in the background shell itself so it can be stopped
+# if act exits without reading it (for example, on an invalid option).
+(exec >../input; cat <&3; rm -f ../input) >/dev/null 2>&1 &
+writer=$!
 exec 3<&-
-exec "$@" 2>&1
+trap '
+    if [ -p ../input ]; then kill "$writer" 2>/dev/null || :; fi
+    wait "$writer" 2>/dev/null || :
+    rm -f ../input
+' EXIT
+"$@" 2>&1
 """
 
 
@@ -120,10 +128,8 @@ class DaytonaProvider:
                 lifecycle_policy={"timeout_seconds": lifetime, "on_timeout": "delete"},
             )
         except SandboxTerminalStateError as exc:
-            # Even a failed boot can leave a sandbox record. If deletion
-            # fails, keep the lease for the next reconciliation.
-            await self.delete(exc.sandbox_id)
-            raise NotProvisioned from None
+            # A terminal boot still has a machine ID and can use billed time.
+            raise BootFailed(exc.sandbox_id) from None
         except (AuthenticationError, ForbiddenError, NotFoundError, RateLimitError):
             raise NotProvisioned from None
         return DaytonaMachine(sandbox)

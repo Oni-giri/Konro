@@ -1466,6 +1466,17 @@ class RunnerWorker:
                 raise _CloneFailed(1, "The checked out commit changed after overflow setup")
             if run_row.get("push_branch") and commit_sha != run_row["requested_ref"]:
                 raise _CloneFailed(1, "The checked out commit does not match the pushed commit")
+            # A checkout used only to check eligibility must not pin a local
+            # branch run to an old head and cost it its protected secrets.
+            run_secrets = choose_run_secrets(
+                secrets_dict,
+                default_branch_only,
+                remote_refs=slot_state.remote_refs,
+                commit_sha=commit_sha,
+                changed=changed,
+            )
+            if slot.remote and default_branch_only.intersection(run_secrets.given):
+                raise overflow.LocalOnly
             self.db.set_run_commit_sha(run_id, commit_sha)
             if (
                 pr_commit is None
@@ -1518,15 +1529,6 @@ class RunnerWorker:
                     else ""
                 ),
             )
-            run_secrets = choose_run_secrets(
-                secrets_dict,
-                default_branch_only,
-                remote_refs=slot_state.remote_refs,
-                commit_sha=commit_sha,
-                changed=changed,
-            )
-            if slot.remote and default_branch_only.intersection(run_secrets.given):
-                raise overflow.LocalOnly
             if run_secrets.withheld:
                 self._append_system_step(
                     run_id,
@@ -1883,6 +1885,19 @@ class RunnerWorker:
                 finally:
                     cleanup_ok = await self._cleanup_and_reset_slot(slot_state)
 
+            # Quarantine the slot even when repository deletion removed the run.
+            if not cleanup_ok:
+                slot_state.healthy = False
+                slot_state.unhealthy_reason = (
+                    f"Cleanup failed after {run_id}; holding reservation until slot recovers"
+                )
+                slot_state.stuck_run_id = run_id
+                logger.error(
+                    "Cleanup failed for %s on %s; keeping reservation active and marking slot unhealthy",
+                    run_id,
+                    slot.slot_id,
+                )
+
         if requeue_local:
             if self.db.requeue_overflow(run_id):
                 self._wake_event.set()
@@ -1903,12 +1918,8 @@ class RunnerWorker:
         )
         if finished_row is None:
             return
-        run_seconds = (
-            compute_duration_seconds(
-                finished_row.get("started_at"), finished_row.get("finished_at")
-            )
-            if finished_row
-            else None
+        run_seconds = compute_duration_seconds(
+            finished_row.get("started_at"), finished_row.get("finished_at")
         )
         self.db.upsert_run_resources(
             run_id,
@@ -1931,21 +1942,8 @@ class RunnerWorker:
             oom_killed=cgroup_oom_killed or sampled_metrics.oom_killed,
         )
 
-        # Hold the slot and reservation until cleanup succeeds; if cleanup failed, keep
-        # the reservation active and take the slot out of rotation until it recovers.
         if cleanup_ok:
             self.db.release_run_reservation(run_id)
-        else:
-            slot_state.healthy = False
-            slot_state.unhealthy_reason = (
-                f"Cleanup failed after {run_id}; holding reservation until slot recovers"
-            )
-            slot_state.stuck_run_id = run_id
-            logger.error(
-                "Cleanup failed for %s on %s; keeping reservation active and marking slot unhealthy",
-                run_id,
-                slot.slot_id,
-            )
 
         if defer_callback:
             self.schedule_callback(

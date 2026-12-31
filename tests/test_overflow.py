@@ -26,7 +26,8 @@ class FakeProvider:
         self.ready = asyncio.Event()
 
     async def create(self, labels, begin):
-        assert begin() > 0
+        lifetime = begin()
+        assert lifetime > 0
         if self.result == "unavailable":
             raise RuntimeError("private API error")
         self.live[self.id] = labels
@@ -298,6 +299,65 @@ async def test_failed_delete_holds_capacity_until_sweep(setup, monkeypatch):
     await w.pool.sweep()
     assert not provider.live
     assert w._claim_next([])
+
+
+async def test_delete_failure_wakes_cleanup_for_a_prompt_retry(setup, monkeypatch):
+    from act_ci import overflow
+
+    w = setup.worker
+    provider = w.pool.provider
+    deleted = asyncio.Event()
+    started = asyncio.Event()
+    original_delete = provider.delete
+    original_sweep = w.pool.sweep
+
+    async def sweep():
+        await original_sweep()
+        started.set()
+
+    async def delete(machine_id):
+        if machine_id in w.pool.provider.live and not w.pool.cleaning:
+            await original_delete(machine_id)
+            deleted.set()
+        else:
+            raise ConnectionError
+
+    monkeypatch.setattr(overflow, "CLEANUP_BACKOFF_SECONDS", 0.01)
+    monkeypatch.setattr(w.pool, "sweep", sweep)
+    monkeypatch.setattr(provider, "delete", delete)
+    cleanup = asyncio.create_task(w.pool.cleanup_loop())
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        enqueue(setup)
+        await w.execute_claimed_run(w._claim_next([]))
+        await asyncio.wait_for(deleted.wait(), 2)
+        assert not provider.live
+    finally:
+        cleanup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cleanup
+
+
+async def test_failed_boot_is_billed_until_confirmed_deletion(setup, monkeypatch):
+    from act_ci.overflow import BootFailed
+
+    w = setup.worker
+    provider = w.pool.provider
+
+    async def failed_boot(labels, begin):
+        begin()
+        provider.live[provider.id] = labels
+        raise BootFailed(provider.id)
+
+    monkeypatch.setattr(provider, "create", failed_boot)
+    run_id = enqueue(setup)
+    await w.execute_claimed_run(w._claim_next([]))
+    assert provider.deleted == [provider.id]
+    assert not provider.live
+    assert setup.db.get_run(run_id)["status"] == "queued"
+    metrics = setup.db.get_run_resources(run_id)
+    assert metrics["overflow_machine"] == provider.id
+    assert metrics["overflow_minutes"] > 0
 
 
 def test_remote_can_run_when_docker_locks_an_idle_local_slot(setup):
@@ -602,7 +662,8 @@ async def test_revoke_while_daytona_waits_for_docker(setup, monkeypatch):
     assert setup.db.get_run(run_id)["status"] == "queued"
 
 
-async def test_overflow_fallback_keeps_the_checked_out_commit(setup, monkeypatch):
+@pytest.mark.parametrize("protected", [True, False])
+async def test_branch_head_after_local_only_or_failed_setup(setup, monkeypatch, protected):
     import subprocess
     from unittest.mock import AsyncMock
 
@@ -614,25 +675,38 @@ async def test_overflow_fallback_keeps_the_checked_out_commit(setup, monkeypatch
     w = setup.worker
     repo = setup.db.get_repo_by_name("demo")
     original = await git(repo["git_url"], "rev-parse", "HEAD")
-    w.pool.provider.result = "preparation"
+    setup.db.set_repo_branch_rules(repo["id"], cancel_outdated_branches=True, default_branch="main")
+    if protected:
+        setup.db.set_repo_default_branch_secret_keys(repo["id"], ["DEMO"])
+    else:
+        w.pool.provider.result = "preparation"
     run_id = enqueue(setup)
     await w.execute_claimed_run(w._claim_next([]))
     assert setup.db.get_run(run_id)["status"] == "queued"
+    assert setup.db.get_run(run_id)["commit_sha"] == (None if protected else original)
     await git(repo["git_url"], "commit", "--allow-empty", "-m", "moving branch")
+    head = await git(repo["git_url"], "rev-parse", "HEAD")
+    # New triggers can only merge if the fallback will still follow the branch.
+    assert (enqueue(setup) == run_id) is protected
     ran = []
 
     async def invoke(**kwargs):
         path = kwargs["workspace_dir"]
         ran.append(
-            (await git(path, "rev-parse", "HEAD"), await git(path, "branch", "--show-current"))
+            (
+                await git(path, "rev-parse", "HEAD"),
+                await git(path, "branch", "--show-current"),
+                kwargs["secrets_dict"],
+            )
         )
         return 0
 
     monkeypatch.setattr(w, "_cleanup_slot_daemon_containers", AsyncMock(return_value=True))
     monkeypatch.setattr(w, "_invoke_act", invoke)
     await w.execute_claimed_run(w._claim_next(["slot-0"]))
-    assert ran == [(original, "main")]
-    assert setup.db.get_run(run_id)["commit_sha"] == original
+    expected = head if protected else original
+    assert ran == [(expected, "main", {"DEMO": "sample-secret"})]
+    assert setup.db.get_run(run_id)["commit_sha"] == expected
 
 
 async def test_bundle_failure_requeues_locally_before_provisioning(setup, monkeypatch):
@@ -755,6 +829,25 @@ async def test_rented_machine_uses_ephemeral_artifact_server_without_docker_acce
     assert argv[argv.index("--artifact-server-addr") + 1] == "127.0.0.1"
     assert str(w.settings.data_dir) not in str(argv)
     assert not w.slots[1].artifact_url
+
+
+async def test_repo_deleted_during_local_run_with_failed_cleanup(setup, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    w = setup.worker
+    run_id = enqueue(setup)
+
+    async def remove_repo(**kwargs):
+        assert setup.service.delete_repo_admin(setup.db.get_repo_by_name("demo")["id"])
+        return 0
+
+    monkeypatch.setattr(w, "_cleanup_slot_daemon_containers", AsyncMock(return_value=True))
+    monkeypatch.setattr(w, "_cleanup_and_reset_slot", AsyncMock(return_value=False))
+    monkeypatch.setattr(w, "_invoke_act", remove_repo)
+    await w.execute_claimed_run(w._claim_next(["slot-0"]))
+    assert setup.db.get_run(run_id) is None
+    assert not w.local_slots[0].healthy
+    assert w.local_slots[0].stuck_run_id == run_id
 
 
 async def test_removing_repo_stops_running_machine_but_keeps_usage(setup):

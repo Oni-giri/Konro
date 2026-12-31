@@ -3299,6 +3299,8 @@ class Database:
               AND r.job_filter IS ? AND r.skip_reuse = ?
               -- Push runs carry a signed event and branch context that manual runs don't.
               AND r.push_branch = ''
+              -- Local fallback is pinned to the earlier checkout, not the next branch head.
+              AND r.commit_sha IS NULL
               -- Pull request runs (ACT-2) follow their own rules, and a fork's need approval.
               AND NOT EXISTS (SELECT 1 FROM github_pr_commits g WHERE g.run_id = r.id)
             ORDER BY r.created_at ASC, r.rowid ASC
