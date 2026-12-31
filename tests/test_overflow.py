@@ -803,6 +803,60 @@ async def test_branch_head_after_local_only_or_failed_setup(setup, monkeypatch, 
     assert setup.db.get_run(run_id)["commit_sha"] == expected
 
 
+@pytest.mark.parametrize("reason", ["cancelled", "timed_out", "shutdown"])
+async def test_interrupting_bundle_compression_joins_writer_before_cleanup(
+    setup, monkeypatch, reason
+):
+    import threading
+    from unittest.mock import AsyncMock
+
+    from act_ci import overflow
+
+    w = setup.worker
+    entered = threading.Event()
+    interrupted = threading.Event()
+    original = overflow._BundleStream.write
+
+    def slow_write(stream, data):
+        if not entered.is_set():
+            entered.set()
+            stream.stop.wait(timeout=5)
+        try:
+            return original(stream, data)
+        except InterruptedError:
+            interrupted.set()
+            raise
+
+    monkeypatch.setattr(overflow._BundleStream, "write", slow_write)
+    create = AsyncMock()
+    monkeypatch.setattr(w.pool.provider, "create", create)
+    if reason == "timed_out":
+        with setup.db.connection(write=True) as conn:
+            conn.execute("UPDATE repos SET timeout_seconds = 1")
+    run_id = enqueue(setup)
+    slot = w.slots[1]
+    task = asyncio.create_task(w.execute_claimed_run(w._claim_next([])))
+    assert await asyncio.to_thread(entered.wait, 3)
+    if reason == "shutdown":
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+    else:
+        if reason == "cancelled":
+            setup.service.cancel_run(ADMIN_PRINCIPAL, run_id)
+        await asyncio.wait_for(task, 2)
+        assert setup.db.get_run(run_id)["status"] == reason
+    assert interrupted.is_set()
+    create.assert_not_awaited()
+    assert not list(slot.slot.temp_root.iterdir())
+    assert not list(slot.slot.workspace_root.iterdir())
+    with setup.db.connection() as conn:
+        assert conn.execute(
+            "SELECT requested IS NULL AND finished = started FROM overflow_leases WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()[0]
+
+
 async def test_bundle_failure_requeues_locally_before_provisioning(setup, monkeypatch):
     from unittest.mock import Mock
 

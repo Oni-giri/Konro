@@ -2718,14 +2718,37 @@ class RunnerWorker:
             assert self.pool is not None
             if act_cwd is not None and act_cwd != workspace_dir:
                 raise overflow.LocalOnly
+
+            def remaining_time() -> float:
+                if self._is_cancelled(run_id, target_state):
+                    raise _RunCancelled()
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise _RunTimedOut()
+                return remaining
+
+            remaining_time()
             bundle = run_tmp_dir / "bundle.tar.gz"
-            try:
-                await asyncio.to_thread(
-                    overflow.pack, bundle, self.settings.act_binary, workspace_dir, secret_file, event_path
+            stop_packing = threading.Event()
+            packing = asyncio.create_task(
+                asyncio.to_thread(
+                    overflow.pack, bundle, self.settings.act_binary, workspace_dir,
+                    secret_file, event_path, stop=stop_packing,
                 )
+            )
+            try:
+                while not packing.done():
+                    await asyncio.wait([packing], timeout=min(remaining_time(), 0.25))
+                packing.result()
             except (OSError, tarfile.TarError):
                 logger.warning("Cannot prepare the overflow bundle for %s, waiting for a local slot", run_id)
                 raise overflow.LocalOnly from None
+            finally:
+                # Cancelling to_thread alone leaves the writer running. Join it
+                # before the worker removes the workspace and temporary files.
+                if not packing.done():
+                    stop_packing.set()
+                    await asyncio.gather(packing, return_exceptions=True)
 
             def can_upload() -> bool:
                 latest = self.db.get_repo_by_id(run_row["repo_id"])
@@ -2753,31 +2776,20 @@ class RunnerWorker:
                 elif asyncio.get_running_loop().time() >= deadline:
                     interrupted = _RunTimedOut()
 
-            if self._is_cancelled(run_id, target_state):
-                raise _RunCancelled()
-            if asyncio.get_running_loop().time() >= deadline:
-                raise _RunTimedOut()
+            remaining_time()
             job = asyncio.create_task(
                 self.pool.run(run_id, deadline, bundle, cmd, consume, can_upload)
             )
             try:
                 while not job.done() and run_id not in self.pool.cleaning:
-                    if self._is_cancelled(run_id, target_state):
-                        raise _RunCancelled()
-                    remaining = deadline - asyncio.get_running_loop().time()
-                    if remaining <= 0:
-                        raise _RunTimedOut()
-                    await asyncio.wait([job], timeout=min(remaining, 0.25))
+                    await asyncio.wait([job], timeout=min(remaining_time(), 0.25))
                 result = await job
                 if interrupted:
                     raise interrupted
                 return result
             except overflow.LocalOnly:
                 # Setup can finish between two polls, including during cancellation.
-                if self._is_cancelled(run_id, target_state):
-                    raise _RunCancelled() from None
-                if asyncio.get_running_loop().time() >= deadline:
-                    raise _RunTimedOut() from None
+                remaining_time()
                 raise
             finally:
                 if not job.done():

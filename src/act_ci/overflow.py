@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import gzip
 import logging
 import math
 import os
@@ -11,13 +12,14 @@ import re
 import shutil
 import sqlite3
 import tarfile
+import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, BinaryIO, Protocol
 
 from act_ci.env import env_setting
 
@@ -158,7 +160,28 @@ class RemoteFailure(Exception):
 ROOT = Path("/opt/konro")
 
 
-def pack(bundle: Path, binary: str, workspace: Path, secrets: Path, event: Path | None) -> None:
+class _BundleStream(gzip.GzipFile):
+    """Check for cancellation at every tar header and data chunk, even in a single large file."""
+
+    def __init__(self, stream: BinaryIO, stop: threading.Event | None):
+        self.stop = stop
+        super().__init__(fileobj=stream, mode="wb", compresslevel=1)
+
+    def write(self, data: bytes) -> int:
+        if self.stop is not None and self.stop.is_set():
+            raise InterruptedError("Overflow packing stopped")
+        return super().write(data)
+
+
+def pack(
+    bundle: Path,
+    binary: str,
+    workspace: Path,
+    secrets: Path,
+    event: Path | None,
+    *,
+    stop: threading.Event | None = None,
+) -> None:
     """Send only the checkout, executable and explicitly selected job inputs."""
     act = shutil.which(binary)
     if not act:
@@ -167,10 +190,10 @@ def pack(bundle: Path, binary: str, workspace: Path, secrets: Path, event: Path 
     try:
         with (
             os.fdopen(fd, "wb") as stream,
+            _BundleStream(stream, stop) as compressed,
             tarfile.open(
-                fileobj=stream,
-                mode="w:gz",
-                compresslevel=1,
+                fileobj=compressed,
+                mode="w",
                 dereference=False,
                 format=tarfile.GNU_FORMAT,  # BusyBox tar, including long UTF-8 paths
             ) as archive,
