@@ -15,7 +15,7 @@ import tarfile
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import aclosing, suppress
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -219,14 +219,13 @@ def pack(
         raise
 
 
-async def join_packing(task: asyncio.Task[None], stop: threading.Event) -> None:
-    """Finish the writer before removing its files, even if shutdown cancels the waiter."""
-    stop.set()
+async def join_cleanup(task: asyncio.Task[None]) -> None:
+    """Wait for packing or deletion to finish before propagating cancellation."""
     cancellation = None
     while not task.done():
         try:
-            # Unlike awaiting the task directly, wait never cancels the thread's
-            # future. A second cancellation must not release the directory early.
+            # Unlike awaiting the task directly, wait never cancels the child,
+            # even if shutdown interrupts the waiter more than once.
             await asyncio.wait([task])
         except asyncio.CancelledError as exc:
             cancellation = exc
@@ -242,10 +241,15 @@ class RemoteOutput:
 
     def __init__(self, events: AsyncGenerator[bytes | int, None]):
         self.exit_code: int | None = None
+        self.read_failed = False
         self.lines = self._lines(events)
 
     async def readline(self) -> bytes:
-        return await anext(self.lines, b"")
+        try:
+            return await anext(self.lines, b"")
+        except Exception:
+            self.read_failed = True
+            raise
 
     async def _lines(
         self, events: AsyncGenerator[bytes | int, None]
@@ -270,6 +274,37 @@ class RemoteOutput:
             yield b"[Oversized remote log line omitted]\n"
         elif line:
             yield bytes(line)
+
+
+async def _execute(
+    run_id: str,
+    machine: Machine,
+    argv: list[str],
+    consume: Callable[[RemoteOutput], Awaitable[None]],
+) -> int:
+    """Keep the exit code even if the last log flush or stream close fails."""
+    failure = "Lost contact with the overflow machine. Check the run before retrying."
+    output = None
+    try:
+        async with aclosing(machine.execute(argv)) as events:
+            output = RemoteOutput(events)
+            async with aclosing(output.lines):
+                try:
+                    await consume(output)
+                except Exception:
+                    if not output.read_failed:
+                        failure = "Konro could not process the overflow log. Check the server logs."
+                    raise
+    except Exception as exc:  # noqa: BLE001 - never include provider or workflow data
+        if output is not None and output.exit_code is not None:
+            logger.warning("Overflow log error after exit for %s (%s)", run_id, type(exc).__name__)
+        else:
+            logger.warning(
+                "Overflow execution for %s (%s). %s", run_id, type(exc).__name__, failure
+            )
+    if output is not None and output.exit_code is not None:
+        return output.exit_code
+    raise RemoteFailure(failure)
 
 
 def _installation_id(data_dir: Path) -> str:
@@ -484,26 +519,14 @@ class Pool:
                 # A lost create response may still mean a billable machine. Keep its
                 # reservation until swept or its hard lifetime expires.
                 raise LocalOnly from None
-            # Replace provider errors with a safe message. They may include
-            # credentials or untrusted output. Cancellation still propagates.
-            with suppress(Exception):
-                async with aclosing(machine.execute(argv)) as events:
-                    output = RemoteOutput(events)
-                    async with aclosing(output.lines):
-                        await consume(output)
-                    if output.exit_code is not None:
-                        return output.exit_code
-            raise RemoteFailure("Lost contact with the overflow machine. Check the run and retry.")
+            return await _execute(run_id, machine, argv, consume)
         finally:
             self.cleaning.add(run_id)
             try:
                 if machine_id is not None:
                     cleanup = asyncio.create_task(self.release(run_id, machine_id))
-                    try:
-                        await asyncio.shield(cleanup)
-                    except asyncio.CancelledError:
-                        await cleanup
-                        raise
+                    await join_cleanup(cleanup)
+                    cleanup.result()
             finally:
                 self.active.discard(run_id)
                 self.cleaning.discard(run_id)

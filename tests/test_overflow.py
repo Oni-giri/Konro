@@ -253,6 +253,87 @@ async def test_remote_lifecycle(setup, result, status):
     assert "Log with" in rows and "sample-secret" not in rows
 
 
+@pytest.mark.parametrize("stage", ["overflow", "status", "timer", "final"])
+@pytest.mark.parametrize("exit_code", [0, 1])
+async def test_local_log_write_failure_preserves_remote_result(
+    setup, monkeypatch, caplog, stage, exit_code
+):
+    import sqlite3
+
+    w = setup.worker
+    provider = w.pool.provider
+    original = setup.db.upsert_step_log
+    failed = asyncio.Event()
+
+    def write(run_id, **entry):
+        target = stage if stage in {"overflow", "status"} else "output"
+        if entry["step_id"] == target and not failed.is_set():
+            failed.set()
+            raise sqlite3.OperationalError("private storage details")
+        original(run_id, **entry)
+
+    async def execute(argv):
+        yield b'{"stepID":"status","executionResult":"success","msg":"finished"}\n'
+        yield b"tail of log\n"
+        if stage == "timer":
+            await asyncio.wait_for(failed.wait(), 2)
+        yield exit_code
+
+    monkeypatch.setattr(setup.db, "upsert_step_log", write)
+    monkeypatch.setattr(provider, "execute", execute)
+    run_id = enqueue(setup)
+    await w.execute_claimed_run(w._claim_next([]))
+    run = setup.db.get_run(run_id)
+    assert failed.is_set()
+    assert run["status"] == ("passed" if exit_code == 0 else "failed")
+    assert run["exit_code"] == exit_code
+    assert provider.deleted == [provider.id]
+    steps = str(setup.db.list_run_steps(run_id))
+    assert "incomplete log" in steps
+    assert "OperationalError" in caplog.text
+    assert "private storage details" not in caplog.text + steps + str(run)
+
+
+@pytest.mark.parametrize("after_exit", [False, True])
+async def test_consumer_error_is_distinct_from_a_dropped_stream(
+    setup, caplog, after_exit, tmp_path
+):
+    from unittest.mock import AsyncMock
+
+    from act_ci.overflow import RemoteFailure
+
+    w = setup.worker
+    run_id = enqueue(setup)
+    assert w._claim_next([])["id"] == run_id
+    provider = w.pool.provider
+    provider.result = 23
+    provider.prepare = AsyncMock()
+
+    async def consume(output):
+        assert await output.readline()
+        if after_exit:
+            assert not await output.readline()
+        raise ValueError("private log detail")
+
+    async def run():
+        return await w.pool.run(
+            run_id,
+            asyncio.get_running_loop().time() + 10,
+            tmp_path / "bundle",
+            [],
+            consume,
+            lambda: True,
+        )
+
+    if after_exit:
+        assert await run() == 23
+    else:
+        with pytest.raises(RemoteFailure, match="process the overflow log"):
+            await run()
+    assert "ValueError" in caplog.text and "private log detail" not in caplog.text
+    assert provider.deleted == [provider.id]
+
+
 async def test_cancel_and_restart_cleanup(setup):
     w = setup.worker
     run_id = enqueue(setup)
@@ -554,7 +635,8 @@ async def test_revoke_before_upload(setup, monkeypatch, requested):
     assert setup.db.get_run(run_id)["status"] == "queued"
 
 
-async def test_deletion_survives_cancellation(setup, monkeypatch):
+@pytest.mark.parametrize("interruptions", [1, 3])
+async def test_deletion_survives_cancellation(setup, monkeypatch, interruptions):
     w = setup.worker
     provider = w.pool.provider
     delete = provider.delete
@@ -570,8 +652,9 @@ async def test_deletion_survives_cancellation(setup, monkeypatch):
     enqueue(setup)
     task = asyncio.create_task(w.execute_claimed_run(w._claim_next([])))
     await asyncio.wait_for(deleting.wait(), 5)
-    task.cancel()
-    await asyncio.sleep(0)
+    for _ in range(interruptions):
+        task.cancel()
+        await asyncio.sleep(0)
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, 5)

@@ -19,6 +19,7 @@ import stat
 import tarfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -2601,6 +2602,23 @@ class RunnerWorker:
             cache_url=target_state.cache.url if target_state.cache is not None else None,
         )
 
+        incomplete_log = False
+
+        def _write_log(save: Callable[..., None], **entry: Any) -> None:
+            nonlocal incomplete_log
+            try:
+                save(run_id, **entry)
+            except sqlite3.Error as exc:
+                if not target_slot.remote:
+                    raise
+                # Keep draining the stream to get the exit code. This also covers
+                # timer-driven flushes, which run outside the consumer task.
+                if not incomplete_log:
+                    logger.warning(
+                        "Could not save overflow log locally for %s (%s)", run_id, type(exc).__name__
+                    )
+                incomplete_log = True
+
         async def _stream_stdout(stdout: asyncio.StreamReader | overflow.RemoteOutput) -> None:
             loop = asyncio.get_running_loop()
             pending_key: tuple[str, str, str] | None = None
@@ -2623,8 +2641,8 @@ class RunnerWorker:
                     pending_key = None
                     pending_chunks = []
                     return
-                self.db.upsert_step_log(
-                    run_id,
+                _write_log(
+                    self.db.upsert_step_log,
                     job_id=pending_meta["job_id"],
                     job_name=pending_meta["job_name"],
                     step_id=pending_meta["step_id"],
@@ -2666,8 +2684,8 @@ class RunnerWorker:
                                     pending_chunks = []
                                 else:
                                     _flush_pending()
-                                self.db.upsert_step_log(
-                                    run_id,
+                                _write_log(
+                                    self.db.upsert_step_log,
                                     job_id=mapped["job_id"],
                                     job_name=job_name_m,
                                     step_id=mapped["step_id"],
@@ -2766,7 +2784,8 @@ class RunnerWorker:
                 logger.warning("Cannot prepare the overflow bundle for %s, waiting for a local slot", run_id)
                 raise overflow.LocalOnly from None
             finally:
-                await overflow.join_packing(packing, stop_packing)
+                stop_packing.set()
+                await overflow.join_cleanup(packing)
 
             def can_upload() -> bool:
                 latest = self.db.get_repo_by_id(run_row["repo_id"])
@@ -2781,9 +2800,13 @@ class RunnerWorker:
 
             async def consume(output: overflow.RemoteOutput) -> None:
                 nonlocal interrupted
-                self._append_system_step(
-                    run_id, step_id="overflow", step_name="Overflow machine", status="passed",
-                    exit_code=0, text="Using a temporary machine. Dependency cache and artifact "
+                _write_log(
+                    self._append_system_step,
+                    step_id="overflow",
+                    step_name="Overflow machine",
+                    status="passed",
+                    exit_code=0,
+                    text="Using a temporary machine. Dependency cache and artifact "
                     "retention are unavailable for this run.\n",
                 )
                 await _stream_stdout(output)
@@ -2793,6 +2816,15 @@ class RunnerWorker:
                     interrupted = _RunCancelled()
                 elif asyncio.get_running_loop().time() >= deadline:
                     interrupted = _RunTimedOut()
+                if incomplete_log:
+                    _write_log(
+                        self._append_system_step,
+                        step_id="overflow",
+                        step_name="Overflow machine (incomplete log)",
+                        status="passed",
+                        exit_code=0,
+                        text="Konro could not save part of the run log locally.\n",
+                    )
 
             remaining_time()
             job = asyncio.create_task(
