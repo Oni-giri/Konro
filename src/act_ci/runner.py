@@ -1538,7 +1538,12 @@ class RunnerWorker:
                 # a pending status for this SHA until remote setup has succeeded.
                 deferred_sha = commit_sha
             else:
-                self.db.set_run_commit_sha(run_id, commit_sha)
+                try:
+                    self.db.set_run_commit_sha(run_id, commit_sha)
+                except sqlite3.Error:
+                    if not slot.remote:
+                        raise
+                    raise overflow.LocalOnly from None
             if known_fork and not is_branch_head(slot_state.remote_refs, commit_sha):
                 # Asked for by hand (for example with a pull request ref): it isn't linked to
                 # an approved commit, so it would run fork code with secrets (ACT-3). Once the
@@ -1952,7 +1957,15 @@ class RunnerWorker:
                 )
 
         if requeue_local:
-            if self.db.requeue_overflow(run_id):
+            try:
+                requeued = self.db.requeue_overflow(run_id)
+            except sqlite3.Error:
+                # Retry once. The transaction checks cancellation and ownership
+                # of the active overflow reservation again on each attempt.
+                logger.warning("Retrying local fallback for %s after a database error", run_id)
+                await asyncio.sleep(0.1)
+                requeued = self.db.requeue_overflow(run_id)
+            if requeued:
                 self._wake_event.set()
                 return
             # A cancellation during checkout teardown must finish now,
@@ -2824,8 +2837,6 @@ class RunnerWorker:
 
             async def consume(output: overflow.RemoteOutput) -> None:
                 nonlocal interrupted
-                if on_remote_start is not None:
-                    on_remote_start()
                 _write_log(
                     self._append_system_step,
                     step_id="overflow",
@@ -2854,7 +2865,7 @@ class RunnerWorker:
 
             remaining_time()
             job = asyncio.create_task(
-                self.pool.run(run_id, deadline, bundle, cmd, consume, can_upload)
+                self.pool.run(run_id, deadline, bundle, cmd, consume, can_upload, on_remote_start)
             )
             try:
                 while not job.done() and run_id not in self.pool.cleaning:

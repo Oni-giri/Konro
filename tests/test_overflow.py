@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import sqlite3
+import subprocess
 import tarfile
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -95,6 +97,23 @@ def setup(test_settings, tmp_path):
 
 def enqueue(state):
     return state.service.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="demo", ref="main")).id
+
+
+async def git(path, *args):
+    return (
+        await asyncio.to_thread(subprocess.check_output, ["git", *args], cwd=path, text=True)
+    ).strip()
+
+
+def fail_once(monkeypatch, db, name, *, after=0):
+    from itertools import chain, repeat
+    from unittest.mock import DEFAULT, Mock
+
+    failure = sqlite3.OperationalError("private storage details")
+    results = chain(repeat(DEFAULT, after), [failure], repeat(DEFAULT))
+    method = Mock(wraps=getattr(db, name), side_effect=results)
+    monkeypatch.setattr(db, name, method)
+    return method
 
 
 def test_overflow_settings(monkeypatch):
@@ -276,8 +295,6 @@ async def test_remote_lifecycle(setup, result, status):
 async def test_local_log_write_failure_preserves_remote_result(
     setup, monkeypatch, caplog, stage, exit_code
 ):
-    import sqlite3
-
     w = setup.worker
     provider = w.pool.provider
     original = setup.db.upsert_step_log
@@ -695,14 +712,18 @@ async def test_oversized_line_is_dropped_without_exposing_fragments():
     assert output.exit_code == 0
 
 
-async def test_requeued_run_can_complete_locally(setup, monkeypatch):
+@pytest.mark.parametrize("transient_error", [False, True])
+async def test_requeued_run_can_complete_locally(setup, monkeypatch, transient_error):
     from unittest.mock import AsyncMock
 
     w = setup.worker
     run_id = enqueue(setup)
     w.pool.provider.result = "preparation"
+    if transient_error:
+        fail_once(monkeypatch, setup.db, "requeue_overflow")
     await w.execute_claimed_run(w._claim_next([]))
     assert setup.db.list_run_steps(run_id) == []
+    assert not w.pool.provider.ready.is_set()
     local = w._claim_next(["slot-0"])
     assert setup.db.get_run_resources(run_id)["reservation_active"]
     monkeypatch.setattr(w, "_cleanup_slot_daemon_containers", AsyncMock(return_value=True))
@@ -715,8 +736,6 @@ async def test_requeued_run_can_complete_locally(setup, monkeypatch):
 
 
 async def test_protected_secret_is_withheld_from_feature_branch(setup):
-    import subprocess
-
     repo = setup.db.get_repo_by_name("demo")
     path = repo["git_url"]
     for args in (
@@ -724,9 +743,7 @@ async def test_protected_secret_is_withheld_from_feature_branch(setup):
         ["commit", "--allow-empty", "-m", "feature"],
         ["checkout", "main"],
     ):
-        await asyncio.to_thread(
-            subprocess.run, ["git", *args], cwd=path, check=True, capture_output=True
-        )
+        await git(path, *args)
     with setup.db.connection(write=True) as conn:
         conn.execute("""UPDATE repos SET default_branch_secret_keys_json = '["DEMO"]'""")
     run = setup.service.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="demo", ref="feature"))
@@ -839,8 +856,6 @@ async def test_startup_clears_stale_bundles_even_after_disabling_overflow(setup,
 async def test_rejected_create_requeues_and_refunds_even_after_write_error(
     setup, monkeypatch, stage
 ):
-    import sqlite3
-
     from act_ci.overflow import NotProvisioned
 
     w = setup.worker
@@ -924,7 +939,6 @@ async def test_failed_accounting_keeps_confirmed_deletion_time(setup, monkeypatc
 
 
 async def test_failed_unused_refund_wakes_cleanup_and_preserves_local_retry(setup, monkeypatch):
-    import sqlite3
     from unittest.mock import Mock
 
     from act_ci import overflow
@@ -944,7 +958,6 @@ async def test_failed_unused_refund_wakes_cleanup_and_preserves_local_retry(setu
 
 
 async def test_cleanup_can_delete_an_orphan_while_accounting_is_unavailable(setup, monkeypatch):
-    import sqlite3
     from unittest.mock import Mock
 
     w = setup.worker
@@ -1068,27 +1081,46 @@ def remember_fork_head(setup, repo, sha):
     )
 
 
+@pytest.mark.parametrize("stage", ["policy", "checkout_sha", "deferred_sha"])
+async def test_transient_database_failure_before_execution_requeues_locally(
+    setup, monkeypatch, stage, caplog
+):
+    w = setup.worker
+    run_id = enqueue(setup)
+    if stage == "deferred_sha":
+        repo = setup.db.get_repo_by_name("demo")
+        sha = await git(repo["git_url"], "rev-parse", "HEAD")
+        remember_fork_head(setup, repo, sha)
+    claim = w._claim_next([])
+    if stage == "policy":
+        # The checkout reads the repo first. Fail its first pre-rental policy check.
+        check = fail_once(monkeypatch, setup.db, "get_repo_by_id", after=1)
+    else:
+        check = fail_once(monkeypatch, setup.db, "set_run_commit_sha")
+    await w.execute_claimed_run(claim)
+    assert check.call_count == (2 if stage == "policy" else 1)
+    assert setup.db.get_run(run_id)["status"] == "queued"
+    assert not setup.db.list_active_reservations()
+    assert not w.pool.provider.ready.is_set()
+    assert w.pool.provider.deleted == ([w.pool.provider.id] if stage == "deferred_sha" else [])
+    assert "private storage details" not in caplog.text
+    assert w._claim_next([]) is None
+    local = w._claim_next(["slot-0"])
+    assert local["id"] == run_id
+    assert bool(local["commit_sha"]) == (stage == "policy")
+
+
 @pytest.mark.parametrize("at_head", [True, False])
 async def test_fork_commit_must_be_a_current_branch_head_before_remote_execution(
     setup, monkeypatch, at_head
 ):
-    import subprocess
-
     w = setup.worker
     repo = setup.db.get_repo_by_name("demo")
-
-    async def git(*args):
-        return (
-            await asyncio.to_thread(
-                subprocess.check_output, ["git", *args], cwd=repo["git_url"], text=True
-            )
-        ).strip()
-
-    original = await git("rev-parse", "HEAD")
+    original = await git(repo["git_url"], "rev-parse", "HEAD")
     remember_fork_head(setup, repo, original)
     if not at_head:
-        await git("tag", "old-head")
-        await git("commit", "--allow-empty", "-m", "advance")
+        await git(repo["git_url"], "tag", "old-head")
+        await git(repo["git_url"], "commit", "--allow-empty", "-m", "advance")
     run = setup.service.trigger_run(
         ADMIN_PRINCIPAL, TriggerRunRequest(repo="demo", ref="main" if at_head else "old-head")
     )
@@ -1116,13 +1148,7 @@ async def test_fork_commit_must_be_a_current_branch_head_before_remote_execution
 
 @pytest.mark.parametrize("case", ["protected", "merged_fork", "ordinary"])
 async def test_branch_head_after_local_only_or_failed_setup(setup, monkeypatch, case):
-    import subprocess
     from unittest.mock import AsyncMock
-
-    async def git(path, *args):
-        return (
-            await asyncio.to_thread(subprocess.check_output, ["git", *args], cwd=path, text=True)
-        ).strip()
 
     w = setup.worker
     repo = setup.db.get_repo_by_name("demo")
@@ -1362,7 +1388,10 @@ async def test_cancel_while_deleting_preserves_completed_exit(
     assert not provider.live
 
 
-async def test_cancellation_race_at_requeue_finishes_without_free_slot(setup, monkeypatch):
+@pytest.mark.parametrize("transient_error", [False, True])
+async def test_cancellation_race_at_requeue_finishes_without_free_slot(
+    setup, monkeypatch, transient_error
+):
     w = setup.worker
     w.pool.provider.result = "unavailable"
     run_id = enqueue(setup)
@@ -1375,6 +1404,8 @@ async def test_cancellation_race_at_requeue_finishes_without_free_slot(setup, mo
         return requeue(run)
 
     monkeypatch.setattr(setup.db, "requeue_overflow", cancel_before_requeue)
+    if transient_error:
+        fail_once(monkeypatch, setup.db, "requeue_overflow")
     await w.execute_claimed_run(w._claim_next([]))
     assert setup.db.get_run(run_id)["status"] == "cancelled"
     assert notified == [run_id]
@@ -1447,14 +1478,8 @@ async def test_removing_repo_stops_running_machine_but_keeps_usage(setup):
 
 @pytest.mark.parametrize("event", ["push", "pull_request", "rerun", "fork"])
 async def test_remote_checkout_preserves_events_and_failed_job_filters(setup, event):
-    import subprocess
-
     repo = setup.db.get_repo_by_name("demo")
-    sha = (
-        await asyncio.to_thread(
-            subprocess.check_output, ["git", "rev-parse", "HEAD"], cwd=repo["git_url"], text=True
-        )
-    ).strip()
+    sha = await git(repo["git_url"], "rev-parse", "HEAD")
     w = setup.worker
     provider = w.pool.provider
     pushed = event == "push"

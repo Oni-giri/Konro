@@ -483,6 +483,7 @@ class Pool:
         argv: list[str],
         consume: Callable[[RemoteOutput], Awaitable[None]],
         can_upload: Callable[[], bool],
+        on_remote_start: Callable[[], None] | None = None,
     ) -> int:
         machine_id = None
         requested = False
@@ -502,10 +503,10 @@ class Pool:
 
         self.active.add(run_id)
         try:
-            if not can_upload():
-                raise LocalOnly
             try:
                 async with asyncio.timeout(SETUP_SECONDS):
+                    if not can_upload():
+                        raise LocalOnly
                     try:
                         machine = await self.provider.create(
                             {"konro": self.owner, "run": run_id}, begin
@@ -531,6 +532,10 @@ class Pool:
                     await machine.prepare(bundle)
                     if not can_upload():
                         raise LocalOnly
+                    # Save the final revision before starting act. A failure
+                    # here is still safe to retry locally, unlike a lost log.
+                    if on_remote_start is not None:
+                        on_remote_start()
             except LocalOnly:
                 raise
             except Exception as exc:  # noqa: BLE001 - fall back on any setup failure
