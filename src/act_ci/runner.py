@@ -2741,14 +2741,11 @@ class RunnerWorker:
                     await asyncio.wait([packing], timeout=min(remaining_time(), 0.25))
                 packing.result()
             except (OSError, tarfile.TarError):
+                remaining_time()  # A simultaneous timeout or cancellation wins over requeue.
                 logger.warning("Cannot prepare the overflow bundle for %s, waiting for a local slot", run_id)
                 raise overflow.LocalOnly from None
             finally:
-                # Cancelling to_thread alone leaves the writer running. Join it
-                # before the worker removes the workspace and temporary files.
-                if not packing.done():
-                    stop_packing.set()
-                    await asyncio.gather(packing, return_exceptions=True)
+                await overflow.join_packing(packing, stop_packing)
 
             def can_upload() -> bool:
                 latest = self.db.get_repo_by_id(run_row["repo_id"])

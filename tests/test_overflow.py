@@ -857,6 +857,73 @@ async def test_interrupting_bundle_compression_joins_writer_before_cleanup(
         ).fetchone()[0]
 
 
+async def test_shutdown_cannot_interrupt_a_writer_already_stopping(setup, monkeypatch):
+    import threading
+
+    from act_ci import overflow
+
+    w = setup.worker
+    entered = threading.Event()
+    stopping = threading.Event()
+    release = threading.Event()
+    files_still_present = []
+
+    def slow_stop(bundle, binary, workspace, secrets, event, *, stop):
+        entered.set()
+        if stop.wait(timeout=5):
+            stopping.set()
+            release.wait(timeout=5)
+            files_still_present.append((workspace.is_dir(), secrets.is_file()))
+        raise OSError("writer exiting")
+
+    monkeypatch.setattr(overflow, "pack", slow_stop)
+    run_id = enqueue(setup)
+    slot = w.slots[1]
+    task = asyncio.create_task(w.execute_claimed_run(w._claim_next([])))
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        slot.cancel_event.set()
+        assert await asyncio.to_thread(stopping.wait, 2)
+        # Simulate the worker forcing task cancellation after its grace period.
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert files_still_present == [(True, True)]
+    assert not list(slot.slot.temp_root.iterdir())
+    assert not list(slot.slot.workspace_root.iterdir())
+    assert not setup.db.get_run_resources(run_id)["overflow_machine"]
+
+
+@pytest.mark.parametrize("reason", ["cancelled", "timed_out"])
+async def test_packing_error_cannot_override_cancellation_or_timeout(setup, monkeypatch, reason):
+    from act_ci import overflow
+
+    w = setup.worker
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+
+    def interrupt():
+        if reason == "cancelled":
+            w.slots[1].cancel_event.set()
+        else:
+            monkeypatch.setattr(loop, "time", lambda: clock() + 1801)
+
+    def fail(*args, **kwargs):
+        loop.call_soon_threadsafe(interrupt)
+        raise OSError("cannot write bundle")
+
+    monkeypatch.setattr(overflow, "pack", fail)
+    run_id = enqueue(setup)
+    await w.execute_claimed_run(w._claim_next([]))
+    assert setup.db.get_run(run_id)["status"] == reason
+    assert not w.pool.provider.live and not w.pool.provider.deleted
+
+
 async def test_bundle_failure_requeues_locally_before_provisioning(setup, monkeypatch):
     from unittest.mock import Mock
 

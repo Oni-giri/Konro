@@ -208,6 +208,24 @@ def pack(
         raise
 
 
+async def join_packing(task: asyncio.Task[None], stop: threading.Event) -> None:
+    """Finish the writer before removing its files, even if shutdown cancels the waiter."""
+    stop.set()
+    cancellation = None
+    while not task.done():
+        try:
+            # Unlike awaiting the task directly, wait never cancels the thread's
+            # future. A second cancellation must not release the directory early.
+            await asyncio.wait([task])
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+    if not task.cancelled():
+        # A simultaneous cancellation and disk error can bypass task.result().
+        task.exception()
+    if cancellation is not None:
+        raise cancellation
+
+
 class RemoteOutput:
     """Pull frames as the log consumer needs them. Never split a secret across lines."""
 
