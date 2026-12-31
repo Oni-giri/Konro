@@ -858,7 +858,54 @@ async def test_rejected_create_requeues_and_refunds_even_after_write_error(
         assert available(conn, w.settings.overflow, datetime.now(UTC)).machines == 2
 
 
-async def test_accounting_error_does_not_skip_cleanup_or_change_result(setup, monkeypatch):
+@pytest.mark.parametrize("delay", [5, 600, "shutdown"])
+async def test_failed_accounting_keeps_confirmed_deletion_time(setup, monkeypatch, delay):
+    from types import SimpleNamespace
+
+    from act_ci import overflow
+
+    w = setup.worker
+    w.settings = replace(w.settings, overflow=replace(w.settings.overflow, max_machines=1))
+    clock = datetime.now(UTC).timestamp()
+    monkeypatch.setattr(overflow, "time", SimpleNamespace(time=lambda: clock))
+    delete = w.pool.provider.delete
+
+    async def confirm(mid):
+        nonlocal clock
+        await delete(mid)
+        clock += 4
+
+    monkeypatch.setattr(w.pool.provider, "delete", confirm)
+    run_id = enqueue(setup)
+    next_run = enqueue(setup)
+    slot = w.slots[1].slot
+    with setup.db.connection(write=True) as conn:
+        conn.execute("""CREATE TRIGGER fail_accounting BEFORE UPDATE OF finished ON overflow_leases
+                        BEGIN SELECT RAISE(FAIL, 'temporarily unavailable'); END""")
+    await w.execute_claimed_run(w._claim_next([]))
+    assert not list(slot.temp_root.iterdir())
+    assert not list(slot.workspace_root.iterdir())
+    assert not w.pool.provider.live
+    assert setup.db.get_run(run_id)["status"] == "passed"
+    assert not setup.db.list_active_reservations()
+    assert not w._claim_next([])
+    assert w.pool._cleanup_needed.is_set()
+    with setup.db.connection(write=True) as conn:
+        conn.execute("DROP TRIGGER fail_accounting")
+    if delay == "shutdown":
+        clock += 1
+        await w.stop()
+    else:
+        clock += delay
+        await w.pool.sweep()
+    assert setup.db.get_run_resources(run_id)["overflow_minutes"] == pytest.approx(4 / 60)
+    with setup.db.connection() as conn:
+        assert available(conn, w.settings.overflow, datetime.now(UTC)).machines == 1
+    if delay != "shutdown":
+        assert w._claim_next([])["id"] == next_run
+
+
+async def test_failed_unused_refund_wakes_cleanup_and_preserves_local_retry(setup, monkeypatch):
     import sqlite3
     from unittest.mock import Mock
 
@@ -866,15 +913,41 @@ async def test_accounting_error_does_not_skip_cleanup_or_change_result(setup, mo
 
     w = setup.worker
     run_id = enqueue(setup)
-    slot = w.slots[1].slot
+    claimed = w._claim_next([])
+    with setup.db.connection(write=True) as conn:
+        conn.execute("UPDATE repos SET allow_overflow = 0")
     monkeypatch.setattr(overflow, "refund_unused", Mock(side_effect=sqlite3.OperationalError))
-    monkeypatch.setattr(w.pool, "finish", Mock(side_effect=sqlite3.OperationalError))
+    await w.execute_claimed_run(claimed)
+    assert w.pool._cleanup_needed.is_set()
+    assert w._claim_next(["slot-0"])["id"] == run_id
+    await w.pool.sweep()
+    with setup.db.connection() as conn:
+        assert conn.execute("SELECT started = finished FROM overflow_leases").fetchone()[0]
+
+
+async def test_cleanup_can_delete_an_orphan_while_accounting_is_unavailable(setup, monkeypatch):
+    import sqlite3
+    from unittest.mock import Mock
+
+    w = setup.worker
+    run_id = enqueue(setup)
+    w.pool.provider.result = "unavailable"
     await w.execute_claimed_run(w._claim_next([]))
-    assert not list(slot.temp_root.iterdir())
-    assert not list(slot.workspace_root.iterdir())
-    assert not w.pool.provider.live
-    assert setup.db.get_run(run_id)["status"] == "passed"
-    assert not setup.db.list_active_reservations()
+    w.pool.provider.live["orphan"] = {"konro": w.pool.owner, "run": run_id}
+    with monkeypatch.context() as patch:
+        patch.setattr(setup.db, "connection", Mock(side_effect=sqlite3.OperationalError))
+        # Both the initial read and accounting writes are unavailable at startup.
+        cleaning = asyncio.create_task(w.pool.cleanup_loop())
+        try:
+            async with asyncio.timeout(2):
+                while not w.pool.provider.deleted:
+                    await asyncio.sleep(0.01)
+        finally:
+            cleaning.cancel()
+            await asyncio.gather(cleaning, return_exceptions=True)
+    assert w.pool.provider.deleted == ["orphan"]
+    await w.pool.sweep()
+    assert setup.db.get_run_resources(run_id)["overflow_machine"] == "orphan"
 
 
 async def test_failure_reading_saved_secrets_before_checkout_refunds_immediately(

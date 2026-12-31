@@ -331,29 +331,61 @@ class Pool:
         self.owner = _installation_id(db.db_path.parent)
         self.active: set[str] = set()
         self.cleaning: set[str] = set()
-        self._rejected: set[str] = set()
+        # A confirmed deletion keeps its original timestamp across write retries.
+        # None means the request was definitely rejected and costs nothing.
+        self._pending: dict[str, tuple[str, float] | None] = {}
         self._cleanup_needed = asyncio.Event()
 
-    def _refund_rejected(self) -> None:
-        """A definite rejection costs nothing, even when the first refund write fails."""
-        if not self._rejected:
-            return
+    def request_cleanup(self) -> None:
+        self._cleanup_needed.set()
+
+    async def close(self) -> None:
+        # The periodic cleanup task has already stopped. Give any deferred
+        # writes one last chance to retain the provider confirmation times.
+        try:
+            if self._pending or self._cleanup_needed.is_set():
+                self._flush_accounting(recover_unused=True)
+        except sqlite3.Error:
+            logger.warning("Overflow accounting unavailable at shutdown, will reconcile on restart")
+        finally:
+            await self.provider.close()
+
+    def _flush_accounting(self, *, recover_unused: bool = False) -> None:
         with self.db.connection(write=True) as conn:
             conn.executemany(
                 """UPDATE overflow_leases SET requested = NULL, finished = started
                    WHERE run_id = ? AND machine IS NULL AND finished IS NULL""",
-                [(run_id,) for run_id in self._rejected],
+                [(run_id,) for run_id, receipt in self._pending.items() if receipt is None],
             )
-        self._rejected.clear()
-
-    def finish(self, run_id: str, machine_id: str) -> None:
-        # A sweep can be the first time we learn the ID after a lost create response.
-        with self.db.connection(write=True) as conn:
-            conn.execute(
+            # A sweep can be the first time we learn the ID after a lost create response.
+            conn.executemany(
                 """UPDATE overflow_leases SET machine = coalesce(machine, ?), finished = ?
                    WHERE run_id = ? AND finished IS NULL""",
-                (machine_id, time.time(), run_id),
+                [
+                    (*receipt, run_id)
+                    for run_id, receipt in self._pending.items()
+                    if receipt is not None
+                ],
             )
+            if recover_unused:
+                # A crash during checkout means no provider request was ever made.
+                conn.execute(
+                    """UPDATE overflow_leases SET finished = started
+                       WHERE finished IS NULL AND requested IS NULL AND NOT EXISTS (
+                         SELECT 1 FROM run_resources WHERE run_id = overflow_leases.run_id
+                         AND reservation_active = 1 AND slot_id LIKE 'overflow-%')"""
+                )
+        self._pending.clear()
+
+    def _settle(self, run_id: str, machine_id: str | None) -> None:
+        if run_id in self._pending:
+            return  # A stale provider listing can repeat a confirmed deletion.
+        self._pending[run_id] = (machine_id, time.time()) if machine_id is not None else None
+        try:
+            self._flush_accounting()
+        except sqlite3.Error:
+            logger.warning("Overflow accounting for %s deferred to cleanup", run_id)
+            self.request_cleanup()
 
     async def release(self, run_id: str, machine_id: str) -> None:
         try:
@@ -364,27 +396,22 @@ class Pool:
         except Exception:  # noqa: BLE001 - retry any provider failure without logging API data
             logger.warning("Overflow deletion pending for %s; will retry during cleanup", run_id)
             if run_id in self.active:  # Wake once on release, never loop on sweep failures.
-                self._cleanup_needed.set()
+                self.request_cleanup()
         else:
-            try:
-                self.finish(run_id, machine_id)
-            except sqlite3.Error:
-                # The next successful listing reconciles missing machines.
-                logger.warning("Overflow accounting for %s deferred to cleanup", run_id)
+            self._settle(run_id, machine_id)
 
     async def sweep(self) -> None:
         """Only reclaim this installation's machines. Check active ownership after each await."""
         before = time.time()
         protected = self.active.copy()
-        self._refund_rejected()
-        # A crash during checkout means no provider request was ever made.
-        with self.db.connection(write=True) as conn:
-            conn.execute(
-                """UPDATE overflow_leases SET finished = started
-                   WHERE finished IS NULL AND requested IS NULL AND NOT EXISTS (
-                     SELECT 1 FROM run_resources WHERE run_id = overflow_leases.run_id
-                     AND reservation_active = 1 AND slot_id LIKE 'overflow-%')"""
-            )
+        try:
+            self._flush_accounting(recover_unused=True)
+            accounting_ready = True
+        except sqlite3.Error:
+            # The provider's labels and the in-memory active set are sufficient
+            # to delete orphans even while the database is unavailable.
+            logger.warning("Overflow accounting unavailable during cleanup")
+            accounting_ready = False
         try:
             # Finish listing before deleting anything: deletions can shift pagination.
             async with asyncio.timeout(60), aclosing(self.provider.machines(self.owner)) as listing:
@@ -395,9 +422,12 @@ class Pool:
         for machine_id, run_id in machines:
             if run_id not in self.active:
                 await self.release(run_id, machine_id)
+        if not accounting_ready:
+            return
         # Reconcile a lost create/delete response or a lifetime expiry only after a
         # complete listing. Allow for eventual consistency and in-flight creates.
         protected.update(self.active)
+        protected.update(self._pending)
         protected.update(run_id for _, run_id in machines)
         with self.db.connection(write=True) as conn:
             missing = conn.execute(
@@ -412,23 +442,22 @@ class Pool:
             )
 
     async def cleanup_loop(self) -> None:
-        retry = False
-        starting = True
+        # A create interrupted by a restart may still be invisible in the
+        # first listing. Follow it up once, even if we can't read the ledger.
+        try:
+            with self.db.connection() as conn:
+                retry = (
+                    conn.execute(
+                        """SELECT 1 FROM overflow_leases WHERE finished IS NULL
+                       AND requested IS NOT NULL AND reserved_until > ? LIMIT 1""",
+                        (time.time(),),
+                    ).fetchone()
+                    is not None
+                )
+        except sqlite3.Error:
+            retry = True
         while True:
             try:
-                if starting:
-                    # An interrupted create may still be invisible in the
-                    # first listing after a restart. Follow it up once.
-                    with self.db.connection() as conn:
-                        retry = (
-                            conn.execute(
-                                """SELECT 1 FROM overflow_leases WHERE finished IS NULL
-                               AND requested IS NOT NULL AND reserved_until > ? LIMIT 1""",
-                                (time.time(),),
-                            ).fetchone()
-                            is not None
-                        )
-                    starting = False
                 await self.sweep()
             except Exception:  # noqa: BLE001 - the periodic cleanup task must survive
                 logger.warning("Overflow cleanup interrupted; will retry")
@@ -510,12 +539,7 @@ class Pool:
                 )
                 if isinstance(exc, NotProvisioned) and requested and machine_id is None:
                     requested = False
-                    self._rejected.add(run_id)
-                    try:
-                        self._refund_rejected()
-                    except sqlite3.Error:
-                        logger.warning("Overflow refund for %s deferred to cleanup", run_id)
-                        self._cleanup_needed.set()
+                    self._settle(run_id, None)
                 # A lost create response may still mean a billable machine. Keep its
                 # reservation until swept or its hard lifetime expires.
                 raise LocalOnly from None
@@ -531,4 +555,4 @@ class Pool:
                 self.active.discard(run_id)
                 self.cleaning.discard(run_id)
                 if requested and machine_id is None:
-                    self._cleanup_needed.set()
+                    self.request_cleanup()

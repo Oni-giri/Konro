@@ -675,7 +675,7 @@ class RunnerWorker:
 
         if self.pool:
             try:
-                await self.pool.provider.close()
+                await self.pool.close()
             except Exception:  # noqa: BLE001 - shutdown must still clean up local resources
                 logger.warning("Overflow provider could not close cleanly")
             finally:
@@ -1308,6 +1308,8 @@ class RunnerWorker:
                     overflow.refund_unused(self.db, run_id)
                 except sqlite3.Error:
                     logger.warning("Overflow refund for %s deferred to cleanup", run_id)
+                    if self.pool:
+                        self.pool.request_cleanup()
 
     async def _run_workflow(
         self, run_row: dict[str, Any], slot_state: SlotState, *, defer_callback: bool
