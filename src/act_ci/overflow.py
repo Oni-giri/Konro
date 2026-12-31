@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING, BinaryIO, Protocol
 from act_ci.env import env_setting
 
 if TYPE_CHECKING:
+    from typing_extensions import Buffer
+
     from act_ci.db import Database
 
 logger = logging.getLogger(__name__)
@@ -178,7 +180,7 @@ class _BundleStream(gzip.GzipFile):
         self.stop = stop
         super().__init__(fileobj=stream, mode="wb", compresslevel=1)
 
-    def write(self, data: bytes) -> int:
+    def write(self, data: Buffer) -> int:
         if self.stop is not None and self.stop.is_set():
             raise InterruptedError("Overflow packing stopped")
         return super().write(data)

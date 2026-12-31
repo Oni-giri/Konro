@@ -19,9 +19,16 @@ from daytona.v2.errors import (
     SandboxTerminalStateError,
     UnprocessableEntityError,
 )
-from daytona.v2.types import DaytonaConfig, Resources
+from daytona.v2.types import CpuArch, DaytonaConfig, Resources
 
 from act_ci.overflow import ROOT, BootFailed, NotProvisioned, Overflow
+
+_ARCHITECTURES: dict[str, CpuArch] = {
+    "aarch64": "arm64",
+    "arm64": "arm64",
+    "x86_64": "amd64",
+    "amd64": "amd64",
+}
 
 # Feed act through a one-use pipe. Unlink the regular file before starting
 # act so even a job that can mount the sandbox disk won't find it there.
@@ -101,9 +108,7 @@ class DaytonaProvider:
         self.api = AsyncDaytona(DaytonaConfig(api_key=config.api_key, request_timeout=60))
 
     async def create(self, labels: dict[str, str], begin: Callable[[], int]) -> DaytonaMachine:
-        arch = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "amd64", "amd64": "amd64"}.get(
-            platform.machine().lower()
-        )
+        arch = _ARCHITECTURES.get(platform.machine().lower())
         if not arch:
             raise NotProvisioned("Unsupported architecture")
         # A registered base image lets the server use a sandbox-only key.

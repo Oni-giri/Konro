@@ -1402,7 +1402,8 @@ class RunnerWorker:
         untrusted = bool(pr_commit and pr_commit["is_fork"])
         if untrusted:
             credential, credential_type, secrets_dict = "", "none", {}
-            repo_row = {**repo_row, "allow_dind": 0}
+            repo_row = repo_row.copy()
+            repo_row["allow_dind"] = 0
         default_branch_only = default_branch_only_keys(repo_row) & secrets_dict.keys()
         changed = bool(run_row.get("has_overlay") or run_row.get("has_replacement_workflow"))
 
