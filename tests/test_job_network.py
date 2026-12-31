@@ -194,7 +194,8 @@ class Sidecar:
             .replace("/proc/sys/net/ipv6/conf", str(self.proc_dir))
             .replace("while sleep 1; do", "while sleep 0.1; do")
         )
-        script += "fw_start || exit 1\necho started\nwait\n"
+        # The egress directory exists before fw_start finishes setting its permissions.
+        script += 'fw_start || exit 1\n: > "$FAKE_IPT_DIR/started"\nwait\n'
         env = {
             "PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin",
             "FAKE_IPT_DIR": str(self.ipt_dir),
@@ -209,7 +210,7 @@ class Sidecar:
             start_new_session=True,
         )
         deadline = time.monotonic() + 15
-        while not (self.run_dir / "egress").is_dir():
+        while not (self.ipt_dir / "started").is_file():
             assert self.process.poll() is None, self.process.communicate()
             assert time.monotonic() < deadline
             time.sleep(0.05)
