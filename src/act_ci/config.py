@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from act_ci.admin_access import parse_login_proxies
+from act_ci.overflow import Overflow
 from act_ci.env import env_setting
 from act_ci.job_network import parse_networks
 
@@ -198,6 +199,7 @@ class Settings:
     artifacts_viewer_download: bool = False
     # Runner images built from a repository (ACT-41): larger built images aren't used. 0: no limit.
     runner_build_max_mb: int = 8192
+    overflow: Overflow | None = None
 
     def effective_docker_hosts(self) -> tuple[str, ...]:
         if self.docker_hosts:
@@ -336,6 +338,7 @@ def load_settings() -> Settings:
         host=host,
         port=port,
         docker_host=docker_host,
+        overflow=Overflow.from_env(),
         act_binary=act_binary,
         git_binary=git_binary,
         docker_binary=docker_binary,

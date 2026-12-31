@@ -3,6 +3,7 @@
 # Queue and resources
 
 - [Sharing the queue fairly](#sharing-the-queue-fairly)
+- [Rented machines](#rented-machines)
 - [Scheduled runs](#scheduled-runs)
 - [RAM and CPU limits](#ram-and-cpu-limits)
 - [Parallel jobs](#parallel-jobs)
@@ -22,6 +23,22 @@ By default, queued runs start oldest first. Two optional settings share the queu
 - Only runs that are running count toward a limit, so cancelled runs, slots waiting for a failed cleanup, and runs failed by a restart never use it up. Runs started from the admin UI have no token, so only their repository's limit applies.
 - Queued runs show why they wait in `wait_reason`, for example "Waiting for this repository's limit of 2 active runs". Reasons never name other runs that a viewer may not see.
 - `GET /api/v1/repos` and the MCP `list_repos` tool show each repository's `max_active_runs` and `queue_priority`. Change them on the **Repositories** page.
+
+## Rented machines
+
+When local slots are busy or the local resource budget or Docker lock blocks a run, a run that has waited two minutes can use a disposable Daytona sandbox. This helps several pull requests run at once. The jobs of a single run stay together.
+
+1. Give the server a Daytona project key with sandbox read, write and delete permissions and image read and write permissions. Supply it as `KONRO_OVERFLOW_API_KEY`, set `KONRO_OVERFLOW_PROVIDER=daytona` and restart Konro. Review the [machine size, wait and spending limits](configuration.md#environment-variables) first.
+2. On **Repositories**, edit a trusted repository and enable **Allow runs on rented machines**. The provider receives its checkout, including Git history fetched for the run, workflow inputs and regular workflow secrets. The clone credential and provider key stay on Konro.
+3. Check the slot, machine ID and elapsed machine minutes on the run page. For a test, start two runs with one local slot. The second can use a rented machine once it has waited long enough.
+
+Konro checks out the commit locally and checks which secrets it can receive. Fork pull requests, runs that get default-branch-only secrets, repositories with private network exceptions or custom runner builds, and runs too large for the machine stay local. Server-wide private network exceptions keep all runs local. Repository and token concurrency limits apply across machines.
+
+Use a static Linux `act` binary for the server’s architecture, as in the Konro image. Each machine runs the server's copy of `act` with its own Docker daemon. Remote jobs do not use the server's firewall, cache or previous results. Remote runs currently keep no artifacts. Leave overflow disabled for repositories that need them.
+
+Konro reserves the run timeout plus three minutes for setup and cleanup before claiming a run. It releases unused time after deletion. If there is too little time left, runs wait for a local slot. The limit covers machine time, and provider storage and other charges may still apply. Use a provider budget for a currency limit.
+
+If setup fails, the run returns to the local queue. A lost connection after execution starts fails the run so it cannot silently repeat side effects. Konro asks Daytona to delete the machine after each run and sets an automatic lifetime when creating it. At startup and every ten minutes it looks for orphaned machines with this installation's label. Anonymous Docker images expire after ten idle minutes.
 
 ## Scheduled runs
 

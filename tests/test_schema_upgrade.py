@@ -116,7 +116,7 @@ def test_upgraded_0_2_1_database_matches_a_new_one(tmp_path: Path) -> None:
 # The schema 0.3.0 (0f6dfed) creates, taken from its sqlite_master: migrations 1-12, 14, 15.
 SCHEMA_0_3_0 = Path(__file__).with_name("schema_0_3_0.sql")
 VERSIONS_0_3_0 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15]
-NEW_VERSIONS = [17, 18, 20, 22, 23]
+NEW_VERSIONS = [17, 18, 20, 22, 23, 24]
 
 
 def _make_0_3_0_database(path: Path) -> None:
@@ -192,6 +192,7 @@ def test_upgraded_0_3_0_database_matches_a_new_one(tmp_path: Path) -> None:
     assert run["rerun_of_run_id"] is None and run["schedule_id"] is None
     assert run["push_branch"] == run["push_default_branch"] == ""
     assert run["job_statuses_done"] == 0
+    assert upgraded.get_repo_by_name("old-repo")["allow_overflow"] == 0
     assert upgraded.get_repo_by_name("old-repo")["runner_build"] == "off"  # type: ignore[index]
     assert upgraded.failed_job_ids("run_old") == ["test"]
     # Opening an upgraded database again changes nothing.

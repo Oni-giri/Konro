@@ -41,6 +41,13 @@ Optional settings for standalone Linux and Docker Compose installations. Leave t
 | `KONRO_JOB_ALLOWED_NETWORKS` | unset | Private IP addresses or networks that **every** repository's jobs may reach, separated by commas, such as `192.168.1.20, 10.0.5.0/24`. See [What jobs can reach on the network](security.md#what-jobs-can-reach-on-the-network). |
 | `KONRO_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
 | `KONRO_CONCURRENT_JOBS` | `1` | How many jobs of one run `act` runs at the same time. Each extra job needs its own RAM, so measure first: see [Parallel jobs](queue.md#parallel-jobs). |
+| `KONRO_OVERFLOW_PROVIDER` | unset | Set to `daytona` to enable [rented machines](queue.md#rented-machines). Each repository also needs to opt in. |
+| `KONRO_OVERFLOW_API_KEY` | unset | Daytona project key for the server. Inject through the server environment. |
+| `KONRO_OVERFLOW_CPUS` | `4` | vCPUs per machine. |
+| `KONRO_OVERFLOW_RAM_MB` | `8192` | Memory in MiB per machine. |
+| `KONRO_OVERFLOW_MAX_MACHINES` | `2` | Maximum number of rented machines running at once. |
+| `KONRO_OVERFLOW_AFTER_SECONDS` | `120` | Minimum time in the queue before a run can use a rented machine. |
+| `KONRO_OVERFLOW_MAX_HOURS` | `100` | Machine hours per UTC calendar month. Set to `0` to pause rentals. |
 | `KONRO_PRUNE_UNTIL` | `168h` | How long an image can go unused before image cleanup (every 6 hours) deletes it from a slot's Docker. An image counts as used when a run creates a container from it, so an image used at least once a week is never deleted. An image no run has used yet counts from when Konro first saw it. Images in use are never deleted. Unused build cache older than this is also deleted. |
 | `KONRO_RAM_BUDGET_MB` | `6144` in `docker-compose.multi.yml` / unset | RAM in MB that all running runs may share. Set it together with `KONRO_CPU_BUDGET` to enforce [RAM and CPU limits](queue.md#ram-and-cpu-limits). |
 | `KONRO_CPU_BUDGET` | `4` in `docker-compose.multi.yml` / unset | CPU cores that all running runs may share. |

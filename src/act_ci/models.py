@@ -173,6 +173,8 @@ class ContainerPeakView(BaseModel):
 
 
 class RunResourceMetricsView(BaseModel):
+    overflow_machine: str | None = None
+    overflow_minutes: float | None = None
     slot_id: str | None = None
     queue_seconds: float | None = Field(default=None, allow_inf_nan=False)
     run_seconds: float | None = Field(default=None, allow_inf_nan=False)

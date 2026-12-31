@@ -303,6 +303,30 @@ describe("Run details: resources", () => {
     ]);
   });
 
+  it("shows elapsed machine minutes for a remote run", async () => {
+    server({
+      details: {
+        run: run({
+          resources: {
+            slot_id: "overflow-0",
+            overflow_machine: "sandbox-123",
+            overflow_minutes: 1.235,
+            sample_count: 0,
+            measurement_source: "sampled_docker_stats",
+            sampled: true,
+            oom_killed: false,
+          },
+        }),
+        jobs: [],
+        replacement_workflow: null,
+        masker_tag: "m",
+      },
+    });
+    await render("/runs/run_a");
+    expect(rail().textContent).toContain("sandbox-123");
+    expect(rail().textContent).toContain("1.24 machine minutes");
+  });
+
   it("a cgroup v2 run: its slot, one limit source, the sampled peak and the peak incl. cache, no OOM note", async () => {
     server({
       details: {

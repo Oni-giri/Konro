@@ -738,6 +738,11 @@ export function RunRail({ run }: { run: Run }) {
         <span className="om-stat-d">
           Run time on <span className="om-mono">{res?.slot_id || "pending slot"}</span>. Queue wait:{" "}
           <span className="om-mono">{formatSeconds(run.queue_seconds)}</span>.
+          {res?.overflow_machine && (
+            <> Machine <span className="om-mono">{res.overflow_machine}</span>
+              {res.overflow_minutes != null && <> · {res.overflow_minutes.toFixed(2)} machine minutes</>}
+            </>
+          )}
         </span>
       </div>
 

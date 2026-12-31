@@ -638,6 +638,7 @@ class CiService:
         default_image: str = DEFAULT_RUNNER_IMAGE,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         allow_dind: bool = False,
+        allow_overflow: bool = False,
         default_ram_mb: int | None = None,
         default_cpus: float | None = None,
         secrets_dict: dict[str, str] | None = None,
@@ -687,6 +688,7 @@ class CiService:
             encrypted_secrets=enc_secrets,
             secret_keys_json=secret_keys_json,
             allow_dind=effective_dind,
+            allow_overflow=allow_overflow,
             default_ram_mb=clean_ram,
             default_cpus=clean_cpus,
             default_branch_secret_keys=self._secret_marks(
@@ -710,6 +712,7 @@ class CiService:
         default_image: str = DEFAULT_RUNNER_IMAGE,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         allow_dind: bool | None = None,
+        allow_overflow: bool | None = None,
         default_ram_mb: Any = _UNSET,
         default_cpus: Any = _UNSET,
         keep_existing_resource_limits: bool = True,
@@ -778,6 +781,8 @@ class CiService:
 
         enc_secrets = self.secret_box.encrypt_dict(merged_secrets)
         secret_keys_json = json.dumps(sorted(merged_secrets.keys()))
+        if allow_overflow is None:
+            allow_overflow = bool(existing.get("allow_overflow"))
         if not self.settings.allow_dind_jobs:
             effective_dind = False
         elif allow_dind is None:
@@ -796,6 +801,7 @@ class CiService:
             encrypted_secrets=enc_secrets,
             secret_keys_json=secret_keys_json,
             allow_dind=effective_dind,
+            allow_overflow=allow_overflow,
             default_ram_mb=clean_ram,
             default_cpus=clean_cpus,
             default_branch_secret_keys=self._secret_marks(
@@ -1773,6 +1779,8 @@ class CiService:
             source = str(resources_row.get("measurement_source") or "sampled_docker_stats")
             resources_view = RunResourceMetricsView(
                 slot_id=resources_row.get("slot_id"),
+                overflow_machine=resources_row.get("overflow_machine"),
+                overflow_minutes=resources_row.get("overflow_minutes"),
                 queue_seconds=queue_secs,
                 run_seconds=(
                     resources_row["run_seconds"]

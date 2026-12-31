@@ -1,0 +1,354 @@
+"""One disposable machine per run. Only the provider adapter talks to its API."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import os
+import shutil
+import sqlite3
+import tarfile
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import aclosing
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
+
+from act_ci.env import env_setting
+
+if TYPE_CHECKING:
+    from act_ci.db import Database
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Overflow:
+    api_key: str = field(repr=False)
+    cpus: int = 4
+    ram_mb: int = 8192
+    max_machines: int = 2
+    after_seconds: int = 120
+    max_hours: float = 100
+
+    @classmethod
+    def from_env(cls) -> Overflow | None:
+        provider = env_setting("OVERFLOW_PROVIDER", "").strip()
+        if not provider:
+            return None
+        if provider != "daytona":
+            raise ValueError("KONRO_OVERFLOW_PROVIDER must be daytona or blank")
+        cfg = cls(
+            api_key=env_setting("OVERFLOW_API_KEY", "").strip(),
+            cpus=int(env_setting("OVERFLOW_CPUS", "4")),
+            ram_mb=int(env_setting("OVERFLOW_RAM_MB", "8192")),
+            max_machines=int(env_setting("OVERFLOW_MAX_MACHINES", "2")),
+            after_seconds=int(env_setting("OVERFLOW_AFTER_SECONDS", "120")),
+            max_hours=float(env_setting("OVERFLOW_MAX_HOURS", "100")),
+        )
+        if not cfg.api_key:
+            raise ValueError("KONRO_OVERFLOW_API_KEY is required for Daytona")
+        if (
+            min(cfg.cpus, cfg.ram_mb, cfg.max_machines) < 1
+            or cfg.after_seconds < 0
+            or not math.isfinite(cfg.max_hours)
+            or cfg.max_hours < 0
+        ):
+            raise ValueError("Invalid overflow size, machine count, wait or monthly limit")
+        return cfg
+
+
+# Usage survives deletion of a run or repository. A failed provision or a local-only
+# decision also consumes the one overflow attempt, avoiding a requeue loop.
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS overflow_installation (
+    id TEXT PRIMARY KEY
+);
+INSERT INTO overflow_installation SELECT lower(hex(randomblob(16)))
+    WHERE NOT EXISTS (SELECT 1 FROM overflow_installation);
+CREATE TABLE IF NOT EXISTS overflow_leases (
+    run_id TEXT PRIMARY KEY,
+    machine TEXT,
+    requested REAL,
+    started REAL NOT NULL,
+    reserved_until REAL NOT NULL,
+    finished REAL
+);
+CREATE INDEX IF NOT EXISTS overflow_usage ON overflow_leases(reserved_until);
+"""
+
+
+def available(conn: sqlite3.Connection, cfg: Overflow, now: datetime) -> float:
+    """Reserve the full lifetime up front, refund unused seconds on confirmed deletion."""
+    month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+    used, active = conn.execute(
+        """SELECT sum(max(0, coalesce(finished, reserved_until) - max(coalesce(requested, started), ?))),
+                  sum(finished IS NULL AND reserved_until > ?)
+           FROM overflow_leases WHERE reserved_until > ?""",
+        (month, now.timestamp(), month),
+    ).fetchone()
+    if (active or 0) >= cfg.max_machines:
+        return 0
+    return cfg.max_hours * 3600 - (used or 0)
+
+
+# Bound provisioning separately so an unavailable provider can't hold the queue.
+SETUP_SECONDS = 120
+GRACE_SECONDS = 60
+
+
+def reserve(conn: sqlite3.Connection, run_id: str, now: datetime, timeout: int) -> None:
+    start = now.timestamp()
+    conn.execute(
+        "INSERT INTO overflow_leases(run_id, started, reserved_until) VALUES (?, ?, ?)",
+        (run_id, start, start + timeout + SETUP_SECONDS + GRACE_SECONDS),
+    )
+
+
+def refund_unused(db: Database, run_id: str) -> None:
+    with db.connection(write=True) as conn:
+        conn.execute(
+            "UPDATE overflow_leases SET finished = started WHERE run_id = ? AND requested IS NULL",
+            (run_id,),
+        )
+
+
+class Machine(Protocol):
+    id: str
+
+    async def prepare(self, bundle: Path) -> None: ...
+    def execute(self, argv: list[str]) -> AsyncGenerator[bytes | int, None]: ...
+
+
+class Provider(Protocol):
+    async def create(self, labels: dict[str, str], lifetime: int) -> Machine: ...
+    def machines(self, owner: str) -> AsyncGenerator[tuple[str, str], None]: ...
+    async def delete(self, machine_id: str) -> None: ...
+    async def close(self) -> None: ...
+
+
+class NotProvisioned(Exception):
+    """The provider definitely did not create a machine."""
+
+
+class LocalOnly(Exception):
+    """No job started. Return this run to the local queue."""
+
+
+class RemoteFailure(Exception):
+    """Execution may have begun. Never retry automatically."""
+
+
+ROOT = Path("/tmp/konro")
+
+
+def pack(bundle: Path, binary: str, workspace: Path, secrets: Path, event: Path | None) -> None:
+    """Send only the checkout, executable and explicitly selected job inputs."""
+    act = shutil.which(binary)
+    if not act:
+        raise FileNotFoundError("act unavailable")
+    fd = os.open(bundle, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with (
+            os.fdopen(fd, "wb") as stream,
+            tarfile.open(
+                fileobj=stream, mode="w:gz", compresslevel=1, dereference=False
+            ) as archive,
+        ):
+            archive.add(Path(act).resolve(), "act")
+            archive.add(secrets, "act.secrets")
+            if event:
+                archive.add(event, "event.json")
+            archive.add(workspace, "work")
+    except Exception:
+        bundle.unlink(missing_ok=True)
+        raise
+
+
+class RemoteOutput:
+    """Pull frames as the log consumer needs them. Never split a secret across lines."""
+
+    def __init__(self, events: AsyncGenerator[bytes | int, None]):
+        self.exit_code: int | None = None
+        self.lines = self._lines(events)
+
+    async def readline(self) -> bytes:
+        return await anext(self.lines, b"")
+
+    async def _lines(
+        self, events: AsyncGenerator[bytes | int, None]
+    ) -> AsyncGenerator[bytes, None]:
+        line = bytearray()
+        oversized = False
+        async for item in events:
+            if isinstance(item, int):
+                self.exit_code = item
+                break
+            for part in item.splitlines(keepends=True):
+                if len(line) + len(part) > 2 * 1024 * 1024:
+                    oversized = True
+                if not oversized:
+                    line.extend(part)
+                if part.endswith(b"\n"):
+                    yield b"[Oversized remote log line omitted]\n" if oversized else bytes(line)
+                    line.clear()
+                    oversized = False
+            await asyncio.sleep(0)
+        if oversized:
+            yield b"[Oversized remote log line omitted]\n"
+        elif line:
+            yield bytes(line)
+
+
+class Pool:
+    def __init__(self, db: Database, provider: Provider):
+        self.db = db
+        self.provider = provider
+        with db.connection() as conn:
+            self.owner = conn.execute("SELECT id FROM overflow_installation").fetchone()[0]
+        self.active: set[str] = set()
+        self.cleaning: set[str] = set()
+
+    def finish(self, run_id: str) -> None:
+        with self.db.connection(write=True) as conn:
+            conn.execute(
+                "UPDATE overflow_leases SET finished = ? WHERE run_id = ? AND finished IS NULL",
+                (time.time(), run_id),
+            )
+
+    async def release(self, run_id: str, machine_id: str) -> None:
+        try:
+            async with asyncio.timeout(30):
+                await self.provider.delete(machine_id)
+        except Exception:
+            logger.warning("Overflow deletion pending for %s; will retry during cleanup", run_id)
+        else:
+            self.finish(run_id)
+
+    async def sweep(self) -> None:
+        """Only reclaim this installation's machines. Check active ownership after each await."""
+        before = time.time()
+        protected = self.active.copy()
+        # A crash during checkout means no provider request was ever made.
+        with self.db.connection(write=True) as conn:
+            conn.execute(
+                """UPDATE overflow_leases SET finished = started
+                   WHERE finished IS NULL AND requested IS NULL AND NOT EXISTS (
+                     SELECT 1 FROM run_resources WHERE run_id = overflow_leases.run_id
+                     AND reservation_active = 1 AND slot_id LIKE 'overflow-%')"""
+            )
+        try:
+            # Finish listing before deleting anything: deletions can shift pagination.
+            async with asyncio.timeout(60), aclosing(self.provider.machines(self.owner)) as listing:
+                machines = [item async for item in listing]
+        except Exception:
+            logger.warning("Overflow cleanup unavailable; provider lifetime limits still apply")
+            return
+        for machine_id, run_id in machines:
+            if run_id not in self.active:
+                await self.release(run_id, machine_id)
+        # Reconcile a lost create/delete response or a lifetime expiry only after a
+        # complete listing. Allow for eventual consistency and in-flight creates.
+        protected.update(self.active)
+        protected.update(run_id for _, run_id in machines)
+        with self.db.connection(write=True) as conn:
+            missing = conn.execute(
+                """SELECT run_id FROM overflow_leases WHERE finished IS NULL
+                   AND requested IS NOT NULL AND requested < ?""",
+                (before - SETUP_SECONDS,),
+            ).fetchall()
+            conn.executemany(
+                """UPDATE overflow_leases SET finished = min(reserved_until, ?)
+                   WHERE run_id = ? AND finished IS NULL""",
+                [(before, r[0]) for r in missing if r[0] not in protected],
+            )
+
+    async def cleanup_loop(self) -> None:
+        while True:
+            try:
+                await self.sweep()
+            except Exception:
+                logger.warning("Overflow cleanup interrupted; will retry")
+            await asyncio.sleep(600)
+
+    async def run(
+        self,
+        run_id: str,
+        deadline: float,
+        bundle: Path,
+        argv: list[str],
+        consume: Callable[[RemoteOutput], Awaitable[None]],
+        can_upload: Callable[[], bool],
+    ) -> int:
+        machine = None
+        self.active.add(run_id)
+        try:
+            if not can_upload():
+                raise LocalOnly
+            try:
+                async with asyncio.timeout(SETUP_SECONDS):
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        raise NotProvisioned
+                    lifetime = math.ceil(remaining) + GRACE_SECONDS
+                    with self.db.connection(write=True) as conn:
+                        conn.execute(
+                            "UPDATE overflow_leases SET requested = ? WHERE run_id = ?",
+                            (time.time(), run_id),
+                        )
+                    machine = await self.provider.create(
+                        {"konro": self.owner, "run": run_id}, lifetime
+                    )
+                    with self.db.connection(write=True) as conn:
+                        conn.execute(
+                            "UPDATE overflow_leases SET machine = ? WHERE run_id = ?",
+                            (machine.id, run_id),
+                        )
+                    if not can_upload():
+                        raise LocalOnly
+                    await machine.prepare(bundle)
+                    if not can_upload():
+                        raise LocalOnly
+            except LocalOnly:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Overflow setup failed for %s (%s); waiting for a local slot",
+                    run_id,
+                    type(exc).__name__,
+                )
+                if isinstance(exc, NotProvisioned):
+                    with self.db.connection(write=True) as conn:
+                        conn.execute(
+                            "UPDATE overflow_leases SET finished = started WHERE run_id = ?",
+                            (run_id,),
+                        )
+                # A lost create response may still mean a billable machine. Keep its
+                # reservation until swept or its hard lifetime expires.
+                raise LocalOnly from None
+            try:
+                async with aclosing(machine.execute(argv)) as events:
+                    output = RemoteOutput(events)
+                    async with aclosing(output.lines):
+                        await consume(output)
+                    if output.exit_code is not None:
+                        return output.exit_code
+            except Exception:
+                pass  # Provider exceptions may contain credentials or untrusted output.
+            raise RemoteFailure("Lost contact with the overflow machine. Check the run and retry.")
+        finally:
+            self.cleaning.add(run_id)
+            try:
+                if machine is not None:
+                    cleanup = asyncio.create_task(self.release(run_id, machine.id))
+                    try:
+                        await asyncio.shield(cleanup)
+                    except asyncio.CancelledError:
+                        await cleanup
+                        raise
+            finally:
+                self.active.discard(run_id)
+                self.cleaning.discard(run_id)
