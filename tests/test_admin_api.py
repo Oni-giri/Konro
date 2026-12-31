@@ -126,7 +126,11 @@ def test_signed_out_gets_json_401_even_for_get(test_settings: Settings) -> None:
     token = client.get("/admin/api/session").json()["csrf_token"]
     wrong = client.post(f"/admin/api/runs/{run_id}", headers={"X-CSRF-Token": token})
     assert wrong.status_code == 405 and wrong.json()["code"] == "method_not_allowed"
-    assert wrong.headers["allow"] == "GET"
+    # FastAPI versions that serve HEAD automatically also advertise it in Allow.
+    head = client.head(f"/admin/api/runs/{run_id}")
+    assert head.status_code in {200, 405}
+    expected = {"GET", "HEAD"} if head.status_code == 200 else {"GET"}
+    assert {method.strip() for method in wrong.headers["allow"].split(",")} == expected
     for url in (f"/admin/api/runs/{run_id}/", "/admin/api/"):
         slash = client.get(url)
         assert (slash.status_code, slash.json()) == (
