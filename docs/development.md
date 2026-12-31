@@ -54,6 +54,22 @@ KONRO_TEST_DOCKER_HOST=tcp://127.0.0.1:23750 pytest -m "docker" -v
 
 The dependency cache test also needs `KONRO_TEST_CACHE_ADDRESS`: an IPv4 address on this computer that jobs in that Docker can reach. Without it, that test is skipped.
 
+### Optional live Daytona test
+
+This test rents one **billable** machine. Supply `DAYTONA_API_KEY` in the test
+environment and put the pinned Linux `act` binary on `PATH` or set
+`KONRO_ACT_BINARY` to its path. No local Docker daemon is needed.
+
+```sh
+pytest -q -s tests/test_overflow_live.py --daytona-live
+```
+
+With the local slot busy, Konro sends a synthetic repository with an 8 MiB
+payload to Daytona. The workflow builds an image, runs 256 Python tests and
+checks HTTP between two Compose services. The test reports time to first job
+log, total duration and machine minutes, and verifies deletion. Without
+`--daytona-live`, pytest skips it even when a key is available.
+
 ## Level 3 (Plain Docker Compose stack smoke test)
 
 Use a disposable Docker environment for the stack. Install the project first so the script can read both setting prefixes.
