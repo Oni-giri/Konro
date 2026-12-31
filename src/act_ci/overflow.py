@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import logging
 import math
 import os
+import re
 import shutil
 import sqlite3
 import tarfile
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -64,11 +66,6 @@ class Overflow:
 # Usage survives deletion of a run or repository. A failed provision or a local-only
 # decision also consumes the one overflow attempt, avoiding a requeue loop.
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS overflow_installation (
-    id TEXT PRIMARY KEY
-);
-INSERT INTO overflow_installation SELECT lower(hex(randomblob(16)))
-    WHERE NOT EXISTS (SELECT 1 FROM overflow_installation);
 CREATE TABLE IF NOT EXISTS overflow_leases (
     run_id TEXT PRIMARY KEY,
     machine TEXT,
@@ -203,12 +200,28 @@ class RemoteOutput:
             yield bytes(line)
 
 
+def _installation_id(data_dir: Path) -> str:
+    # A backup restored on another server must not give it ownership of our machines.
+    path = data_dir / "overflow.id"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+b") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        value = handle.read(33)
+        if not value:
+            value = os.urandom(16).hex().encode()
+            handle.write(value)
+            handle.flush()
+            os.fsync(fd)
+        if not re.fullmatch(rb"[0-9a-f]{32}", value):
+            raise ValueError(f"Invalid overflow installation ID in {path}")
+        return value.decode()
+
+
 class Pool:
     def __init__(self, db: Database, provider: Provider):
         self.db = db
         self.provider = provider
-        with db.connection() as conn:
-            self.owner = conn.execute("SELECT id FROM overflow_installation").fetchone()[0]
+        self.owner = _installation_id(db.db_path.parent)
         self.active: set[str] = set()
         self.cleaning: set[str] = set()
 
@@ -223,10 +236,14 @@ class Pool:
         try:
             async with asyncio.timeout(30):
                 await self.provider.delete(machine_id)
-        except Exception:
+        except Exception:  # noqa: BLE001 - retry any provider failure without logging API data
             logger.warning("Overflow deletion pending for %s; will retry during cleanup", run_id)
         else:
-            self.finish(run_id)
+            try:
+                self.finish(run_id)
+            except sqlite3.Error:
+                # The next successful listing reconciles missing machines.
+                logger.warning("Overflow accounting for %s deferred to cleanup", run_id)
 
     async def sweep(self) -> None:
         """Only reclaim this installation's machines. Check active ownership after each await."""
@@ -244,7 +261,7 @@ class Pool:
             # Finish listing before deleting anything: deletions can shift pagination.
             async with asyncio.timeout(60), aclosing(self.provider.machines(self.owner)) as listing:
                 machines = [item async for item in listing]
-        except Exception:
+        except Exception:  # noqa: BLE001 - never reconcile a partial listing
             logger.warning("Overflow cleanup unavailable; provider lifetime limits still apply")
             return
         for machine_id, run_id in machines:
@@ -270,7 +287,7 @@ class Pool:
         while True:
             try:
                 await self.sweep()
-            except Exception:
+            except Exception:  # noqa: BLE001 - the periodic cleanup task must survive
                 logger.warning("Overflow cleanup interrupted; will retry")
             await asyncio.sleep(600)
 
@@ -314,7 +331,7 @@ class Pool:
                         raise LocalOnly
             except LocalOnly:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - fall back on any setup failure
                 logger.warning(
                     "Overflow setup failed for %s (%s); waiting for a local slot",
                     run_id,
@@ -329,15 +346,15 @@ class Pool:
                 # A lost create response may still mean a billable machine. Keep its
                 # reservation until swept or its hard lifetime expires.
                 raise LocalOnly from None
-            try:
+            # Replace provider errors with a safe message. They may include
+            # credentials or untrusted output. Cancellation still propagates.
+            with suppress(Exception):
                 async with aclosing(machine.execute(argv)) as events:
                     output = RemoteOutput(events)
                     async with aclosing(output.lines):
                         await consume(output)
                     if output.exit_code is not None:
                         return output.exit_code
-            except Exception:
-                pass  # Provider exceptions may contain credentials or untrusted output.
             raise RemoteFailure("Lost contact with the overflow machine. Check the run and retry.")
         finally:
             self.cleaning.add(run_id)

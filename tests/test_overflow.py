@@ -3,7 +3,7 @@
 import asyncio
 import tarfile
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -125,7 +125,7 @@ def test_monthly_cap_reserves_concurrent_lifetimes(setup):
     assert not w._claim_next([])
     with setup.db.connection() as conn:
         assert (
-            available(conn, w.settings.overflow, datetime.now(timezone.utc) + timedelta(days=40))
+            available(conn, w.settings.overflow, datetime.now(UTC) + timedelta(days=40))
             == 3600
         )
 
@@ -424,7 +424,9 @@ async def test_protected_secret_is_withheld_from_feature_branch(setup):
         ["commit", "--allow-empty", "-m", "feature"],
         ["checkout", "main"],
     ):
-        subprocess.run(["git", *args], cwd=path, check=True, capture_output=True)
+        await asyncio.to_thread(
+            subprocess.run, ["git", *args], cwd=path, check=True, capture_output=True
+        )
     with setup.db.connection(write=True) as conn:
         conn.execute("""UPDATE repos SET default_branch_secret_keys_json = '["DEMO"]'""")
     run = setup.service.trigger_run(ADMIN_PRINCIPAL, TriggerRunRequest(repo="demo", ref="feature"))
@@ -480,3 +482,87 @@ async def test_setup_completion_wins_over_requeue(setup, stage, outcome, monkeyp
     assert setup.db.get_run(run_id)["status"] == outcome
     assert not provider.live
     assert not provider.ready.is_set()
+
+
+async def test_restored_server_does_not_reap_source_machines(setup, tmp_path):
+    from act_ci.backup import restore_backup, write_backup_file
+    from act_ci.db import Database
+
+    config = setup.worker.settings
+    provider = setup.worker.pool.provider
+    original = setup.worker.pool.owner
+    provider.live["active"] = {"konro": original, "run": "still-running"}
+    target = tmp_path / "restored"
+    target.mkdir()
+    archive, _ = write_backup_file(
+        config.data_dir, tmp_path / "copy.tar.gz", env_key=config.master_key_env
+    )
+    restore_backup(archive, target, env_key=config.master_key_env)
+    restored = Pool(Database(target / config.db_path.name), provider)
+    await restored.sweep()
+    assert "active" in provider.live
+    assert restored.owner != original
+    assert Pool(setup.db, provider).owner == original
+
+
+async def test_startup_clears_stale_bundles_even_after_disabling_overflow(setup, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from act_ci.runner import RunnerWorker
+
+    settings = replace(setup.worker.settings, overflow=None)
+    slots = settings.data_dir / "slots"
+    previous = slots / "overflow-4"
+    stale = previous / "tmp" / "tmp-run"
+    stale.mkdir(parents=True)
+    (stale / "bundle.tar.gz").write_bytes(b"old bundle")
+    checkout = previous / "workspaces" / "ws-run"
+    checkout.mkdir(parents=True)
+    marker = slots / "external"
+    marker.mkdir()
+    (marker / "file").write_text("keep")
+    (slots / "overflow-5").symlink_to(marker, target_is_directory=True)
+    (checkout / "link").symlink_to(marker / "file")
+    mode = (marker / "file").stat().st_mode
+    worker = RunnerWorker(setup.db, setup.worker.secret_box, settings)
+    monkeypatch.setattr(worker, "_cleanup_and_reset_slot", AsyncMock(return_value=True))
+    await worker.start()
+    try:
+        assert not stale.exists() and not checkout.exists()
+        assert (marker / "file").read_text() == "keep"
+        assert (marker / "file").stat().st_mode == mode
+    finally:
+        await worker.stop()
+
+
+async def test_accounting_error_does_not_skip_cleanup_or_change_result(setup, monkeypatch):
+    import sqlite3
+    from unittest.mock import Mock
+
+    from act_ci import overflow
+
+    w = setup.worker
+    run_id = enqueue(setup)
+    slot = w.slots[1].slot
+    monkeypatch.setattr(overflow, "refund_unused", Mock(side_effect=sqlite3.OperationalError))
+    monkeypatch.setattr(w.pool, "finish", Mock(side_effect=sqlite3.OperationalError))
+    await w.execute_claimed_run(w._claim_next([]))
+    assert not list(slot.temp_root.iterdir())
+    assert not list(slot.workspace_root.iterdir())
+    assert not w.pool.provider.live
+    assert setup.db.get_run(run_id)["status"] == "passed"
+    assert not setup.db.list_active_reservations()
+
+
+async def test_worker_cancellation_during_checkout_refunds_immediately(setup, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    w = setup.worker
+    run_id = enqueue(setup)
+    monkeypatch.setattr(w, "_clone_and_checkout", AsyncMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await w.execute_claimed_run(w._claim_next([]))
+    with setup.db.connection() as conn:
+        lease = conn.execute("SELECT * FROM overflow_leases WHERE run_id = ?", (run_id,)).fetchone()
+        assert lease["requested"] is None
+        assert lease["finished"] == lease["started"]

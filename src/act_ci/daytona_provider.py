@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import base64
 import platform
+from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Any, AsyncGenerator
+from typing import Any
 
 from daytona.v2.daytona import AsyncDaytona
 from daytona.v2.errors import (
@@ -79,7 +80,7 @@ class DaytonaProvider:
             image = await self.api.images.pull(
                 "docker:27-dind", idle_expiry_seconds=600, cpu_arch=arch
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 - no machine requested if the image pull fails
             raise NotProvisioned from None
         # Daytona CPU units are cores, with two vCPUs per core.
         cores = self.config.cpus / 2

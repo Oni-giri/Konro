@@ -541,6 +541,24 @@ class RunnerWorker:
                 st.unhealthy_reason = None
                 st.stuck_run_id = None
 
+    def _clear_retired_overflow_slots(self) -> None:
+        # A crash can leave a bundle with job secrets behind, even if the
+        # operator disables overflow or reduces the slot count before restart.
+        slots = self.settings.data_dir / "slots"
+        if slots.is_symlink() or not slots.is_dir():
+            return
+        for slot in slots.glob("overflow-*"):
+            if (
+                slot.name in self._slots_by_id
+                or not re.fullmatch(r"overflow-[0-9]+", slot.name)
+                or slot.is_symlink()
+                or not slot.is_dir()
+            ):
+                continue
+            for root in (slot / "workspaces", slot / "tmp"):
+                if not root.is_symlink() and root.is_dir():
+                    self._clear_directory_children(root)
+
     async def start(self) -> None:
         recovered = self.db.recover_interrupted_runs()
         if recovered:
@@ -555,6 +573,7 @@ class RunnerWorker:
                 reserved_by_slot[str(sid)] = str(r["run_id"])
 
         await asyncio.to_thread(self.dep_cache.start, self._repo_cache_keys())
+        await asyncio.to_thread(self._clear_retired_overflow_slots)
 
         for st in self.slots:
             st.slot.ensure_dirs()
@@ -1815,13 +1834,16 @@ class RunnerWorker:
                 text=masker.mask(f"Runner error: {exc}\n"),
             )
         finally:
-            if slot.remote:
-                overflow.refund_unused(self.db, run_id)
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
             # act has stopped by now, so its uploads are complete: keep them first (ACT-36).
             await self._keep_run_artifacts(run_id, run_tmp_dir, untrusted=untrusted)
             self._rmtree_force(run_tmp_dir)
             self._rmtree_force(workspace_dir)
+            if slot.remote:
+                try:
+                    overflow.refund_unused(self.db, run_id)
+                except sqlite3.Error:
+                    logger.warning("Overflow refund for %s deferred to cleanup", run_id)
             cache, slot_state.cache = slot_state.cache, None
             slot_state.remote_refs = ""
             slot_state.artifact_url = None
@@ -2994,12 +3016,11 @@ class RunnerWorker:
             with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)
             return
-        for dirpath, _, filenames in os.walk(path):
+        # Only parent directories need to be writable to unlink files. Changing
+        # file permissions would also follow symlinks out of the checkout.
+        for dirpath, _, _ in os.walk(path):
             with contextlib.suppress(OSError):
                 os.chmod(dirpath, stat.S_IRWXU)
-            for fn in filenames:
-                with contextlib.suppress(OSError):
-                    os.chmod(os.path.join(dirpath, fn), stat.S_IRWXU)
         shutil.rmtree(path, ignore_errors=True)
 
     @classmethod

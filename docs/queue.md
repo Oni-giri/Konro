@@ -40,6 +40,11 @@ Konro reserves the run timeout plus three minutes for setup and cleanup before c
 
 If setup fails, the run returns to the local queue. A lost connection after execution starts fails the run so it cannot silently repeat side effects. Konro asks Daytona to delete the machine after each run and sets an automatic lifetime when creating it. At startup and every ten minutes it looks for orphaned machines with this installation's label. Anonymous Docker images expire after ten idle minutes.
 
+Konro keeps the machine ownership label in `overflow.id` in its data directory.
+Database backups omit this file so a restore on another server cannot delete the
+original server's machines. If you copy the entire data directory to a second
+installation, omit `overflow.id` from the copy.
+
 ## Scheduled runs
 
 Admins can start runs at set times, for example a nightly run of `main`. Click **Schedules** next to a repository on the **Repositories** page, then enter:
