@@ -1982,8 +1982,8 @@ class Database:
                 r for r in active_rows if not str(r["slot_id"]).startswith("overflow-")
             ]
             if remote:
-                seconds_left = overflow.available(conn, remote, now_obj)
-                if seconds_left <= 0:
+                capacity = overflow.available(conn, remote, now_obj)
+                if not capacity.fits(1):
                     return None
             # A Docker-enabled run holds the entire server until its cleanup finishes.
             if any(bool(r["allow_dind"]) for r in active_rows):
@@ -2063,8 +2063,7 @@ class Database:
                     ).fetchone()
                     if not repo:
                         continue
-                    lifetime = repo["timeout_seconds"] + overflow.GRACE_SECONDS + overflow.SETUP_SECONDS
-                    if lifetime > seconds_left:
+                    if not capacity.fits(repo["timeout_seconds"]):
                         continue
 
                 req_ram = (

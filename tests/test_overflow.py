@@ -144,7 +144,41 @@ def test_monthly_cap_reserves_concurrent_lifetimes(setup):
     assert w._claim_next([])
     assert not w._claim_next([])
     with setup.db.connection() as conn:
-        assert available(conn, w.settings.overflow, datetime.now(UTC) + timedelta(days=40)) == 3600
+        capacity = available(conn, w.settings.overflow, datetime.now(UTC) + timedelta(days=40))
+        assert capacity.seconds == 3600
+        assert capacity.machines == 2
+
+
+async def test_idle_slot_status_matches_overflow_policy_and_budget(setup):
+    w = setup.worker
+    w._worker_task = asyncio.current_task()
+    enqueue(setup)
+    original = w.settings
+    w.settings = replace(original, job_allowed_networks=("10.0.0.0/8",))
+    local, first, second = w.slot_statuses()
+    assert local["state"] == "ready"
+    assert first["state"] == second["state"] == "unavailable"
+    assert "private networks" in first["detail"]
+    assert not w._claim_next([])
+
+    w.settings = replace(original, overflow=replace(original.overflow, max_hours=0))
+    assert w.slot_statuses()[1]["state"] == "unavailable"
+    assert "monthly" in w.slot_statuses()[1]["detail"]
+    assert not w._claim_next([])
+
+    # Leave room for just one minimum-size run, then use that reservation.
+    w.settings = replace(original, overflow=replace(original.overflow, max_hours=0.1))
+    with setup.db.connection(write=True) as conn:
+        conn.execute("UPDATE repos SET timeout_seconds = 1")
+    _, first, second = w.slot_statuses()
+    assert first["state"] == "ready" and second["state"] == "unavailable"
+    assert "monthly" in second["detail"]
+    w.slots[1].active_run_id = w._claim_next([])["id"]
+    _, first, second = w.slot_statuses()
+    assert first["state"] == "busy" and first["run_id"] == w.slots[1].active_run_id
+    assert second["state"] == "unavailable" and "monthly" in second["detail"]
+    enqueue(setup)
+    assert not w._claim_next([])
 
 
 @pytest.mark.parametrize(
@@ -297,6 +331,7 @@ async def test_timeout_removes_machine_and_releases_slot(setup):
 
 async def test_failed_delete_holds_capacity_until_sweep(setup, monkeypatch):
     w = setup.worker
+    w._worker_task = asyncio.current_task()
     w.settings = replace(w.settings, overflow=Overflow("key", after_seconds=0, max_machines=1))
     provider = w.pool.provider
     enqueue(setup)
@@ -309,8 +344,11 @@ async def test_failed_delete_holds_capacity_until_sweep(setup, monkeypatch):
         patch.setattr(provider, "delete", unavailable)
         await w.execute_claimed_run(w._claim_next([]))
     assert not w._claim_next([])
+    assert w.slot_statuses()[1]["state"] == "unavailable"
+    assert "reserved" in w.slot_statuses()[1]["detail"]
     await w.pool.sweep()
     assert not provider.live
+    assert w.slot_statuses()[1]["state"] == "ready"
     assert w._claim_next([])
 
 
@@ -650,6 +688,47 @@ async def test_startup_clears_stale_bundles_even_after_disabling_overflow(setup,
         assert (marker / "file").stat().st_mode == mode
     finally:
         await worker.stop()
+
+
+@pytest.mark.parametrize("stage", ["image", "create", "refund"])
+async def test_rejected_create_requeues_and_refunds_even_after_write_error(
+    setup, monkeypatch, stage
+):
+    import sqlite3
+
+    from act_ci.overflow import NotProvisioned
+
+    w = setup.worker
+    run_id = enqueue(setup)
+    original = setup.db.connection
+
+    def fail_one_write(write=False):
+        if write:
+            monkeypatch.setattr(setup.db, "connection", original)
+            raise sqlite3.OperationalError("locked")
+        return original()
+
+    async def reject(labels, begin):
+        if stage != "image":
+            begin()
+        if stage == "refund":
+            monkeypatch.setattr(setup.db, "connection", fail_one_write)
+        raise NotProvisioned
+
+    monkeypatch.setattr(w.pool.provider, "create", reject)
+    await w.execute_claimed_run(w._claim_next([]))
+    assert setup.db.get_run(run_id)["status"] == "queued"
+    assert not w._claim_next([])
+    assert w._claim_next(["slot-0"])["id"] == run_id
+    if stage == "refund":
+        assert w.pool._cleanup_needed.is_set()
+        await w.pool.sweep()
+    with setup.db.connection() as conn:
+        assert conn.execute(
+            "SELECT requested IS NULL AND finished = started FROM overflow_leases WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()[0]
+        assert available(conn, w.settings.overflow, datetime.now(UTC)).machines == 2
 
 
 async def test_accounting_error_does_not_skip_cleanup_or_change_result(setup, monkeypatch):

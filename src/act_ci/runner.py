@@ -20,6 +20,7 @@ import tarfile
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -357,6 +358,21 @@ class RunnerWorker:
             if st.healthy and st.task is None and st.active_run_id is None and not st.pruning
         ]
 
+    def _idle_overflow_slots(self) -> tuple[int, str]:
+        """How many idle slots can accept work and what limits the rest."""
+        cfg = self.settings.overflow
+        if not cfg or not self.pool:
+            return 0, "Overflow is disabled"
+        if self.settings.job_allowed_networks:
+            return 0, "Server-wide private networks keep runs local"
+        with self.db.connection() as conn:
+            capacity = overflow.available(conn, cfg, datetime.now(UTC))
+        # Even a one-second run needs time for setup and cleanup.
+        by_time = capacity.seconds / overflow.lifetime(1)
+        if by_time < capacity.machines:
+            return max(0, int(by_time)), "Too little time left in the monthly overflow budget"
+        return capacity.machines, "Waiting for a reserved overflow machine to be released"
+
     def slot_statuses(self) -> list[dict[str, Any]]:
         """What each slot is doing right now, for the admin pages.
 
@@ -364,6 +380,7 @@ class RunnerWorker:
         or ``ready``. ``run_id`` is set for a busy slot, ``detail`` explains the state.
         """
         worker_running = self._worker_task is not None and not self._worker_task.done()
+        remote_ready, remote_limit = self._idle_overflow_slots() if worker_running else (0, "")
         statuses: list[dict[str, Any]] = []
         for st in self.slots:
             run_id: str | None = None
@@ -378,8 +395,12 @@ class RunnerWorker:
                 run_id = st.active_run_id
             elif st.pruning:
                 state, detail = "cleaning", "Removing old images"
+            elif st.slot.remote and remote_ready == 0:
+                state, detail = "unavailable", remote_limit
             else:
                 state, detail = "ready", "Waiting for a run"
+                if st.slot.remote:
+                    remote_ready -= 1
             statuses.append(
                 {"slot_id": st.slot.slot_id, "state": state, "detail": detail, "run_id": run_id}
             )

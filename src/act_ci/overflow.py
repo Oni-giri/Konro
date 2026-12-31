@@ -82,7 +82,26 @@ CREATE INDEX IF NOT EXISTS overflow_usage ON overflow_leases(reserved_until);
 """
 
 
-def available(conn: sqlite3.Connection, cfg: Overflow, now: datetime) -> float:
+# Bound provisioning separately so an unavailable provider can't hold the queue.
+SETUP_SECONDS = 120
+CLEANUP_BACKOFF_SECONDS = 5
+GRACE_SECONDS = 60
+
+
+def lifetime(timeout: int) -> int:
+    return timeout + SETUP_SECONDS + GRACE_SECONDS
+
+
+@dataclass(frozen=True)
+class Capacity:
+    machines: int
+    seconds: float
+
+    def fits(self, timeout: int) -> bool:
+        return self.machines > 0 and self.seconds >= lifetime(timeout)
+
+
+def available(conn: sqlite3.Connection, cfg: Overflow, now: datetime) -> Capacity:
     """Reserve the full lifetime up front, refund unused seconds on confirmed deletion."""
     month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
     used, active = conn.execute(
@@ -91,22 +110,14 @@ def available(conn: sqlite3.Connection, cfg: Overflow, now: datetime) -> float:
            FROM overflow_leases WHERE reserved_until > ?""",
         (month, now.timestamp(), month),
     ).fetchone()
-    if (active or 0) >= cfg.max_machines:
-        return 0
-    return cfg.max_hours * 3600 - (used or 0)
-
-
-# Bound provisioning separately so an unavailable provider can't hold the queue.
-SETUP_SECONDS = 120
-CLEANUP_BACKOFF_SECONDS = 5
-GRACE_SECONDS = 60
+    return Capacity(max(0, cfg.max_machines - (active or 0)), cfg.max_hours * 3600 - (used or 0))
 
 
 def reserve(conn: sqlite3.Connection, run_id: str, now: datetime, timeout: int) -> None:
     start = now.timestamp()
     conn.execute(
         "INSERT INTO overflow_leases(run_id, started, reserved_until) VALUES (?, ?, ?)",
-        (run_id, start, start + timeout + SETUP_SECONDS + GRACE_SECONDS),
+        (run_id, start, start + lifetime(timeout)),
     )
 
 
@@ -285,7 +296,20 @@ class Pool:
         self.owner = _installation_id(db.db_path.parent)
         self.active: set[str] = set()
         self.cleaning: set[str] = set()
+        self._rejected: set[str] = set()
         self._cleanup_needed = asyncio.Event()
+
+    def _refund_rejected(self) -> None:
+        """A definite rejection costs nothing, even when the first refund write fails."""
+        if not self._rejected:
+            return
+        with self.db.connection(write=True) as conn:
+            conn.executemany(
+                """UPDATE overflow_leases SET requested = NULL, finished = started
+                   WHERE run_id = ? AND machine IS NULL AND finished IS NULL""",
+                [(run_id,) for run_id in self._rejected],
+            )
+        self._rejected.clear()
 
     def finish(self, run_id: str, machine_id: str) -> None:
         # A sweep can be the first time we learn the ID after a lost create response.
@@ -317,6 +341,7 @@ class Pool:
         """Only reclaim this installation's machines. Check active ownership after each await."""
         before = time.time()
         protected = self.active.copy()
+        self._refund_rejected()
         # A crash during checkout means no provider request was ever made.
         with self.db.connection(write=True) as conn:
             conn.execute(
@@ -448,13 +473,14 @@ class Pool:
                     run_id,
                     type(exc).__name__,
                 )
-                if isinstance(exc, NotProvisioned):
+                if isinstance(exc, NotProvisioned) and requested and machine_id is None:
                     requested = False
-                    with self.db.connection(write=True) as conn:
-                        conn.execute(
-                            "UPDATE overflow_leases SET requested = NULL, finished = started WHERE run_id = ?",
-                            (run_id,),
-                        )
+                    self._rejected.add(run_id)
+                    try:
+                        self._refund_rejected()
+                    except sqlite3.Error:
+                        logger.warning("Overflow refund for %s deferred to cleanup", run_id)
+                        self._cleanup_needed.set()
                 # A lost create response may still mean a billable machine. Keep its
                 # reservation until swept or its hard lifetime expires.
                 raise LocalOnly from None
