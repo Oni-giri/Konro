@@ -1053,8 +1053,69 @@ async def test_revoke_while_daytona_waits_for_docker(setup, monkeypatch):
     assert setup.db.get_run(run_id)["status"] == "queued"
 
 
-@pytest.mark.parametrize("protected", [True, False])
-async def test_branch_head_after_local_only_or_failed_setup(setup, monkeypatch, protected):
+def remember_fork_head(setup, repo, sha):
+    github_store.add_pr_commit(
+        setup.db,
+        repo_id=repo["id"],
+        pr_number=12,
+        head_sha=sha,
+        head_ref="topic",
+        base_ref="main",
+        head_repo="contributor/demo",
+        is_fork=True,
+        state="closed",
+        source="poll",
+    )
+
+
+@pytest.mark.parametrize("at_head", [True, False])
+async def test_fork_commit_must_be_a_current_branch_head_before_remote_execution(
+    setup, monkeypatch, at_head
+):
+    import subprocess
+
+    w = setup.worker
+    repo = setup.db.get_repo_by_name("demo")
+
+    async def git(*args):
+        return (
+            await asyncio.to_thread(
+                subprocess.check_output, ["git", *args], cwd=repo["git_url"], text=True
+            )
+        ).strip()
+
+    original = await git("rev-parse", "HEAD")
+    remember_fork_head(setup, repo, original)
+    if not at_head:
+        await git("tag", "old-head")
+        await git("commit", "--allow-empty", "-m", "advance")
+    run = setup.service.trigger_run(
+        ADMIN_PRINCIPAL, TriggerRunRequest(repo="demo", ref="main" if at_head else "old-head")
+    )
+    observed = []
+
+    async def prepare(bundle):
+        observed.append(("setup", setup.db.get_run(run.id)["commit_sha"]))
+
+    async def execute(argv):
+        observed.append(("start", setup.db.get_run(run.id)["commit_sha"]))
+        yield 0
+
+    monkeypatch.setattr(w.pool.provider, "prepare", prepare)
+    monkeypatch.setattr(w.pool.provider, "execute", execute)
+    await w.execute_claimed_run(w._claim_next([]))
+    result = setup.db.get_run(run.id)
+    assert result["commit_sha"] == original
+    if at_head:
+        assert result["status"] == "passed"
+        assert observed == [("setup", None), ("start", original)]
+    else:
+        assert result["status"] == "failed" and "fork pull request" in result["error_message"]
+        assert not observed and not w.pool.provider.deleted
+
+
+@pytest.mark.parametrize("case", ["protected", "merged_fork", "ordinary"])
+async def test_branch_head_after_local_only_or_failed_setup(setup, monkeypatch, case):
     import subprocess
     from unittest.mock import AsyncMock
 
@@ -1067,18 +1128,23 @@ async def test_branch_head_after_local_only_or_failed_setup(setup, monkeypatch, 
     repo = setup.db.get_repo_by_name("demo")
     original = await git(repo["git_url"], "rev-parse", "HEAD")
     setup.db.set_repo_branch_rules(repo["id"], cancel_outdated_branches=True, default_branch="main")
-    if protected:
+    if case == "merged_fork":
+        remember_fork_head(setup, repo, original)
+    if case == "protected":
         setup.db.set_repo_default_branch_secret_keys(repo["id"], ["DEMO"])
     else:
         w.pool.provider.result = "preparation"
     run_id = enqueue(setup)
     await w.execute_claimed_run(w._claim_next([]))
     assert setup.db.get_run(run_id)["status"] == "queued"
-    assert setup.db.get_run(run_id)["commit_sha"] == (None if protected else original)
+    if case != "protected":
+        assert w.pool.provider.deleted == [w.pool.provider.id]
+    follow_branch = case != "ordinary"
+    assert setup.db.get_run(run_id)["commit_sha"] == (None if follow_branch else original)
     await git(repo["git_url"], "commit", "--allow-empty", "-m", "moving branch")
     head = await git(repo["git_url"], "rev-parse", "HEAD")
     # New triggers can only merge if the fallback will still follow the branch.
-    assert (enqueue(setup) == run_id) is protected
+    assert (enqueue(setup) == run_id) is follow_branch
     ran = []
 
     async def invoke(**kwargs):
@@ -1095,7 +1161,7 @@ async def test_branch_head_after_local_only_or_failed_setup(setup, monkeypatch, 
     monkeypatch.setattr(w, "_cleanup_slot_daemon_containers", AsyncMock(return_value=True))
     monkeypatch.setattr(w, "_invoke_act", invoke)
     await w.execute_claimed_run(w._claim_next(["slot-0"]))
-    expected = head if protected else original
+    expected = head if follow_branch else original
     assert ran == [(expected, "main", {"DEMO": "sample-secret"})]
     assert setup.db.get_run(run_id)["commit_sha"] == expected
 

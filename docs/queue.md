@@ -42,7 +42,9 @@ Use a static Linux `act` binary for the server’s architecture, as in the Konro
 
 Konro reserves the run timeout plus three minutes for setup and cleanup before claiming a run. It releases unused time after deletion. Machine minutes are measured from the sandbox request to confirmed deletion, including startup and cleanup. If deletion needs a retry, refresh the run page after cleanup to see the minutes. An unsuccessful setup can also use machine minutes. If there is too little time left, runs wait for a local slot. The limit covers machine time, and provider storage and other charges may still apply. Use a provider budget for a currency limit.
 
-If setup fails, the run returns to the local queue. Once a run qualifies for a rented machine, Konro keeps the checked-out commit for a local retry even if the branch moves. A branch run that needs protected secrets still follows the branch when it starts locally. A lost connection after execution starts fails the run so it cannot silently repeat side effects. Konro asks Daytona to delete the machine after each run and sets an automatic lifetime when creating it. At startup and every ten minutes it looks for orphaned machines with this installation's label. Anonymous Docker images expire after ten idle minutes.
+If setup fails, the run returns to the local queue. Konro normally keeps the checked-out commit even if the branch moves. When a branch run needs protected secrets or its commit came from a fork and was fast-forwarded onto the branch, Konro checks the current branch head again on the local slot. Signed push events and reruns of failed jobs still require the exact commit.
+
+A lost connection after execution starts fails the run so it cannot silently repeat side effects. Konro asks Daytona to delete the machine after each run and sets an automatic lifetime when creating it. At startup and every ten minutes it looks for orphaned machines with this installation's label. Anonymous Docker images expire after ten idle minutes.
 
 Konro keeps the machine ownership label in `overflow.id` in its data directory.
 Database backups omit this file so a restore on another server cannot delete the

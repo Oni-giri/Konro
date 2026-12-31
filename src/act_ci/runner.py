@@ -1424,6 +1424,13 @@ class RunnerWorker:
         act_finished = False  # only save cache entries if act ended by itself
         ctl = slot.cgroup_ctl if self.settings.budgets_enabled else None
         image_watcher: ImageUseWatcher | None = None
+        deferred_sha: str | None = None
+
+        def record_deferred_commit() -> None:
+            nonlocal deferred_sha
+            if deferred_sha is not None:
+                self.db.set_run_commit_sha(run_id, deferred_sha)
+                deferred_sha = None
 
         try:
             # Never let this run use the previous run's refs or cache.
@@ -1516,12 +1523,22 @@ class RunnerWorker:
             )
             if slot.remote and default_branch_only.intersection(run_secrets.given):
                 raise overflow.LocalOnly
-            self.db.set_run_commit_sha(run_id, commit_sha)
+            known_fork = pr_commit is None and github_store.is_fork_head_sha(
+                self.db, int(repo_row["id"]), commit_sha
+            )
             if (
-                pr_commit is None
-                and github_store.is_fork_head_sha(self.db, int(repo_row["id"]), commit_sha)
-                and not is_branch_head(slot_state.remote_refs, commit_sha)
+                slot.remote
+                and known_fork
+                and not run_row.get("push_branch")
+                and not run_row.get("rerun_of_run_id")
             ):
+                # After a fast-forward merge, trust still depends on the current
+                # branch tip. A local retry must resolve the ref again. Don't post
+                # a pending status for this SHA until remote setup has succeeded.
+                deferred_sha = commit_sha
+            else:
+                self.db.set_run_commit_sha(run_id, commit_sha)
+            if known_fork and not is_branch_head(slot_state.remote_refs, commit_sha):
                 # Asked for by hand (for example with a pull request ref): it isn't linked to
                 # an approved commit, so it would run fork code with secrets (ACT-3). Once the
                 # pull request is merged (fast-forward), the commit is the head of a branch of
@@ -1607,6 +1624,7 @@ class RunnerWorker:
             if slot.remote:
                 store_key_after_pass = False
                 act_rc = await self._invoke_act(
+                    on_remote_start=record_deferred_commit,
                     run_id=run_id,
                     repo_row=repo_row,
                     run_row=run_row,
@@ -1944,6 +1962,8 @@ class RunnerWorker:
             final_status = "cancelled"
             final_exit_code = -1
             final_error = current.get("error_message") or "Run cancelled"
+        # A terminal error before act starts still belongs to the checked-out SHA.
+        record_deferred_commit()
         finished_row = self.db.finish_run(
             run_id,
             status=final_status,
@@ -2549,6 +2569,7 @@ class RunnerWorker:
         event_path: Path | None = None,
         act_cwd: Path | None = None,
         untrusted: bool = False,
+        on_remote_start: Callable[[], None] | None = None,
     ) -> int:
         target_state = slot_state or self.slots[0]
         target_slot = target_state.slot
@@ -2802,6 +2823,8 @@ class RunnerWorker:
 
             async def consume(output: overflow.RemoteOutput) -> None:
                 nonlocal interrupted
+                if on_remote_start is not None:
+                    on_remote_start()
                 _write_log(
                     self._append_system_step,
                     step_id="overflow",
