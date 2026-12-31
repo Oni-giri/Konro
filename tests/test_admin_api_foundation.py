@@ -96,7 +96,10 @@ def _app(settings: Settings, *, password: bool = False, proxies: str = "") -> Fa
 
 @pytest.fixture
 def app(test_settings: Settings) -> FastAPI:
-    return _app(test_settings)
+    app = _app(test_settings)
+    # Keep the no-build cases deterministic when testing an installed wheel.
+    app.state.spa.dist_dir = test_settings.data_dir / "missing-web-build"
+    return app
 
 
 @pytest.fixture

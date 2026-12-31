@@ -256,7 +256,9 @@ def test_every_html_page_refuses_frames(client: TestClient, test_settings: Setti
         assert _has_frame_headers(missing), url
     assert client.get("/healthz").headers["content-type"] == "application/json"
 
-    unbuilt = TestClient(create_app(test_settings)).get("/runs")
+    without_build = create_app(test_settings)
+    without_build.state.spa.dist_dir = test_settings.data_dir / "missing-web-build"
+    unbuilt = TestClient(without_build).get("/runs")
     assert unbuilt.status_code == 503 and unbuilt.headers["content-type"].startswith("text/html")
     assert _has_frame_headers(unbuilt)
 
