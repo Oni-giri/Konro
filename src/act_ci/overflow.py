@@ -246,16 +246,20 @@ class Pool:
         self.cleaning: set[str] = set()
         self._cleanup_needed = asyncio.Event()
 
-    def finish(self, run_id: str) -> None:
+    def finish(self, run_id: str, machine_id: str) -> None:
+        # A sweep can be the first time we learn the ID after a lost create response.
         with self.db.connection(write=True) as conn:
             conn.execute(
-                "UPDATE overflow_leases SET finished = ? WHERE run_id = ? AND finished IS NULL",
-                (time.time(), run_id),
+                """UPDATE overflow_leases SET machine = coalesce(machine, ?), finished = ?
+                   WHERE run_id = ? AND finished IS NULL""",
+                (machine_id, time.time(), run_id),
             )
 
     async def release(self, run_id: str, machine_id: str) -> None:
         try:
-            async with asyncio.timeout(30):
+            # Leave time in Compose's 30s shutdown window for the worker's
+            # 3s grace period and saving the result after provider cleanup.
+            async with asyncio.timeout(22):
                 await self.provider.delete(machine_id)
         except Exception:  # noqa: BLE001 - retry any provider failure without logging API data
             logger.warning("Overflow deletion pending for %s; will retry during cleanup", run_id)
@@ -263,7 +267,7 @@ class Pool:
                 self._cleanup_needed.set()
         else:
             try:
-                self.finish(run_id)
+                self.finish(run_id, machine_id)
             except sqlite3.Error:
                 # The next successful listing reconciles missing machines.
                 logger.warning("Overflow accounting for %s deferred to cleanup", run_id)
@@ -308,8 +312,22 @@ class Pool:
 
     async def cleanup_loop(self) -> None:
         retry = False
+        starting = True
         while True:
             try:
+                if starting:
+                    # An interrupted create may still be invisible in the
+                    # first listing after a restart. Follow it up once.
+                    with self.db.connection() as conn:
+                        retry = (
+                            conn.execute(
+                                """SELECT 1 FROM overflow_leases WHERE finished IS NULL
+                               AND requested IS NOT NULL AND reserved_until > ? LIMIT 1""",
+                                (time.time(),),
+                            ).fetchone()
+                            is not None
+                        )
+                    starting = False
                 await self.sweep()
             except Exception:  # noqa: BLE001 - the periodic cleanup task must survive
                 logger.warning("Overflow cleanup interrupted; will retry")

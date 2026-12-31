@@ -2102,7 +2102,12 @@ class Database:
                 if budgets_enabled and live_available_ram_mb is not None:
                     fits_live_ram = req_ram <= live_available_ram_mb
 
-                if remote and (req_ram > remote.ram_mb or req_cpu > remote.cpus):
+                # Resource resolution already includes the server defaults
+                # when budgets are enabled. A NULL request has no lower bound.
+                if remote and (
+                    (row["rr_ram_mb"] is not None and req_ram > remote.ram_mb)
+                    or (row["rr_cpus"] is not None and req_cpu > remote.cpus)
+                ):
                     continue
                 if fits_dind and fits_budget and fits_live_ram:
                     chosen_slot = free_slots[0]

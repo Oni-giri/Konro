@@ -123,6 +123,19 @@ def test_local_first_wait_limit_capacity_and_isolation(setup):
     assert w._claim_next(["slot-0"])["id"] == fourth
 
 
+def test_smaller_machine_checks_only_resolved_limits(setup):
+    w = setup.worker
+    assert not w.settings.budgets_enabled
+    w.settings = replace(w.settings, overflow=Overflow("key", after_seconds=0, cpus=1, ram_mb=2048))
+    for limits in ({"ram_mb": 2049}, {"cpus": 1.1}):
+        setup.service.trigger_run(
+            ADMIN_PRINCIPAL, TriggerRunRequest(repo="demo", ref="main", **limits)
+        )
+    unlimited = enqueue(setup)
+    assert w._claim_next([])["id"] == unlimited
+    assert w._claim_next([]) is None
+
+
 def test_monthly_cap_reserves_concurrent_lifetimes(setup):
     w = setup.worker
     w.settings = replace(w.settings, overflow=Overflow("key", after_seconds=0, max_hours=1))
@@ -338,6 +351,42 @@ async def test_delete_failure_wakes_cleanup_for_a_prompt_retry(setup, monkeypatc
             await cleanup
 
 
+async def test_restart_retries_a_machine_still_invisible_at_startup(setup, monkeypatch):
+    from act_ci import overflow
+
+    w = setup.worker
+    run_id = enqueue(setup)
+    provider = w.pool.provider
+    provider.result = "unavailable"
+    await w.execute_claimed_run(w._claim_next([]))
+    pool = Pool(setup.db, provider)  # Previous worker's cleanup event was lost.
+    listed = asyncio.Event()
+    deleted = asyncio.Event()
+    original_delete = provider.delete
+
+    async def machines(owner):
+        if listed.is_set():
+            yield "late-machine", run_id
+        listed.set()
+
+    async def delete(machine_id):
+        await original_delete(machine_id)
+        deleted.set()
+
+    monkeypatch.setattr(overflow, "SETUP_SECONDS", 0.1)
+    monkeypatch.setattr(provider, "machines", machines)
+    monkeypatch.setattr(provider, "delete", delete)
+    cleanup = asyncio.create_task(pool.cleanup_loop())
+    try:
+        await asyncio.wait_for(deleted.wait(), 2)
+        assert provider.deleted == ["late-machine"]
+        assert setup.db.get_run_resources(run_id)["overflow_machine"] == "late-machine"
+    finally:
+        cleanup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cleanup
+
+
 async def test_failed_boot_is_billed_until_confirmed_deletion(setup, monkeypatch):
     from act_ci.overflow import BootFailed
 
@@ -398,6 +447,9 @@ async def test_lost_create_with_live_machine(setup, monkeypatch):
     assert not setup.db.get_run_resources(run_id)["reservation_active"]
     await w.pool.sweep()
     assert not provider.live
+    metrics = setup.db.get_run_resources(run_id)
+    assert metrics["overflow_machine"] == provider.id
+    assert metrics["overflow_minutes"] > 0
 
 
 @pytest.mark.parametrize("requested", [False, True])
@@ -619,6 +671,24 @@ async def test_accounting_error_does_not_skip_cleanup_or_change_result(setup, mo
     assert not setup.db.list_active_reservations()
 
 
+async def test_failure_reading_saved_secrets_before_checkout_refunds_immediately(
+    setup, monkeypatch
+):
+    from unittest.mock import Mock
+
+    w = setup.worker
+    run_id = enqueue(setup)
+    monkeypatch.setattr(w.secret_box, "decrypt_dict", Mock(side_effect=ValueError("test error")))
+    await w._execute_on_slot(w.slots[1], w._claim_next([]))
+    assert setup.db.get_run(run_id)["status"] == "failed"
+    assert not setup.db.list_active_reservations()
+    with setup.db.connection() as conn:
+        assert conn.execute(
+            "SELECT requested IS NULL AND finished = started FROM overflow_leases WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()[0]
+
+
 async def test_worker_cancellation_during_checkout_refunds_immediately(setup, monkeypatch):
     from unittest.mock import AsyncMock
 
@@ -631,6 +701,30 @@ async def test_worker_cancellation_during_checkout_refunds_immediately(setup, mo
         lease = conn.execute("SELECT * FROM overflow_leases WHERE run_id = ?", (run_id,)).fetchone()
         assert lease["requested"] is None
         assert lease["finished"] == lease["started"]
+
+
+async def test_daytona_rejecting_a_status_check_still_deletes_and_bills(setup, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from act_ci import daytona_provider as adapter
+
+    w = setup.worker
+    api = AsyncMock()
+    api.images.pull.return_value.id = "test-image"
+    sandbox = api.create.return_value
+    sandbox.id = "accepted"
+    sandbox.state = "queued"
+    sandbox.wait.side_effect = adapter.ForbiddenError("no access")
+    monkeypatch.setattr(adapter, "AsyncDaytona", lambda config: api)
+    monkeypatch.setattr(adapter.platform, "machine", lambda: "x86_64")
+    w.pool.provider = adapter.DaytonaProvider(w.settings.overflow)
+    run_id = enqueue(setup)
+    await w.execute_claimed_run(w._claim_next([]))
+    assert setup.db.get_run(run_id)["status"] == "queued"
+    sandbox.wait.assert_awaited_once()
+    sandbox.fs.upload_file.assert_not_awaited()
+    api.delete.assert_awaited_once_with("accepted", timeout=20)
+    assert setup.db.get_run_resources(run_id)["overflow_minutes"] > 0
 
 
 async def test_revoke_while_daytona_waits_for_docker(setup, monkeypatch):

@@ -47,6 +47,8 @@ class DaytonaMachine:
         self.id: str = sandbox.id
 
     async def wait_ready(self) -> None:
+        if self.sandbox.state != "started":
+            await self.sandbox.wait(until="started", timeout=60)
         await self.sandbox.docker.wait_until_ready(timeout=60)
 
     async def prepare(self, bundle: Path) -> None:
@@ -120,6 +122,9 @@ class DaytonaProvider:
                 image,
                 labels=labels,
                 persistent=False,
+                # Get the ID before waiting for boot so cancellation and
+                # failed status checks can immediately delete the machine.
+                wait_seconds=0,
                 # Also bound queueing at Daytona. The lifetime policy only
                 # limits a running machine if the create response is lost.
                 create_timeout_seconds=60,

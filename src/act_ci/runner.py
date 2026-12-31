@@ -1276,6 +1276,21 @@ class RunnerWorker:
             if assigned_id not in self._slots_by_id:
                 raise RuntimeError(f"Unknown assigned slot: {assigned_id!r}")
             slot_state = self._slots_by_id[assigned_id]
+        try:
+            await self._run_workflow(run_row, slot_state, defer_callback=defer_callback)
+        finally:
+            # A claim reserves machine time even before looking up credentials,
+            # opening the workspace or requesting a machine. Cover early failures too.
+            if slot_state.slot.remote:
+                try:
+                    overflow.refund_unused(self.db, run_id)
+                except sqlite3.Error:
+                    logger.warning("Overflow refund for %s deferred to cleanup", run_id)
+
+    async def _run_workflow(
+        self, run_row: dict[str, Any], slot_state: SlotState, *, defer_callback: bool
+    ) -> None:
+        run_id = run_row["id"]
         slot = slot_state.slot
 
         queue_seconds = compute_duration_seconds(
@@ -1862,11 +1877,6 @@ class RunnerWorker:
             await self._keep_run_artifacts(run_id, run_tmp_dir, untrusted=untrusted)
             self._rmtree_force(run_tmp_dir)
             self._rmtree_force(workspace_dir)
-            if slot.remote:
-                try:
-                    overflow.refund_unused(self.db, run_id)
-                except sqlite3.Error:
-                    logger.warning("Overflow refund for %s deferred to cleanup", run_id)
             cache, slot_state.cache = slot_state.cache, None
             slot_state.remote_refs = ""
             slot_state.artifact_url = None

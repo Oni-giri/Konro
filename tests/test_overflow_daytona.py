@@ -23,6 +23,7 @@ async def test_adapter_contract(provider, tmp_path):
     labels = {"konro": "owner", "run": "run"}
     box = api.create.return_value
     box.id = "mine"
+    box.state = "queued"
     box.labels = labels
     box.process.run.return_value.exit_code = 0
 
@@ -36,11 +37,14 @@ async def test_adapter_contract(provider, tmp_path):
     kwargs = api.create.call_args.kwargs
     assert kwargs["persistent"] is False
     assert kwargs["create_timeout_seconds"] == 60
+    assert kwargs["wait_seconds"] == 0
+    box.wait.assert_not_awaited()
     assert kwargs["lifecycle_policy"] == {"timeout_seconds": 400, "on_timeout": "delete"}
     assert kwargs["resources"].cpu == kwargs["resources"].cpu_max == 2
     assert kwargs["resources"].memory_mib == kwargs["resources"].memory_max_mib == 8192
     assert [item async for item in provider.machines("owner")] == [("mine", "run")]
     await machine.wait_ready()
+    box.wait.assert_awaited_once_with(until="started", timeout=60)
     box.docker.wait_until_ready.assert_awaited_once()
     await machine.prepare(tmp_path / "bundle")
     box.fs.upload_file.assert_awaited_once()
