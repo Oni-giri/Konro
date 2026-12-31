@@ -92,21 +92,31 @@ export function RunMarks({ details }: { details: RunDetails }) {
 /** Run details' heading: where the focus goes when the button that had it goes. */
 export const RUN_TITLE = "run-title";
 
+function rentedSlot(run: Run): boolean {
+  return run.resources?.slot_id?.startsWith("overflow-") ?? false;
+}
+
+function activeRunText(run: Run): string {
+  if (run.status === "queued") {
+    return run.wait_reason && run.wait_reason !== "Ready to start"
+      ? `Queued: ${run.wait_reason}.`
+      : "This run is queued and starts automatically as soon as capacity is available.";
+  }
+  if (!rentedSlot(run)) return "This run uses a local slot. Logs refresh every 1.5 seconds.";
+  return run.resources?.overflow_machine
+    ? "This run uses a rented machine. Logs refresh every 1.5 seconds."
+    : "Konro is preparing this run for a rented machine. Logs refresh every 1.5 seconds.";
+}
+
 export function StopBar({ run }: { run: Run }) {
   const cancel = useCancelRun();
   const button = useRef<HTMLButtonElement>(null);
   // The run ended, so this bar goes: the page's heading takes the focus.
   useFocusAfterRemoval(button, RUN_TITLE);
-  const text =
-    run.status === "queued"
-      ? run.wait_reason && run.wait_reason !== "Ready to start"
-        ? `Queued: ${run.wait_reason}.`
-        : "This run is queued and starts automatically as soon as capacity is available."
-      : "This run is executing inside the isolated sidecar daemon; logs refresh live every 1.5 seconds.";
   return (
     <div className="om-card act-bar">
       <span className="om-spin" aria-hidden="true" />
-      <span className="act-bar-text">{text}</span>
+      <span className="act-bar-text">{activeRunText(run)}</span>
       <ActionButton
         ref={button}
         variant="danger"
@@ -550,6 +560,8 @@ export function PlainOutput({ details, logs }: { details: RunDetails; logs: Logs
 
 export function SlotLifecycle({ run }: { run: Run }) {
   const active = isActive(run.status);
+  const remote = rentedSlot(run);
+  const rental = run.resources?.overflow_machine || run.resources?.overflow_usage_pending;
   return (
     <section className="om-card" aria-labelledby="run-slot-t">
       <div className="om-card-h">
@@ -564,18 +576,34 @@ export function SlotLifecycle({ run }: { run: Run }) {
             Queued run <span className="om-mono">{run.id}</span>
           </SlotStep>
           <SlotStep done={!!run.started_at} time={run.started_at}>
-            Cloned repository into isolated slot workspace
+            {remote ? "Started setup for a rented machine" : "Cloned repository into isolated slot workspace"}
           </SlotStep>
-          {active ? (
+          {remote ? (
+            !active && <SlotStep done time={run.finished_at}>Run ended</SlotStep>
+          ) : active ? (
             <SlotStep done={false}>Delete workspace and destroy job containers</SlotStep>
           ) : (
             <SlotStep done time={run.finished_at}>
-              Deleted workspace and destroyed all job containers
+              {rental ? "Cleaned up the local workspace and containers" : "Deleted workspace and destroyed all job containers"}
             </SlotStep>
           )}
+          {rental && <RentalCleanup run={run} />}
         </ol>
       </div>
     </section>
+  );
+}
+
+// Cleanup can outlive the run or a failed setup that sent it back to a local slot.
+function RentalCleanup({ run }: { run: Run }) {
+  if (run.resources?.overflow_minutes != null) return <SlotStep done>Rented machine released</SlotStep>;
+  if (rentedSlot(run) && isActive(run.status)) {
+    return <SlotStep done={false}>Release the rented machine after this run</SlotStep>;
+  }
+  return (
+    <SlotStep done={false}>
+      {run.resources?.overflow_machine ? "Rented machine cleanup pending" : "Machine request unconfirmed"}
+    </SlotStep>
   );
 }
 
@@ -674,7 +702,7 @@ export function limitsText(res: NonNullable<Run["resources"]>): string {
 export function RunRail({ run }: { run: Run }) {
   const res = run.resources ?? null;
   const hasLimits = !!res && (res.requested_ram_mb != null || res.requested_cpus != null);
-  const remote = res?.slot_id?.startsWith("overflow-");
+  const remote = rentedSlot(run);
   const hasRes = !!res && !remote && (res.sample_count > 0 || res.peak_ram_bytes != null || hasLimits || res.oom_killed);
   const sampled = !res || res.sampled;
   const sampledRam = res ? (res.sampled_peak_ram_bytes ?? (res.sampled ? res.peak_ram_bytes : null)) : null;

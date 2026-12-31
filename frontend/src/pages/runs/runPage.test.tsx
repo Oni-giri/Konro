@@ -120,6 +120,7 @@ function button(text: string): HTMLButtonElement {
 }
 
 const rail = () => document.querySelector<HTMLElement>('aside[aria-label="Run properties"]')!;
+const lifecycle = () => document.querySelector<HTMLElement>('ol[aria-label="Slot lifecycle"]')!;
 const usage = () => rail().querySelector<HTMLElement>('[aria-label="Resource usage"]');
 /** A property row's value, by its label. */
 function prop(scope: HTMLElement, key: string): string | undefined {
@@ -256,6 +257,7 @@ describe("Run details: resources", () => {
           duration_seconds: 30,
           resources: {
             slot_id: null,
+            overflow_usage_pending: false,
             sample_count: 12,
             measurement_source: "docker_stats",
             sampled: true,
@@ -303,6 +305,72 @@ describe("Run details: resources", () => {
     ]);
   });
 
+  function rental(slot: string, machine: string | null, running = false): RunDetails {
+    return {
+      run: run({
+        ...(running ? { status: "running", finished_at: null, exit_code: null, duration_seconds: null } : {}),
+        resources: {
+          slot_id: slot, overflow_machine: machine, overflow_minutes: null, overflow_usage_pending: true,
+          sample_count: 0, measurement_source: "sampled_docker_stats", sampled: true, oom_killed: false,
+        },
+      }),
+      jobs: [],
+      replacement_workflow: null,
+      masker_tag: "m",
+    };
+  }
+
+  it("identifies the rented slot while running and keeps cleanup open", async () => {
+    server({ details: rental("overflow-0", "sandbox-123", true) });
+    const view = await render("/runs/run_a");
+    expect(view.querySelector(".act-bar-text")!.textContent).toContain("rented machine");
+    expect(view.textContent).not.toContain("sidecar daemon");
+    expect(lifecycle().textContent).toContain("Release the rented machine");
+    expect(lifecycle().textContent).not.toContain("Rented machine released");
+  });
+
+  it("distinguishes preparation from a local run after fallback", async () => {
+    const details = rental("overflow-0", null, true);
+    server({ details });
+    const view = await render("/runs/run_a");
+    const bar = () => view.querySelector(".act-bar-text")!.textContent;
+    expect(bar()).toContain("preparing this run for a rented machine");
+    details.run.resources!.slot_id = "slot-0";
+    await settle(2_000);
+    expect(bar()).toContain("local slot");
+    expect(lifecycle().textContent).toContain("Machine request unconfirmed");
+  });
+
+  it.each(["overflow-0", "slot-0"])("waits for cleanup of a rental on %s and stops polling after release", async (slot) => {
+    const details = rental(slot, "sandbox-123");
+    server({ details });
+    await render("/runs/run_a");
+    const pending = lifecycle().querySelector(".om-step-todo");
+    expect(pending?.textContent).toContain("Rented machine cleanup pending");
+    expect(lifecycle().textContent).not.toContain("destroyed all job containers");
+    expect(rail().textContent).not.toContain("machine minutes");
+    if (slot === "slot-0") expect(rail().textContent).toContain("Remote setup attempt");
+    details.run.resources!.overflow_usage_pending = false;
+    details.run.resources!.overflow_minutes = 2.5;
+    await settle(10_000);
+    expect(lifecycle().textContent).toContain("Rented machine cleanup pending");
+    await settle(6_000);
+    expect(lifecycle().textContent).toContain("Rented machine released");
+    expect(lifecycle().querySelector(".om-step-todo")).toBeNull();
+    expect(rail().textContent).toContain("2.50 machine minutes");
+    const calls = vi.mocked(fetch).mock.calls.length;
+    await settle(32_000);
+    expect(vi.mocked(fetch).mock.calls.length).toBe(calls);
+  });
+
+  it("keeps an unresolved machine request visible after a local retry", async () => {
+    server({ details: rental("slot-0", null) });
+    await render("/runs/run_a");
+    expect(lifecycle().textContent).toContain("Machine request unconfirmed");
+    expect(lifecycle().textContent).not.toContain("Rented machine released");
+    expect(rail().textContent).not.toContain("machine minutes");
+  });
+
   it("shows elapsed machine minutes for a remote run", async () => {
     server({
       details: {
@@ -311,6 +379,7 @@ describe("Run details: resources", () => {
             slot_id: "overflow-0",
             overflow_machine: "sandbox-123",
             overflow_minutes: 1.235,
+            overflow_usage_pending: false,
             requested_ram_mb: 1024,
             requested_cpus: 1,
             sample_count: 0,
@@ -327,6 +396,7 @@ describe("Run details: resources", () => {
     await render("/runs/run_a");
     expect(rail().textContent).toContain("sandbox-123");
     expect(rail().textContent).toContain("1.24 machine minutes");
+    expect(lifecycle().textContent).toContain("Rented machine released");
     expect(rail().textContent).toContain("Requested resources");
     expect(rail().textContent).toContain("1024 MB / 1 CPU");
     expect(usage()).toBeNull();
@@ -340,6 +410,7 @@ describe("Run details: resources", () => {
             slot_id: "slot-0",
             overflow_machine: "sandbox-123",
             overflow_minutes: 0.15,
+            overflow_usage_pending: false,
             sample_count: 3,
             measurement_source: "sampled_docker_stats",
             sampled: true,
@@ -364,6 +435,7 @@ describe("Run details: resources", () => {
           queue_seconds: 0.4,
           resources: {
             slot_id: "slot-2",
+            overflow_usage_pending: false,
             sample_count: 5,
             measurement_source: "cgroup_v2",
             sampled: false,
@@ -404,7 +476,7 @@ describe("Run details: resources", () => {
         run: run({
           status: "failed",
           exit_code: 137,
-          resources: { slot_id: "slot-1", sample_count: 0, measurement_source: "cgroup_v2", sampled: false, oom_killed: true, peak_ram_bytes: 512 * MB },
+          resources: { slot_id: "slot-1", overflow_usage_pending: false, sample_count: 0, measurement_source: "cgroup_v2", sampled: false, oom_killed: true, peak_ram_bytes: 512 * MB },
         }),
         jobs: [],
         replacement_workflow: null,
@@ -466,7 +538,7 @@ describe("Run details: times and counts", () => {
       details: {
         ...base,
         run: run({
-          resources: { slot_id: "slot-0", sample_count: 1, measurement_source: "docker_stats", sampled: true, oom_killed: false, peak_ram_bytes: MB },
+          resources: { slot_id: "slot-0", overflow_usage_pending: false, sample_count: 1, measurement_source: "docker_stats", sampled: true, oom_killed: false, peak_ram_bytes: MB },
         } as Partial<Run>),
       },
     });

@@ -454,7 +454,7 @@ def test_archive_is_private_and_never_follows_symlinks(tmp_path):
 async def test_unconfirmed_create_reconciled_only_after_successful_listing(setup, monkeypatch):
     w = setup.worker
     pool = w.pool
-    enqueue(setup)
+    run_id = enqueue(setup)
     pool.provider.result = "unavailable"
     await w.execute_claimed_run(w._claim_next([]))
     with setup.db.connection(write=True) as conn:
@@ -472,8 +472,11 @@ async def test_unconfirmed_create_reconciled_only_after_successful_listing(setup
         patch.setattr(pool.provider, "machines", broken)
         await pool.sweep()
     assert finished() is None
+    assert setup.service.get_run_status(ADMIN_PRINCIPAL, run_id).resources.overflow_usage_pending
     await pool.sweep()
     assert finished() is not None
+    after = setup.service.get_run_status(ADMIN_PRINCIPAL, run_id)
+    assert not after.resources.overflow_usage_pending
 
 
 async def test_timeout_removes_machine_and_releases_slot(setup):
@@ -494,7 +497,7 @@ async def test_failed_delete_holds_capacity_until_sweep(setup, monkeypatch):
     w._worker_task = asyncio.current_task()
     w.settings = replace(w.settings, overflow=Overflow("key", after_seconds=0, max_machines=1))
     provider = w.pool.provider
-    enqueue(setup)
+    run_id = enqueue(setup)
     enqueue(setup)
 
     async def unavailable(_):
@@ -506,8 +509,14 @@ async def test_failed_delete_holds_capacity_until_sweep(setup, monkeypatch):
     assert not w._claim_next([])
     assert w.slot_statuses()[1]["state"] == "unavailable"
     assert "reserved" in w.slot_statuses()[1]["detail"]
+    before = setup.service.get_run_status(ADMIN_PRINCIPAL, run_id)
+    assert before.status == "passed" and before.resources.overflow_usage_pending
+    assert before.resources.overflow_machine == provider.id
+    assert before.resources.overflow_minutes is None
     await w.pool.sweep()
     assert not provider.live
+    after = setup.service.get_run_status(ADMIN_PRINCIPAL, run_id)
+    assert not after.resources.overflow_usage_pending and after.resources.overflow_minutes > 0
     assert w.slot_statuses()[1]["state"] == "ready"
     assert w._claim_next([])
 
@@ -643,10 +652,14 @@ async def test_lost_create_with_live_machine(setup, monkeypatch):
     assert provider.live
     assert not setup.db.list_run_steps(run_id)
     assert not setup.db.get_run_resources(run_id)["reservation_active"]
+    before = setup.service.get_run_status(ADMIN_PRINCIPAL, run_id)
+    assert before.status == "queued" and before.resources.overflow_usage_pending
+    assert before.resources.overflow_machine is None
     await w.pool.sweep()
     assert not provider.live
     metrics = setup.db.get_run_resources(run_id)
     assert metrics["overflow_machine"] == provider.id
+    assert not metrics["overflow_usage_pending"]
     assert metrics["overflow_minutes"] > 0
 
 

@@ -2726,6 +2726,7 @@ class Database:
 
     _RESOURCES = """
         SELECT rr.*, ol.machine AS overflow_machine,
+               ol.requested IS NOT NULL AND ol.finished IS NULL AS overflow_usage_pending,
                CASE WHEN ol.machine IS NOT NULL AND ol.finished IS NOT NULL
                     THEN max(0, ol.finished - ol.requested) / 60 END AS overflow_minutes
         FROM run_resources rr LEFT JOIN overflow_leases ol ON ol.run_id = rr.run_id

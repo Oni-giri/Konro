@@ -1781,6 +1781,7 @@ class CiService:
                 slot_id=resources_row.get("slot_id"),
                 overflow_machine=resources_row.get("overflow_machine"),
                 overflow_minutes=resources_row.get("overflow_minutes"),
+                overflow_usage_pending=bool(resources_row.get("overflow_usage_pending")),
                 queue_seconds=queue_secs,
                 run_seconds=(
                     resources_row["run_seconds"]

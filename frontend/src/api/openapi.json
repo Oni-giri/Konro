@@ -6416,6 +6416,12 @@
             ],
             "title": "Overflow Minutes"
           },
+          "overflow_usage_pending": {
+            "type": "boolean",
+            "title": "Overflow Usage Pending",
+            "description": "A rental request is still open, even if the machine ID is unknown.",
+            "default": false
+          },
           "slot_id": {
             "anyOf": [
               {

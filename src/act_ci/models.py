@@ -175,6 +175,10 @@ class ContainerPeakView(BaseModel):
 class RunResourceMetricsView(BaseModel):
     overflow_machine: str | None = None
     overflow_minutes: float | None = None
+    overflow_usage_pending: bool = Field(
+        default=False,
+        description="A rental request is still open, even if the machine ID is unknown.",
+    )
     slot_id: str | None = None
     queue_seconds: float | None = Field(default=None, allow_inf_nan=False)
     run_seconds: float | None = Field(default=None, allow_inf_nan=False)
