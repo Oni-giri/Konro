@@ -272,6 +272,50 @@ async def test_cancel_and_restart_cleanup(setup):
     assert list(provider.live) == ["foreign"]
 
 
+@pytest.mark.parametrize("kind", ["token", "deploy_key"])
+async def test_checkout_and_provider_credentials_stay_out_of_the_bundle(setup, monkeypatch, kind):
+    import gzip
+
+    w = setup.worker
+    repo = setup.db.get_repo_by_name("demo")
+    setup.service.update_repo_admin(
+        repo["id"],
+        name="demo",
+        git_url=repo["git_url"],
+        credential_type=kind,
+        credential_value="checkout-fixture",
+    )
+    payloads = []
+
+    async def capture(bundle):
+        # Inspect the entire uncompressed tar, including Git metadata and path names.
+        payloads.append(gzip.decompress(bundle.read_bytes()))
+
+    monkeypatch.setattr(w.pool.provider, "prepare", capture)
+    run_id = enqueue(setup)
+    await w.execute_claimed_run(w._claim_next([]))
+    assert setup.db.get_run(run_id)["status"] == "passed"
+    (payload,) = payloads
+    assert b"work/.git/config" in payload and b"sample-secret" in payload
+    assert b"checkout-fixture" not in payload and b"provider-key" not in payload
+
+
+async def test_embedded_git_credential_stops_before_checkout_or_machine_request(setup, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    w = setup.worker
+    with setup.db.connection(write=True) as conn:
+        conn.execute("UPDATE repos SET git_url = 'https://user:fixture@example.invalid/repo.git'")
+    monkeypatch.setattr(w, "_clone_and_checkout", AsyncMock())
+    monkeypatch.setattr(w.pool.provider, "create", AsyncMock())
+    run_id = enqueue(setup)
+    await w.execute_claimed_run(w._claim_next([]))
+    w._clone_and_checkout.assert_not_awaited()
+    w.pool.provider.create.assert_not_awaited()
+    assert not w._claim_next([])
+    assert w._claim_next(["slot-0"])["id"] == run_id
+
+
 def test_archive_is_private_and_never_follows_symlinks(tmp_path):
     from act_ci.overflow import pack
 
