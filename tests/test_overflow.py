@@ -1,6 +1,7 @@
 """Remote runs exercise the real checkout and log parser without contacting a provider."""
 
 import asyncio
+import json
 import tarfile
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -24,18 +25,23 @@ class FakeProvider:
         self.deleted = []
         self.ready = asyncio.Event()
 
-    async def create(self, labels, lifetime):
-        assert lifetime > 0
+    async def create(self, labels, begin):
+        assert begin() > 0
         if self.result == "unavailable":
             raise RuntimeError("private API error")
         self.live[self.id] = labels
         return self
+
+    async def wait_ready(self):
+        pass
 
     async def prepare(self, bundle):
         if self.result == "preparation":
             raise RuntimeError("preparation failed")
         with tarfile.open(bundle) as archive:
             self.files = archive.getnames()
+            if "event.json" in self.files:
+                self.event = json.load(archive.extractfile("event.json"))
             self.secrets = archive.extractfile("act.secrets").read()
 
     async def execute(self, argv):
@@ -124,10 +130,7 @@ def test_monthly_cap_reserves_concurrent_lifetimes(setup):
     assert w._claim_next([])
     assert not w._claim_next([])
     with setup.db.connection() as conn:
-        assert (
-            available(conn, w.settings.overflow, datetime.now(UTC) + timedelta(days=40))
-            == 3600
-        )
+        assert available(conn, w.settings.overflow, datetime.now(UTC) + timedelta(days=40)) == 3600
 
 
 @pytest.mark.parametrize(
@@ -337,21 +340,23 @@ async def test_lost_create_with_live_machine(setup, monkeypatch):
     assert not provider.live
 
 
-async def test_revoke_before_upload(setup, monkeypatch):
+@pytest.mark.parametrize("requested", [False, True])
+async def test_revoke_before_upload(setup, monkeypatch, requested):
     w = setup.worker
     provider = w.pool.provider
     create = provider.create
 
     async def revoke(*args):
+        machine = await create(*args) if requested else None
         with setup.db.connection(write=True) as conn:
             conn.execute("UPDATE repos SET allow_overflow = 0")
-        return await create(*args)
+        return machine or await create(*args)
 
     monkeypatch.setattr(provider, "create", revoke)
     run_id = enqueue(setup)
     await w.execute_claimed_run(w._claim_next([]))
     assert not hasattr(provider, "files")
-    assert provider.deleted == [provider.id]
+    assert provider.deleted == ([provider.id] if requested else [])
     assert setup.db.get_run(run_id)["status"] == "queued"
 
 
@@ -436,7 +441,7 @@ async def test_protected_secret_is_withheld_from_feature_branch(setup):
     assert w.pool.provider.secrets == b""
 
 
-@pytest.mark.parametrize("stage", ["create", "prepare"])
+@pytest.mark.parametrize("stage", ["create", "wait_ready", "prepare"])
 async def test_cancel_during_setup(setup, monkeypatch, stage):
     w = setup.worker
     provider = w.pool.provider
@@ -457,7 +462,7 @@ async def test_cancel_during_setup(setup, monkeypatch, stage):
     assert not setup.db.get_run_resources(run_id)["reservation_active"]
 
 
-@pytest.mark.parametrize("stage", ["create", "prepare"])
+@pytest.mark.parametrize("stage", ["create", "wait_ready", "prepare"])
 @pytest.mark.parametrize("outcome", ["cancelled", "timed_out"])
 async def test_setup_completion_wins_over_requeue(setup, stage, outcome, monkeypatch):
     w = setup.worker
@@ -566,3 +571,269 @@ async def test_worker_cancellation_during_checkout_refunds_immediately(setup, mo
         lease = conn.execute("SELECT * FROM overflow_leases WHERE run_id = ?", (run_id,)).fetchone()
         assert lease["requested"] is None
         assert lease["finished"] == lease["started"]
+
+
+async def test_revoke_while_daytona_waits_for_docker(setup, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from act_ci.daytona_provider import DaytonaMachine
+
+    w = setup.worker
+    sandbox = AsyncMock()
+    sandbox.id = "test-machine"
+
+    async def revoke(**kwargs):
+        with setup.db.connection(write=True) as conn:
+            conn.execute("UPDATE repos SET allow_overflow = 0")
+
+    sandbox.docker.wait_until_ready.side_effect = revoke
+    machine = DaytonaMachine(sandbox)
+
+    async def create(labels, begin):
+        begin()
+        return machine
+
+    monkeypatch.setattr(w.pool.provider, "create", create)
+    run_id = enqueue(setup)
+    await w.execute_claimed_run(w._claim_next([]))
+    sandbox.docker.wait_until_ready.assert_awaited_once()
+    sandbox.fs.upload_file.assert_not_awaited()
+    assert w.pool.provider.deleted == [machine.id]
+    assert setup.db.get_run(run_id)["status"] == "queued"
+
+
+async def test_overflow_fallback_keeps_the_checked_out_commit(setup, monkeypatch):
+    import subprocess
+    from unittest.mock import AsyncMock
+
+    async def git(path, *args):
+        return (
+            await asyncio.to_thread(subprocess.check_output, ["git", *args], cwd=path, text=True)
+        ).strip()
+
+    w = setup.worker
+    repo = setup.db.get_repo_by_name("demo")
+    original = await git(repo["git_url"], "rev-parse", "HEAD")
+    w.pool.provider.result = "preparation"
+    run_id = enqueue(setup)
+    await w.execute_claimed_run(w._claim_next([]))
+    assert setup.db.get_run(run_id)["status"] == "queued"
+    await git(repo["git_url"], "commit", "--allow-empty", "-m", "moving branch")
+    ran = []
+
+    async def invoke(**kwargs):
+        path = kwargs["workspace_dir"]
+        ran.append(
+            (await git(path, "rev-parse", "HEAD"), await git(path, "branch", "--show-current"))
+        )
+        return 0
+
+    monkeypatch.setattr(w, "_cleanup_slot_daemon_containers", AsyncMock(return_value=True))
+    monkeypatch.setattr(w, "_invoke_act", invoke)
+    await w.execute_claimed_run(w._claim_next(["slot-0"]))
+    assert ran == [(original, "main")]
+    assert setup.db.get_run(run_id)["commit_sha"] == original
+
+
+async def test_bundle_failure_requeues_locally_before_provisioning(setup, monkeypatch):
+    from unittest.mock import Mock
+
+    from act_ci import overflow
+
+    w = setup.worker
+    monkeypatch.setattr(overflow, "pack", Mock(side_effect=OSError("cannot write bundle")))
+    run_id = enqueue(setup)
+    await w.execute_claimed_run(w._claim_next([]))
+    assert setup.db.get_run(run_id)["status"] == "queued"
+    assert not w.pool.provider.live and not w.pool.provider.deleted
+    assert w._claim_next(["slot-0"])["id"] == run_id
+
+
+async def test_repo_timeout_increase_after_claim_cannot_exceed_budget(setup):
+    w = setup.worker
+    w.settings = replace(w.settings, overflow=Overflow("key", after_seconds=0, max_hours=1))
+    run_id = enqueue(setup)
+    claimed = w._claim_next([])
+    with setup.db.connection(write=True) as conn:
+        conn.execute("UPDATE repos SET timeout_seconds = 7200")
+    await w.execute_claimed_run(claimed)
+    assert not w.pool.provider.ready.is_set()
+    assert setup.db.get_run(run_id)["status"] == "queued"
+
+
+async def test_cancel_during_image_pull_refunds_without_a_machine(setup, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from act_ci import daytona_provider as adapter
+
+    w = setup.worker
+    pulling = asyncio.Event()
+    api = AsyncMock()
+
+    async def hang(*args, **kwargs):
+        pulling.set()
+        await asyncio.Event().wait()
+
+    api.images.pull.side_effect = hang
+    monkeypatch.setattr(adapter, "AsyncDaytona", lambda config: api)
+    w.pool.provider = adapter.DaytonaProvider(w.settings.overflow)
+    run_id = enqueue(setup)
+    task = asyncio.create_task(w.execute_claimed_run(w._claim_next([])))
+    await asyncio.wait_for(pulling.wait(), 5)
+    w.slots[1].cancel_event.set()
+    await asyncio.wait_for(task, 5)
+    assert setup.db.get_run(run_id)["status"] == "cancelled"
+    api.create.assert_not_awaited()
+    with setup.db.connection() as conn:
+        lease = conn.execute("SELECT * FROM overflow_leases WHERE run_id = ?", (run_id,)).fetchone()
+        assert lease["requested"] is None
+        assert lease["finished"] == lease["started"]
+
+
+@pytest.mark.parametrize("exit_code,expected", [(0, "passed"), (1, "failed")])
+async def test_cancel_while_deleting_preserves_completed_exit(
+    setup, monkeypatch, exit_code, expected
+):
+    w = setup.worker
+    run_id = enqueue(setup)
+    provider = w.pool.provider
+    provider.result = exit_code
+    delete = provider.delete
+
+    async def late_cancel(mid):
+        setup.db.request_cancel_run(run_id)
+        await delete(mid)
+
+    monkeypatch.setattr(provider, "delete", late_cancel)
+    await w.execute_claimed_run(w._claim_next([]))
+    assert setup.db.get_run(run_id)["status"] == expected
+    assert not provider.live
+
+
+async def test_cancellation_race_at_requeue_finishes_without_free_slot(setup, monkeypatch):
+    w = setup.worker
+    w.pool.provider.result = "unavailable"
+    run_id = enqueue(setup)
+    requeue = setup.db.requeue_overflow
+    notified = []
+
+    def cancel_before_requeue(run):
+        setup.db.request_cancel_run(run)
+        setup.db.on_run_finished = notified.append
+        return requeue(run)
+
+    monkeypatch.setattr(setup.db, "requeue_overflow", cancel_before_requeue)
+    await w.execute_claimed_run(w._claim_next([]))
+    assert setup.db.get_run(run_id)["status"] == "cancelled"
+    assert notified == [run_id]
+    assert not setup.db.list_active_reservations()
+
+
+async def test_provider_close_failure_does_not_skip_local_teardown(setup, monkeypatch, caplog):
+    from unittest.mock import AsyncMock, Mock
+
+    w = setup.worker
+    close_local = Mock()
+    monkeypatch.setattr(w, "_close_cache_servers", close_local)
+    monkeypatch.setattr(w.pool.provider, "close", AsyncMock(side_effect=RuntimeError("private")))
+    await w.stop()
+    close_local.assert_called_once()
+    assert w.pool is None
+    assert "private" not in caplog.text
+
+
+async def test_rented_machine_uses_ephemeral_artifact_server_without_docker_access(setup):
+    w = setup.worker
+    w.settings = replace(w.settings, artifacts_max_mb=100, allow_dind_jobs=False)
+    run_id = enqueue(setup)
+    await w.execute_claimed_run(w._claim_next([]))
+    assert setup.db.get_run(run_id)["status"] == "passed"
+    argv = w.pool.provider.argv
+    assert argv[argv.index("--container-daemon-socket") + 1] == "-"
+    assert argv[argv.index("--container-options-policy") + 1] == "restrict"
+    assert argv[argv.index("--artifact-server-path") + 1] == "/opt/konro/artifacts"
+    assert argv[argv.index("--artifact-server-addr") + 1] == "127.0.0.1"
+    assert str(w.settings.data_dir) not in str(argv)
+    assert not w.slots[1].artifact_url
+
+
+async def test_removing_repo_stops_running_machine_but_keeps_usage(setup):
+    w = setup.worker
+    provider = w.pool.provider
+    provider.result = "hang"
+    run_id = enqueue(setup)
+    task = asyncio.create_task(w.execute_claimed_run(w._claim_next([])))
+    await asyncio.wait_for(provider.ready.wait(), 5)
+    assert setup.service.delete_repo_admin(setup.db.get_repo_by_name("demo")["id"])
+    await asyncio.wait_for(task, 2)
+    assert setup.db.get_run(run_id) is None
+    assert not provider.live
+    with setup.db.connection() as conn:
+        assert conn.execute(
+            "SELECT finished >= requested FROM overflow_leases WHERE run_id = ?", (run_id,)
+        ).fetchone()[0]
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request", "rerun", "fork"])
+async def test_remote_checkout_preserves_events_and_failed_job_filters(setup, event):
+    import subprocess
+
+    repo = setup.db.get_repo_by_name("demo")
+    sha = (
+        await asyncio.to_thread(
+            subprocess.check_output, ["git", "rev-parse", "HEAD"], cwd=repo["git_url"], text=True
+        )
+    ).strip()
+    w = setup.worker
+    provider = w.pool.provider
+    pushed = event == "push"
+    run = setup.service.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(repo="demo", ref=sha, event="push" if pushed else "pull_request"),
+        push_branch="feature" if pushed else "",
+        push_default_branch="main" if pushed else "",
+    )
+    if not pushed:
+        github_store.add_pr_commit(
+            setup.db,
+            repo_id=repo["id"],
+            pr_number=123,
+            head_sha=sha,
+            head_ref="topic",
+            base_ref="main",
+            head_repo="org/demo",
+            is_fork=event == "fork",
+            state="started",
+            source="poll",
+            run_id=run.id,
+        )
+    if event == "fork":
+        assert not w._claim_next([])
+        assert w._claim_next(["slot-0"])["id"] == run.id
+        return
+    if event == "rerun":
+        setup.db.set_run_commit_sha(run.id, sha)
+        setup.db.upsert_step_log(
+            run.id,
+            job_id="checks",
+            job_name="Checks",
+            step_id="test",
+            step_name="Test",
+            status="failed",
+            exit_code=1,
+            append_text="failed\n",
+        )
+        setup.db.finish_run(run.id, status="failed", exit_code=1)
+        run = setup.service.rerun_failed_jobs(ADMIN_PRINCIPAL, run.id).runs[0]
+
+    await w.execute_claimed_run(w._claim_next([]))
+    assert setup.db.get_run(run.id)["status"] == "passed"
+    assert provider.argv[provider.argv.index("--eventpath") + 1] == "/opt/konro/event.json"
+    if pushed:
+        assert provider.event["after"] == sha
+        assert provider.event["ref"] == "refs/heads/feature"
+    else:
+        assert provider.event["pull_request"]["head"]["sha"] == sha
+        assert provider.event["number"] == 123
+    if event == "rerun":
+        assert provider.argv[provider.argv.index("-j") + 1] == "checks"

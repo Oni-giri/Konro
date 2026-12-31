@@ -58,15 +58,18 @@ The dependency cache test also needs `KONRO_TEST_CACHE_ADDRESS`: an IPv4 address
 
 This test rents one **billable** machine. Supply `DAYTONA_API_KEY` in the test
 environment and put the pinned Linux `act` binary on `PATH` or set
-`KONRO_ACT_BINARY` to its path. No local Docker daemon is needed.
+`KONRO_ACT_BINARY` to its path. For a sandbox-only key, set `DAYTONA_TEST_IMAGE`
+to a trusted Docker-in-Docker image registered in the project. No local Docker
+daemon is needed.
 
 ```sh
 pytest -q -s tests/test_overflow_live.py --daytona-live
 ```
 
 With the local slot busy, Konro sends a synthetic repository with an 8 MiB
-payload to Daytona. The workflow builds an image, runs 256 Python tests and
-checks HTTP between two Compose services. The test reports time to first job
+payload to Daytona. The workflow checks a long Unicode path, a test secret
+and non-root access to the shared temporary directory. It builds an image,
+runs 256 Python tests and checks HTTP between two Compose services. The test reports time to first job
 log, total duration and machine minutes, and verifies deletion. Without
 `--daytona-live`, pytest skips it even when a key is available.
 

@@ -30,8 +30,17 @@ jobs:
         shell: sh
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - env:
+          FIXTURE_VALUE: ${{ secrets.FIXTURE }}
+        run: |
           set -eu
+          test "$FIXTURE_VALUE" = fixture-only
+          test ! -e /tmp/konro
+          test ! -e /tmp/konro.tar.gz
+          test ! -e /opt/konro/act.secrets
+          test -f "$(cat path.txt)"
+          docker run --rm --user 10001:10001 -v /home/runner/work/_temp:/temp busybox:1.37 touch /temp/nonroot
+          test -f /home/runner/work/_temp/nonroot
           test -z "${DAYTONA_API_KEY:-}"
           test -z "${KONRO_OVERFLOW_API_KEY:-}"
           test -z "${ACT_CI_OVERFLOW_API_KEY:-}"
@@ -77,7 +86,10 @@ def build_fixture(path: Path) -> None:
     # Non-compressible data forces the checkout and upload to carry a realistic payload.
     path.mkdir()
     (path / "payload").write_bytes(random.Random(74).randbytes(8 * 1024 * 1024))
+    long_path = "nested/" + "a" * 115 + "/日本語.txt"
     files = {
+        "path.txt": long_path + "\n",
+        long_path: "ok\n",
         ".github/workflows/ci.yml": WORKFLOW,
         "Dockerfile": "FROM python:3.12-alpine\nWORKDIR /app\nCOPY checks checks\n"
         "COPY public public\nCOPY payload .\nRUN python -m compileall -q checks\n",
@@ -109,7 +121,12 @@ async def test_live_daytona(request, test_settings, tmp_path, monkeypatch):
         act_binary=binary,
         docker_binary="/bin/false",
         allow_dind_jobs=True,
-        overflow=Overflow(os.environ["DAYTONA_API_KEY"], max_machines=1, after_seconds=2),
+        overflow=Overflow(
+            os.environ["DAYTONA_API_KEY"],
+            max_machines=1,
+            after_seconds=2,
+            image=os.environ.get("DAYTONA_TEST_IMAGE"),
+        ),
     )
     monkeypatch.delenv("DAYTONA_API_KEY")
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -122,6 +139,7 @@ async def test_live_daytona(request, test_settings, tmp_path, monkeypatch):
         credential_type="none",
         allow_dind=True,
         allow_overflow=True,
+        secrets_dict={"FIXTURE": "fixture-only"},
         default_image="docker:27-cli",
         timeout_seconds=240,
     )
@@ -147,7 +165,9 @@ async def test_live_daytona(request, test_settings, tmp_path, monkeypatch):
                         if conn.execute(
                             "SELECT 1 FROM overflow_leases WHERE run_id = ?", (run.id,)
                         ).fetchone():
-                            pytest.fail("Remote setup failed and the run returned to the local queue")
+                            pytest.fail(
+                                "Remote setup failed and the run returned to the local queue"
+                            )
                 await asyncio.sleep(0.25)
         elapsed = time.monotonic() - start
         result = state.db.get_run(run.id)

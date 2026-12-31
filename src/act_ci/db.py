@@ -2152,6 +2152,8 @@ class Database:
                     if updated:
                         result = dict(updated)
                         result["assigned_slot"] = chosen_slot
+                        if remote:
+                            result["overflow_timeout_seconds"] = repo["timeout_seconds"]
                         result["requested_ram_mb"] = req_ram if budgets_enabled else row["rr_ram_mb"]
                         result["requested_cpus"] = req_cpu if budgets_enabled else row["rr_cpus"]
                         result["allow_dind"] = 1 if run_is_dind else 0
@@ -2177,19 +2179,18 @@ class Database:
 
             return None
 
-    def requeue_overflow(self, run_id: str) -> None:
-        """Only before remote execution. Preserve queue age and any cancellation request."""
+    def requeue_overflow(self, run_id: str) -> bool:
+        """Requeue before execution, keeping the commit and age. False if cancellation won."""
         with self.connection(write=True) as conn:
             cur = conn.execute(
-                """UPDATE runs SET status = 'queued', started_at = NULL,
-                       commit_sha = CASE WHEN push_branch != '' THEN requested_ref ELSE NULL END
-                   WHERE id = ? AND status = 'running' AND EXISTS (
+                """UPDATE runs SET status = 'queued', started_at = NULL
+                   WHERE id = ? AND status = 'running' AND cancel_requested = 0 AND EXISTS (
                        SELECT 1 FROM run_resources WHERE run_id = runs.id
                        AND slot_id LIKE 'overflow-%' AND reservation_active = 1)""",
                 (run_id,),
             )
             if cur.rowcount != 1:
-                return
+                return False
             conn.execute(
                 """UPDATE run_resources SET reservation_active = 0, slot_id = NULL,
                    queue_seconds = NULL, updated_at = ? WHERE run_id = ?""",
@@ -2198,6 +2199,7 @@ class Database:
             # No job started. Avoid showing two checkout commits or stale step states.
             conn.execute("DELETE FROM run_steps WHERE run_id = ?", (run_id,))
             conn.execute("DELETE FROM run_log_sizes WHERE run_id = ?", (run_id,))
+            return True
 
     def release_run_reservation(self, run_id: str) -> None:
         """Release a run's slot & resource reservation after cleanup succeeds."""

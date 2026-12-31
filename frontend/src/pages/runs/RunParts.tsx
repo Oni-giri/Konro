@@ -674,7 +674,8 @@ export function limitsText(res: NonNullable<Run["resources"]>): string {
 export function RunRail({ run }: { run: Run }) {
   const res = run.resources ?? null;
   const hasLimits = !!res && (res.requested_ram_mb != null || res.requested_cpus != null);
-  const hasRes = !!res && (res.sample_count > 0 || res.peak_ram_bytes != null || hasLimits || res.oom_killed);
+  const remote = res?.slot_id?.startsWith("overflow-");
+  const hasRes = !!res && !remote && (res.sample_count > 0 || res.peak_ram_bytes != null || hasLimits || res.oom_killed);
   const sampled = !res || res.sampled;
   const sampledRam = res ? (res.sampled_peak_ram_bytes ?? (res.sampled ? res.peak_ram_bytes : null)) : null;
   return (
@@ -739,13 +740,22 @@ export function RunRail({ run }: { run: Run }) {
           Run time on <span className="om-mono">{res?.slot_id || "pending slot"}</span>. Queue wait:{" "}
           <span className="om-mono">{formatSeconds(run.queue_seconds)}</span>.
           {res?.overflow_machine && (
-            <> Machine <span className="om-mono">{res.overflow_machine}</span>
+            <>
+              {" "}{remote ? "Machine" : "Remote setup attempt"}{" "}
+              <span className="om-mono">{res.overflow_machine}</span>
               {res.overflow_minutes != null && <> · {res.overflow_minutes.toFixed(2)} machine minutes</>}
             </>
           )}
         </span>
       </div>
 
+      {remote && res && hasLimits && (
+        <div className="om-stat" aria-label="Requested resources">
+          <span className="om-stat-k">Requested resources</span>
+          <span className="om-mono act-cell-sm">{limitsText(res)}</span>
+          <span className="om-stat-d">Konro does not sample resource usage on rented machines.</span>
+        </div>
+      )}
       {hasRes && res ? (
         <div className="om-stat" aria-label="Resource usage">
           <div className="act-stat-h">

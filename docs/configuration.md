@@ -43,6 +43,7 @@ Optional settings for standalone Linux and Docker Compose installations. Leave t
 | `KONRO_CONCURRENT_JOBS` | `1` | How many jobs of one run `act` runs at the same time. Each extra job needs its own RAM, so measure first: see [Parallel jobs](queue.md#parallel-jobs). |
 | `KONRO_OVERFLOW_PROVIDER` | unset | Set to `daytona` to enable [rented machines](queue.md#rented-machines). Each repository also needs to opt in. |
 | `KONRO_OVERFLOW_API_KEY` | unset | Daytona project key for the server. Inject through the server environment. |
+| `KONRO_OVERFLOW_IMAGE` | unset | Trusted Docker-in-Docker image name or ID already registered on Daytona. Omit to pull `docker:27-dind` automatically. |
 | `KONRO_OVERFLOW_CPUS` | `4` | vCPUs per machine. |
 | `KONRO_OVERFLOW_RAM_MB` | `8192` | Memory in MiB per machine. |
 | `KONRO_OVERFLOW_MAX_MACHINES` | `2` | Maximum number of rented machines running at once. |

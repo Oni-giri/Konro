@@ -35,6 +35,7 @@ class Overflow:
     max_machines: int = 2
     after_seconds: int = 120
     max_hours: float = 100
+    image: str | None = None
 
     @classmethod
     def from_env(cls) -> Overflow | None:
@@ -50,6 +51,7 @@ class Overflow:
             max_machines=int(env_setting("OVERFLOW_MAX_MACHINES", "2")),
             after_seconds=int(env_setting("OVERFLOW_AFTER_SECONDS", "120")),
             max_hours=float(env_setting("OVERFLOW_MAX_HOURS", "100")),
+            image=env_setting("OVERFLOW_IMAGE", "").strip() or None,
         )
         if not cfg.api_key:
             raise ValueError("KONRO_OVERFLOW_API_KEY is required for Daytona")
@@ -116,12 +118,16 @@ def refund_unused(db: Database, run_id: str) -> None:
 class Machine(Protocol):
     id: str
 
+    async def wait_ready(self) -> None: ...
     async def prepare(self, bundle: Path) -> None: ...
     def execute(self, argv: list[str]) -> AsyncGenerator[bytes | int, None]: ...
 
 
 class Provider(Protocol):
-    async def create(self, labels: dict[str, str], lifetime: int) -> Machine: ...
+    async def create(self, labels: dict[str, str], begin: Callable[[], int]) -> Machine:
+        """Call begin immediately before requesting a machine to get its lifetime in seconds."""
+        ...
+
     def machines(self, owner: str) -> AsyncGenerator[tuple[str, str], None]: ...
     async def delete(self, machine_id: str) -> None: ...
     async def close(self) -> None: ...
@@ -139,7 +145,8 @@ class RemoteFailure(Exception):
     """Execution may have begun. Never retry automatically."""
 
 
-ROOT = Path("/tmp/konro")
+# Docker-enabled job containers share /tmp with the sandbox.
+ROOT = Path("/opt/konro")
 
 
 def pack(bundle: Path, binary: str, workspace: Path, secrets: Path, event: Path | None) -> None:
@@ -152,7 +159,11 @@ def pack(bundle: Path, binary: str, workspace: Path, secrets: Path, event: Path 
         with (
             os.fdopen(fd, "wb") as stream,
             tarfile.open(
-                fileobj=stream, mode="w:gz", compresslevel=1, dereference=False
+                fileobj=stream,
+                mode="w:gz",
+                compresslevel=1,
+                dereference=False,
+                format=tarfile.GNU_FORMAT,  # BusyBox tar, including long UTF-8 paths
             ) as archive,
         ):
             archive.add(Path(act).resolve(), "act")
@@ -224,6 +235,7 @@ class Pool:
         self.owner = _installation_id(db.db_path.parent)
         self.active: set[str] = set()
         self.cleaning: set[str] = set()
+        self._lost_create = asyncio.Event()
 
     def finish(self, run_id: str) -> None:
         with self.db.connection(write=True) as conn:
@@ -284,12 +296,21 @@ class Pool:
             )
 
     async def cleanup_loop(self) -> None:
+        retry = False
         while True:
             try:
                 await self.sweep()
             except Exception:  # noqa: BLE001 - the periodic cleanup task must survive
                 logger.warning("Overflow cleanup interrupted; will retry")
-            await asyncio.sleep(600)
+            # A create with no response can still be billable. Look now, then
+            # once more after the provider's queue and listing have settled.
+            try:
+                await asyncio.wait_for(self._lost_create.wait(), SETUP_SECONDS if retry else 600)
+            except TimeoutError:
+                retry = False
+            else:
+                self._lost_create.clear()
+                retry = True
 
     async def run(
         self,
@@ -301,29 +322,40 @@ class Pool:
         can_upload: Callable[[], bool],
     ) -> int:
         machine = None
+        requested = False
+
+        def begin() -> int:
+            nonlocal requested
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0 or not can_upload():
+                raise LocalOnly
+            with self.db.connection(write=True) as conn:
+                conn.execute(
+                    "UPDATE overflow_leases SET requested = ? WHERE run_id = ?",
+                    (time.time(), run_id),
+                )
+            requested = True
+            return math.ceil(remaining) + GRACE_SECONDS
+
         self.active.add(run_id)
         try:
             if not can_upload():
                 raise LocalOnly
             try:
                 async with asyncio.timeout(SETUP_SECONDS):
-                    remaining = deadline - asyncio.get_running_loop().time()
-                    if remaining <= 0:
-                        raise NotProvisioned
-                    lifetime = math.ceil(remaining) + GRACE_SECONDS
-                    with self.db.connection(write=True) as conn:
-                        conn.execute(
-                            "UPDATE overflow_leases SET requested = ? WHERE run_id = ?",
-                            (time.time(), run_id),
-                        )
                     machine = await self.provider.create(
-                        {"konro": self.owner, "run": run_id}, lifetime
+                        {"konro": self.owner, "run": run_id}, begin
                     )
                     with self.db.connection(write=True) as conn:
                         conn.execute(
                             "UPDATE overflow_leases SET machine = ? WHERE run_id = ?",
                             (machine.id, run_id),
                         )
+                    if not can_upload():
+                        raise LocalOnly
+                    await machine.wait_ready()
+                    # Waiting for Docker can take a minute. Check the current
+                    # repository policy again immediately before sending files.
                     if not can_upload():
                         raise LocalOnly
                     await machine.prepare(bundle)
@@ -338,9 +370,10 @@ class Pool:
                     type(exc).__name__,
                 )
                 if isinstance(exc, NotProvisioned):
+                    requested = False
                     with self.db.connection(write=True) as conn:
                         conn.execute(
-                            "UPDATE overflow_leases SET finished = started WHERE run_id = ?",
+                            "UPDATE overflow_leases SET requested = NULL, finished = started WHERE run_id = ?",
                             (run_id,),
                         )
                 # A lost create response may still mean a billable machine. Keep its
@@ -369,3 +402,5 @@ class Pool:
             finally:
                 self.active.discard(run_id)
                 self.cleaning.discard(run_id)
+                if requested and machine is None:
+                    self._lost_create.set()

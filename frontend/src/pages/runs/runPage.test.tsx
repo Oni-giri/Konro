@@ -311,6 +311,8 @@ describe("Run details: resources", () => {
             slot_id: "overflow-0",
             overflow_machine: "sandbox-123",
             overflow_minutes: 1.235,
+            requested_ram_mb: 1024,
+            requested_cpus: 1,
             sample_count: 0,
             measurement_source: "sampled_docker_stats",
             sampled: true,
@@ -325,6 +327,34 @@ describe("Run details: resources", () => {
     await render("/runs/run_a");
     expect(rail().textContent).toContain("sandbox-123");
     expect(rail().textContent).toContain("1.24 machine minutes");
+    expect(rail().textContent).toContain("Requested resources");
+    expect(rail().textContent).toContain("1024 MB / 1 CPU");
+    expect(usage()).toBeNull();
+  });
+
+  it("distinguishes a setup attempt from a run that fell back to a local slot", async () => {
+    server({
+      details: {
+        run: run({
+          resources: {
+            slot_id: "slot-0",
+            overflow_machine: "sandbox-123",
+            overflow_minutes: 0.15,
+            sample_count: 3,
+            measurement_source: "sampled_docker_stats",
+            sampled: true,
+            oom_killed: false,
+          },
+        }),
+        jobs: [],
+        replacement_workflow: null,
+        masker_tag: "m",
+      },
+    });
+    await render("/runs/run_a");
+    expect(rail().textContent).toContain("Run time on slot-0");
+    expect(rail().textContent).toContain("Remote setup attempt sandbox-123");
+    expect(usage()).not.toBeNull();
   });
 
   it("a cgroup v2 run: its slot, one limit source, the sampled peak and the peak incl. cache, no OOM note", async () => {

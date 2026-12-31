@@ -16,6 +16,7 @@ import signal
 import socket
 import sqlite3
 import stat
+import tarfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -639,14 +640,24 @@ class RunnerWorker:
             # perform clean container teardown before force-cancelling.
             _, pending = await asyncio.wait(slot_tasks, timeout=3.0)
             for task in pending:
+                # A remote run may already have its exit code. The provider
+                # deletion has its own timeout, so let it finish recording it.
+                if self.pool and any(
+                    st.task is task and st.active_run_id in self.pool.cleaning for st in self.slots
+                ):
+                    continue
                 task.cancel()
             for task in slot_tasks:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
 
         if self.pool:
-            await self.pool.provider.close()
-            self.pool = None
+            try:
+                await self.pool.provider.close()
+            except Exception:  # noqa: BLE001 - shutdown must still clean up local resources
+                logger.warning("Overflow provider could not close cleanly")
+            finally:
+                self.pool = None
         for task in list(self._callback_tasks):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -1401,6 +1412,7 @@ class RunnerWorker:
                              or (origin.username and origin.scheme != "ssh")))
                 or untrusted or allowed_networks or not repo_row.get("allow_overflow")
                 or runner_build.builds_runner_image(repo_row)
+                or timeout_seconds > run_row["overflow_timeout_seconds"]
             ):
                 raise overflow.LocalOnly
             has_firewall = not slot.remote and await apply_allowed_networks(slot.docker_host, allowed_networks)
@@ -1431,8 +1443,12 @@ class RunnerWorker:
                 status="running",
                 text=f"Cloning {masker.mask(repo_row['git_url'])} at ref '{masker.mask(run_row['requested_ref'])}'...\n",
             )
+            # A remote attempt may have already resolved a branch and posted a
+            # pending status. Local fallback must test that exact revision.
+            pinned = run_row.get("commit_sha") if not run_row.get("push_branch") else None
             commit_sha = await self._clone_and_checkout(
                 run_id=run_id,
+                pinned_commit=pinned,
                 git_url=repo_row["git_url"],
                 requested_ref=run_row["requested_ref"],
                 credential_type=credential_type,
@@ -1446,6 +1462,8 @@ class RunnerWorker:
                 fork_check_repo_id=None if pr_commit is not None else int(repo_row["id"]),
                 push_branch=run_row.get("push_branch"),
             )
+            if pinned and commit_sha != pinned:
+                raise _CloneFailed(1, "The checked out commit changed after overflow setup")
             if run_row.get("push_branch") and commit_sha != run_row["requested_ref"]:
                 raise _CloneFailed(1, "The checked out commit does not match the pushed commit")
             self.db.set_run_commit_sha(run_id, commit_sha)
@@ -1692,7 +1710,8 @@ class RunnerWorker:
                             cgroup_oom_killed = cg_stats.oom_kill_count > build_oom_kills
                             used_cgroup_v2 = True
 
-            if self._is_cancelled(run_id, slot_state):
+            # A remote exit is checked when observed, before machine teardown.
+            if not slot.remote and self._is_cancelled(run_id, slot_state):
                 raise _RunCancelled()
 
             if cgroup_oom_killed:
@@ -1753,9 +1772,9 @@ class RunnerWorker:
             final_status = "cancelled"
             final_exit_code = -1
             fresh_row = self.db.get_run(run_id)
-            replaced_by = (
-                fresh_row.get("replaced_by_run_id") if fresh_row else None
-            )
+            if fresh_row is None:
+                return
+            replaced_by = fresh_row.get("replaced_by_run_id")
             if replaced_by:
                 final_error = f"Replaced by {replaced_by}"
                 cancel_text = f"Replaced by {replaced_by}; stopping containers.\n"
@@ -1822,6 +1841,8 @@ class RunnerWorker:
                 text=masker.mask(f"{exc}\n"),
             )
         except Exception as exc:
+            if slot.remote and self.db.get_run(run_id) is None:
+                return
             final_status = "failed"
             final_exit_code = 1
             final_error = masker.mask(str(exc))
@@ -1863,15 +1884,25 @@ class RunnerWorker:
                     cleanup_ok = await self._cleanup_and_reset_slot(slot_state)
 
         if requeue_local:
-            self.db.requeue_overflow(run_id)
-            self._wake_event.set()
-            return
+            if self.db.requeue_overflow(run_id):
+                self._wake_event.set()
+                return
+            # A cancellation during checkout teardown must finish now,
+            # even if no local slots are available to process the queue.
+            current = self.db.get_run(run_id)
+            if not current:
+                return
+            final_status = "cancelled"
+            final_exit_code = -1
+            final_error = current.get("error_message") or "Run cancelled"
         finished_row = self.db.finish_run(
             run_id,
             status=final_status,
             exit_code=final_exit_code,
             error_message=masker.mask(final_error) if final_error else None,
         )
+        if finished_row is None:
+            return
         run_seconds = (
             compute_duration_seconds(
                 finished_row.get("started_at"), finished_row.get("finished_at")
@@ -1978,7 +2009,11 @@ class RunnerWorker:
             if st.active_run_id == run_id and st.cancel_event.is_set():
                 return True
         fresh = self.db.get_run(run_id)
-        return bool(fresh and fresh.get("cancel_requested"))
+        if fresh is None:
+            # Deleting a repository removes its runs. Don't keep paying for
+            # a machine whose run can no longer be polled or cancelled.
+            return bool(slot_state and slot_state.slot.remote)
+        return bool(fresh.get("cancel_requested"))
 
     def _append_system_step(
         self,
@@ -2019,7 +2054,10 @@ class RunnerWorker:
         read_remote_refs: bool = False,
         fork_check_repo_id: int | None = None,
         push_branch: str | None = None,
+        pinned_commit: str | None = None,
     ) -> str:
+        original_ref = requested_ref
+        requested_ref = pinned_commit or requested_ref
         git_env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": str(run_tmp_dir),
@@ -2180,9 +2218,9 @@ class RunnerWorker:
         # Attach a local branch so nektos/act can always resolve GITHUB_REF (even when
         # requested_ref was a raw commit SHA rather than a branch/tag name).
         branch_name = push_branch or (
-            requested_ref
-            if re.match(r"^[A-Za-z0-9._-]+$", requested_ref)
-            and requested_ref not in ("HEAD", commit_sha)  # Git doesn't allow a branch named HEAD
+            original_ref
+            if re.match(r"^[A-Za-z0-9._-]+$", original_ref)
+            and original_ref not in ("HEAD", commit_sha)  # Git doesn't allow a branch named HEAD
             else "act-ci"
         )
         await self._exec_git(
@@ -2402,7 +2440,7 @@ class RunnerWorker:
         if target_slot.remote:
             daemon_sock = "unix:///var/run/docker.sock" if allow_dind else "-"
             workspace_dir = root / "work"
-            secret_file = root / "act.secrets"
+            secret_file = root / "input"
             event_path = root / "event.json" if event_path else None
         cmd: list[str] = [str(root / "act") if target_slot.remote else self.settings.act_binary]
         if event_name:
@@ -2496,11 +2534,16 @@ class RunnerWorker:
         allow_dind = bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind"))
         # Fork pull request runs keep nothing, so act gets no artifact server for them unless
         # KONRO_ARTIFACT_SERVER=1 asks for one.
-        enable_art = not target_slot.remote and artifact_server_enabled(self.settings, untrusted=untrusted)
+        enable_art = artifact_server_enabled(self.settings, untrusted=untrusted)
         artifact_dir: Path | None = None
         artifact_addr: str | None = None
         runtime_url: str | None = None
-        if enable_art:
+        if enable_art and target_slot.remote:
+            # One machine per run. Jobs can exchange files through the
+            # machine's loopback interface, but none are copied to Konro.
+            artifact_dir = overflow.ROOT / "artifacts"
+            artifact_addr = "127.0.0.1"
+        elif enable_art:
             artifact_dir = run_tmp_dir / "artifacts"
             artifact_dir.mkdir(parents=True, exist_ok=True)
             artifact_addr = self._detect_local_container_ip() if allow_dind else None
@@ -2668,9 +2711,13 @@ class RunnerWorker:
             if act_cwd is not None and act_cwd != workspace_dir:
                 raise overflow.LocalOnly
             bundle = run_tmp_dir / "bundle.tar.gz"
-            await asyncio.to_thread(
-                overflow.pack, bundle, self.settings.act_binary, workspace_dir, secret_file, event_path
-            )
+            try:
+                await asyncio.to_thread(
+                    overflow.pack, bundle, self.settings.act_binary, workspace_dir, secret_file, event_path
+                )
+            except (OSError, tarfile.TarError):
+                logger.warning("Cannot prepare the overflow bundle for %s, waiting for a local slot", run_id)
+                raise overflow.LocalOnly from None
 
             def can_upload() -> bool:
                 latest = self.db.get_repo_by_id(run_row["repo_id"])
@@ -2681,13 +2728,22 @@ class RunnerWorker:
                     and not self._is_cancelled(run_id, target_state)
                 )
 
+            interrupted: _RunCancelled | _RunTimedOut | None = None
+
             async def consume(output: overflow.RemoteOutput) -> None:
+                nonlocal interrupted
                 self._append_system_step(
                     run_id, step_id="overflow", step_name="Overflow machine", status="passed",
                     exit_code=0, text="Using a temporary machine. Dependency cache and artifact "
                     "retention are unavailable for this run.\n",
                 )
                 await _stream_stdout(output)
+                # A cancel arriving after this point must not discard the
+                # workflow result while the machine is being deleted.
+                if self._is_cancelled(run_id, target_state):
+                    interrupted = _RunCancelled()
+                elif asyncio.get_running_loop().time() >= deadline:
+                    interrupted = _RunTimedOut()
 
             if self._is_cancelled(run_id, target_state):
                 raise _RunCancelled()
@@ -2704,7 +2760,10 @@ class RunnerWorker:
                     if remaining <= 0:
                         raise _RunTimedOut()
                     await asyncio.wait([job], timeout=min(remaining, 0.25))
-                return await job
+                result = await job
+                if interrupted:
+                    raise interrupted
+                return result
             except overflow.LocalOnly:
                 # Setup can finish between two polls, including during cancellation.
                 if self._is_cancelled(run_id, target_state):

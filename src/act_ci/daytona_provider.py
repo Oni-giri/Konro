@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import platform
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,10 +14,23 @@ from daytona.v2.errors import (
     ForbiddenError,
     NotFoundError,
     RateLimitError,
+    SandboxTerminalStateError,
 )
 from daytona.v2.types import DaytonaConfig, Resources
 
 from act_ci.overflow import ROOT, NotProvisioned, Overflow
+
+# Feed act through a one-use pipe. Unlink the regular file before starting
+# act so even a job that can mount the sandbox disk won't find it there.
+_START_ACT = """\
+set -eu
+exec 3<../act.secrets
+rm ../act.secrets
+mkfifo ../input
+(cat <&3 >../input && rm ../input) &
+exec 3<&-
+exec "$@" 2>&1
+"""
 
 
 class DaytonaMachine:
@@ -25,12 +38,16 @@ class DaytonaMachine:
         self.sandbox = sandbox
         self.id: str = sandbox.id
 
-    async def prepare(self, bundle: Path) -> None:
+    async def wait_ready(self) -> None:
         await self.sandbox.docker.wait_until_ready(timeout=60)
+
+    async def prepare(self, bundle: Path) -> None:
         await self.sandbox.fs.upload_file(bundle, "/tmp/konro.tar.gz")
         result = await self.sandbox.process.run(
             f"mkdir -m 0700 {ROOT} && cd {ROOT} && tar xzf /tmp/konro.tar.gz "
-            "&& chmod 600 act.secrets && rm /tmp/konro.tar.gz && mkdir home cache && ./act --version"
+            "&& chmod 600 act.secrets && rm /tmp/konro.tar.gz && mkdir home cache artifacts "
+            "&& mkdir -p /home/runner/work/_temp && chmod 1777 /home/runner/work/_temp "
+            "&& ./act --version"
         )
         if result.exit_code != 0:
             raise RuntimeError("Could not prepare remote act")
@@ -41,7 +58,7 @@ class DaytonaMachine:
             argv=[
                 "sh",
                 "-c",
-                'exec "$@" 2>&1',
+                _START_ACT,
                 "konro",
                 "env",
                 "-i",
@@ -70,31 +87,44 @@ class DaytonaProvider:
         self.config = config
         self.api = AsyncDaytona(DaytonaConfig(api_key=config.api_key, request_timeout=60))
 
-    async def create(self, labels: dict[str, str], lifetime: int) -> DaytonaMachine:
+    async def create(self, labels: dict[str, str], begin: Callable[[], int]) -> DaytonaMachine:
         arch = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "amd64", "amd64": "amd64"}.get(
             platform.machine().lower()
         )
         if not arch:
             raise NotProvisioned("Unsupported architecture")
-        try:
-            image = await self.api.images.pull(
-                "docker:27-dind", idle_expiry_seconds=600, cpu_arch=arch
-            )
-        except Exception:  # noqa: BLE001 - no machine requested if the image pull fails
-            raise NotProvisioned from None
+        # A registered base image lets the server use a sandbox-only key.
+        image = self.config.image
+        if not image:
+            try:
+                pulled = await self.api.images.pull(
+                    "docker:27-dind", idle_expiry_seconds=600, cpu_arch=arch
+                )
+            except Exception:  # noqa: BLE001 - no machine requested if the image pull fails
+                raise NotProvisioned from None
+            image = pulled.id
         # Daytona CPU units are cores, with two vCPUs per core.
         cores = self.config.cpus / 2
         ram = self.config.ram_mb
+        lifetime = begin()
         try:
             sandbox = await self.api.create(
-                image.id,
+                image,
                 labels=labels,
                 persistent=False,
+                # Also bound queueing at Daytona. The lifetime policy only
+                # limits a running machine if the create response is lost.
+                create_timeout_seconds=60,
                 cpu_arch=arch,
                 resources=Resources(cpu=cores, cpu_max=cores, memory_mib=ram, memory_max_mib=ram),
                 lifecycle_policy={"timeout_seconds": lifetime, "on_timeout": "delete"},
             )
-        except (AuthenticationError, ForbiddenError, RateLimitError):
+        except SandboxTerminalStateError as exc:
+            # Even a failed boot can leave a sandbox record. If deletion
+            # fails, keep the lease for the next reconciliation.
+            await self.delete(exc.sandbox_id)
+            raise NotProvisioned from None
+        except (AuthenticationError, ForbiddenError, NotFoundError, RateLimitError):
             raise NotProvisioned from None
         return DaytonaMachine(sandbox)
 
