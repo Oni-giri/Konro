@@ -149,6 +149,24 @@ def test_monthly_cap_reserves_concurrent_lifetimes(setup):
         assert capacity.machines == 2
 
 
+def test_new_month_counts_only_the_overlap_of_an_ongoing_rental(setup):
+    from act_ci.overflow import reserve
+
+    midnight = datetime(2027, 1, 1, tzinfo=UTC)
+    cfg = Overflow("example", max_hours=1)
+    with setup.db.connection(write=True) as conn:
+        # A two-minute run plus three minutes for setup and cleanup.
+        reserve(conn, "crossing", midnight - timedelta(minutes=2), timeout=120)
+        assert available(conn, cfg, midnight).seconds == 3600 - 180
+        conn.execute(
+            "UPDATE overflow_leases SET requested = ?, finished = ? WHERE run_id = 'crossing'",
+            (midnight.timestamp() - 115, midnight.timestamp() + 15),
+        )
+        after = available(conn, cfg, midnight + timedelta(seconds=16))
+        assert after.seconds == 3600 - 15
+        assert after.machines == cfg.max_machines
+
+
 async def test_idle_slot_status_matches_overflow_policy_and_budget(setup):
     w = setup.worker
     w._worker_task = asyncio.current_task()
