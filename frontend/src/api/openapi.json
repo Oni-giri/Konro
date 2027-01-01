@@ -2512,6 +2512,165 @@
           }
         }
       }
+    },
+    "/admin/api/overflow": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Overflow",
+        "description": "Current UTC month overflow rental budgets for the server and configured profiles.",
+        "operationId": "admin_overflow",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOverflowBudgets"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/overflow/pause": {
+      "put": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Set Overflow Pause",
+        "description": "Pause or resume all overflow rentals without changing limits or running jobs.",
+        "operationId": "admin_set_overflow_pause",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminOverflowPause"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOverflowBudgets"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/overflow/profiles/{profile_id}/pause": {
+      "put": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Set Overflow Profile Pause",
+        "description": "Pause or resume one configured overflow profile without changing limits or running jobs.",
+        "operationId": "admin_set_overflow_profile_pause",
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "title": "Profile Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminOverflowPause"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOverflowBudgets"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3455,6 +3614,591 @@
         ],
         "title": "AdminLogsCleared"
       },
+      "AdminOverflowBudgets": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "period_start": {
+            "type": "string",
+            "title": "Period Start"
+          },
+          "next_reset": {
+            "type": "string",
+            "title": "Next Reset"
+          },
+          "as_of": {
+            "type": "string",
+            "title": "As Of"
+          },
+          "server": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdminOverflowServer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/AdminOverflowProfile"
+            },
+            "type": "array",
+            "title": "Profiles"
+          },
+          "removed_profiles": {
+            "items": {
+              "$ref": "#/components/schemas/AdminOverflowHistoricalProfile"
+            },
+            "type": "array",
+            "title": "Removed Profiles"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "period_start",
+          "next_reset",
+          "as_of",
+          "server",
+          "profiles",
+          "removed_profiles"
+        ],
+        "title": "AdminOverflowBudgets",
+        "description": "Current UTC month overflow rental budgets for the server and each provider profile."
+      },
+      "AdminOverflowHistoricalProfile": {
+        "properties": {
+          "profile_id": {
+            "type": "string",
+            "title": "Profile Id"
+          },
+          "active_machines": {
+            "type": "integer",
+            "title": "Active Machines"
+          },
+          "settled_hours": {
+            "type": "number",
+            "title": "Settled Hours"
+          },
+          "held_hours": {
+            "type": "number",
+            "title": "Held Hours"
+          },
+          "total_hours": {
+            "type": "number",
+            "title": "Total Hours"
+          },
+          "settled_usd_micros": {
+            "type": "integer",
+            "title": "Settled Usd Micros"
+          },
+          "held_usd_micros": {
+            "type": "integer",
+            "title": "Held Usd Micros"
+          },
+          "total_usd_micros": {
+            "type": "integer",
+            "title": "Total Usd Micros"
+          },
+          "pending_requested_leases": {
+            "type": "integer",
+            "title": "Pending Requested Leases"
+          },
+          "unknown_cost_leases": {
+            "type": "integer",
+            "title": "Unknown Cost Leases"
+          },
+          "unknown_cost_hours": {
+            "type": "number",
+            "title": "Unknown Cost Hours"
+          }
+        },
+        "type": "object",
+        "required": [
+          "profile_id",
+          "active_machines",
+          "settled_hours",
+          "held_hours",
+          "total_hours",
+          "settled_usd_micros",
+          "held_usd_micros",
+          "total_usd_micros",
+          "pending_requested_leases",
+          "unknown_cost_leases",
+          "unknown_cost_hours"
+        ],
+        "title": "AdminOverflowHistoricalProfile",
+        "description": "Current-month usage attributed to a profile that is no longer configured."
+      },
+      "AdminOverflowHoursMeter": {
+        "properties": {
+          "limit_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Hours",
+            "description": "Configured monthly machine-hour limit in hours, or null when unlimited."
+          },
+          "settled_hours": {
+            "type": "number",
+            "title": "Settled Hours"
+          },
+          "held_hours": {
+            "type": "number",
+            "title": "Held Hours"
+          },
+          "total_hours": {
+            "type": "number",
+            "title": "Total Hours"
+          },
+          "remaining_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Hours"
+          },
+          "projected_month_end_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Projected Month End Hours"
+          },
+          "percent_used": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Percent Used"
+          },
+          "threshold_state": {
+            "type": "string",
+            "enum": [
+              "unlimited",
+              "ok",
+              "warning_50",
+              "warning_80",
+              "exhausted",
+              "unknown_blocked",
+              "no_quote"
+            ],
+            "title": "Threshold State"
+          }
+        },
+        "type": "object",
+        "required": [
+          "limit_hours",
+          "settled_hours",
+          "held_hours",
+          "total_hours",
+          "remaining_hours",
+          "projected_month_end_hours",
+          "percent_used",
+          "threshold_state"
+        ],
+        "title": "AdminOverflowHoursMeter",
+        "description": "Monthly machine-hour usage and allowance in hours."
+      },
+      "AdminOverflowPause": {
+        "properties": {
+          "paused": {
+            "type": "boolean",
+            "title": "Paused"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "paused"
+        ],
+        "title": "AdminOverflowPause",
+        "description": "Explicit desired pause state for overflow rentals."
+      },
+      "AdminOverflowProfile": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "adapter": {
+            "type": "string",
+            "title": "Adapter"
+          },
+          "priority": {
+            "type": "integer",
+            "title": "Priority"
+          },
+          "has_quote": {
+            "type": "boolean",
+            "title": "Has Quote"
+          },
+          "usd_per_hour_micros": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Hour Micros"
+          },
+          "usd_per_start_micros": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Start Micros"
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused"
+          },
+          "effectively_paused": {
+            "type": "boolean",
+            "title": "Effectively Paused"
+          },
+          "max_machines": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Machines"
+          },
+          "active_machines": {
+            "type": "integer",
+            "title": "Active Machines"
+          },
+          "available_machines": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available Machines"
+          },
+          "has_active_hold": {
+            "type": "boolean",
+            "title": "Has Active Hold"
+          },
+          "pending_requested_leases": {
+            "type": "integer",
+            "title": "Pending Requested Leases"
+          },
+          "unknown_cost_leases": {
+            "type": "integer",
+            "title": "Unknown Cost Leases"
+          },
+          "unknown_cost_hours": {
+            "type": "number",
+            "title": "Unknown Cost Hours"
+          },
+          "hours": {
+            "$ref": "#/components/schemas/AdminOverflowHoursMeter"
+          },
+          "usd": {
+            "$ref": "#/components/schemas/AdminOverflowUsdMeter"
+          },
+          "can_accept_new": {
+            "type": "boolean",
+            "title": "Can Accept New"
+          },
+          "block_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "global_paused",
+                  "global_machines_full",
+                  "global_hours_exhausted",
+                  "global_hours_insufficient",
+                  "global_usd_unknown",
+                  "global_usd_exhausted",
+                  "global_usd_insufficient",
+                  "profile_paused",
+                  "profile_no_repos",
+                  "profile_machines_full",
+                  "profile_hours_exhausted",
+                  "profile_hours_insufficient",
+                  "profile_usd_unknown",
+                  "profile_usd_exhausted",
+                  "profile_usd_insufficient",
+                  "all_profiles_blocked"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Block Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "adapter",
+          "priority",
+          "has_quote",
+          "usd_per_hour_micros",
+          "usd_per_start_micros",
+          "paused",
+          "effectively_paused",
+          "max_machines",
+          "active_machines",
+          "available_machines",
+          "has_active_hold",
+          "pending_requested_leases",
+          "unknown_cost_leases",
+          "unknown_cost_hours",
+          "hours",
+          "usd",
+          "can_accept_new",
+          "block_reason"
+        ],
+        "title": "AdminOverflowProfile",
+        "description": "Safe current-month budget and status summary for one configured overflow profile."
+      },
+      "AdminOverflowServer": {
+        "properties": {
+          "after_seconds": {
+            "type": "integer",
+            "title": "After Seconds"
+          },
+          "has_quote": {
+            "type": "boolean",
+            "title": "Has Quote"
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused"
+          },
+          "max_machines": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Machines"
+          },
+          "active_machines": {
+            "type": "integer",
+            "title": "Active Machines"
+          },
+          "available_machines": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available Machines"
+          },
+          "has_active_hold": {
+            "type": "boolean",
+            "title": "Has Active Hold"
+          },
+          "pending_requested_leases": {
+            "type": "integer",
+            "title": "Pending Requested Leases"
+          },
+          "unknown_cost_leases": {
+            "type": "integer",
+            "title": "Unknown Cost Leases"
+          },
+          "unknown_cost_hours": {
+            "type": "number",
+            "title": "Unknown Cost Hours"
+          },
+          "hours": {
+            "$ref": "#/components/schemas/AdminOverflowHoursMeter"
+          },
+          "usd": {
+            "$ref": "#/components/schemas/AdminOverflowUsdMeter"
+          },
+          "can_accept_new": {
+            "type": "boolean",
+            "title": "Can Accept New"
+          },
+          "block_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "global_paused",
+                  "global_machines_full",
+                  "global_hours_exhausted",
+                  "global_hours_insufficient",
+                  "global_usd_unknown",
+                  "global_usd_exhausted",
+                  "global_usd_insufficient",
+                  "profile_paused",
+                  "profile_no_repos",
+                  "profile_machines_full",
+                  "profile_hours_exhausted",
+                  "profile_hours_insufficient",
+                  "profile_usd_unknown",
+                  "profile_usd_exhausted",
+                  "profile_usd_insufficient",
+                  "all_profiles_blocked"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Block Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "after_seconds",
+          "has_quote",
+          "paused",
+          "max_machines",
+          "active_machines",
+          "available_machines",
+          "has_active_hold",
+          "pending_requested_leases",
+          "unknown_cost_leases",
+          "unknown_cost_hours",
+          "hours",
+          "usd",
+          "can_accept_new",
+          "block_reason"
+        ],
+        "title": "AdminOverflowServer",
+        "description": "Server-wide overflow allowance, holds and pause state for the current UTC month."
+      },
+      "AdminOverflowUsdMeter": {
+        "properties": {
+          "limit_usd_micros": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Usd Micros",
+            "description": "Configured monthly estimated USD cap in microdollars (1 USD equals 1,000,000), or null when unlimited."
+          },
+          "settled_usd_micros": {
+            "type": "integer",
+            "title": "Settled Usd Micros"
+          },
+          "held_usd_micros": {
+            "type": "integer",
+            "title": "Held Usd Micros"
+          },
+          "total_usd_micros": {
+            "type": "integer",
+            "title": "Total Usd Micros"
+          },
+          "remaining_usd_micros": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Usd Micros"
+          },
+          "projected_month_end_usd_micros": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Projected Month End Usd Micros"
+          },
+          "percent_used": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Percent Used"
+          },
+          "threshold_state": {
+            "type": "string",
+            "enum": [
+              "unlimited",
+              "ok",
+              "warning_50",
+              "warning_80",
+              "exhausted",
+              "unknown_blocked",
+              "no_quote"
+            ],
+            "title": "Threshold State"
+          },
+          "has_unknown_cost": {
+            "type": "boolean",
+            "title": "Has Unknown Cost"
+          }
+        },
+        "type": "object",
+        "required": [
+          "limit_usd_micros",
+          "settled_usd_micros",
+          "held_usd_micros",
+          "total_usd_micros",
+          "remaining_usd_micros",
+          "projected_month_end_usd_micros",
+          "percent_used",
+          "threshold_state",
+          "has_unknown_cost"
+        ],
+        "title": "AdminOverflowUsdMeter",
+        "description": "Monthly estimated USD usage and allowance in integer microdollars."
+      },
       "AdminPrCommit": {
         "properties": {
           "id": {
@@ -4361,6 +5105,49 @@
           "masker_tag": {
             "type": "string",
             "title": "Masker Tag"
+          },
+          "overflow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdminRunOverflow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Overflow rental accounting for this run, or null for local runs and unrequested releases."
+          },
+          "overflow_block_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "global_paused",
+                  "global_usd_unknown",
+                  "global_usd_exhausted",
+                  "global_usd_insufficient",
+                  "global_hours_exhausted",
+                  "global_hours_insufficient",
+                  "global_machines_full",
+                  "profile_usd_unknown",
+                  "profile_usd_insufficient",
+                  "profile_usd_exhausted",
+                  "profile_hours_insufficient",
+                  "profile_hours_exhausted",
+                  "profile_machines_full",
+                  "profile_paused",
+                  "profile_no_repos",
+                  "undersized",
+                  "repo_not_allowed",
+                  "no_quote"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overflow Block Reason",
+            "description": "Structured overflow block reason while this run is queued, or null when ready or local-only."
           }
         },
         "type": "object",
@@ -4409,6 +5196,113 @@
           "steps"
         ],
         "title": "AdminRunJob"
+      },
+      "AdminRunOverflow": {
+        "properties": {
+          "profile_id": {
+            "type": "string",
+            "title": "Profile Id"
+          },
+          "machine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Machine"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "held",
+              "pending",
+              "settled"
+            ],
+            "title": "State"
+          },
+          "usage_pending": {
+            "type": "boolean",
+            "title": "Usage Pending",
+            "description": "True while a provider request is open or awaiting confirmed deletion."
+          },
+          "finished_inferred": {
+            "type": "boolean",
+            "title": "Finished Inferred",
+            "description": "True when settled usage was estimated because the machine was missing from a complete provider listing rather than confirmed deleted.",
+            "default": false
+          },
+          "minutes": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minutes",
+            "description": "Settled machine minutes, or null while held or pending."
+          },
+          "held_minutes": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Held Minutes",
+            "description": "Reserved or held machine minutes while open, or null once settled."
+          },
+          "estimated_usd_micros": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Usd Micros",
+            "description": "Settled estimated cost in microdollars, or null if open or unpriced."
+          },
+          "held_usd_micros": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Held Usd Micros",
+            "description": "Held estimated cost in microdollars while open, or null if settled or unpriced."
+          },
+          "cost_unknown": {
+            "type": "boolean",
+            "title": "Cost Unknown",
+            "description": "True when the lease has no recorded hourly price."
+          },
+          "overrun": {
+            "type": "boolean",
+            "title": "Overrun",
+            "description": "True when machine runtime exceeded the initial reservation."
+          }
+        },
+        "type": "object",
+        "required": [
+          "profile_id",
+          "state",
+          "usage_pending",
+          "cost_unknown",
+          "overrun"
+        ],
+        "title": "AdminRunOverflow",
+        "description": "Admin-only overflow rental accounting for one run."
       },
       "AdminRunReport": {
         "properties": {

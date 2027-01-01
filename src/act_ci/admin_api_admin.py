@@ -15,11 +15,13 @@ gives the page what it shows.
 from __future__ import annotations
 
 import threading
-from typing import Any
+from datetime import UTC, datetime
+from typing import Annotated, Any
 
-from fastapi import Query, Request
+from fastapi import Path, Query, Request
+from starlette.concurrency import run_in_threadpool
 
-from act_ci import backup, insights
+from act_ci import backup, insights, overflow_budget
 from act_ci import github_store as store
 from act_ci.admin_api import new_admin_api_router
 from act_ci.admin_api_admin_models import (
@@ -39,6 +41,13 @@ from act_ci.admin_api_admin_models import (
     AdminImpact,
     AdminImpactRepo,
     AdminImpactSettings,
+    AdminOverflowBudgets,
+    AdminOverflowHistoricalProfile,
+    AdminOverflowHoursMeter,
+    AdminOverflowPause,
+    AdminOverflowProfile,
+    AdminOverflowServer,
+    AdminOverflowUsdMeter,
     AdminPrCommit,
     AdminQueueLimitRange,
     AdminQueueLimitsUpdate,
@@ -51,7 +60,8 @@ from act_ci.config import Settings
 from act_ci.db import Database
 from act_ci.github import parse_github_repo
 from act_ci.github_integration import GitHubIntegration
-from act_ci.models import NotFoundError
+from act_ci.models import ApiError, NotFoundError, ValidationApiError
+from act_ci.overflow_config import PROFILE_ID_RE, US_PER_HOUR, Overflow
 from act_ci.queue_policy import MAX_ACTIVE_RUNS_LIMIT, PRIORITY_MAX, PRIORITY_MIN
 from act_ci.service import CiService
 
@@ -415,3 +425,196 @@ def admin_impact_settings(
             repo_ids=old["repo_ids"] if body.repo_ids is None else list(body.repo_ids),
         )
     return _impact(request, days)
+
+
+# ---- Overflow monthly budgets ----
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _iso_utc(dt: datetime) -> str:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _us_to_hours(value: int) -> float:
+    return value / US_PER_HOUR
+
+
+def _opt_us_to_hours(value: int | None) -> float | None:
+    return None if value is None else value / US_PER_HOUR
+
+
+def _hours_meter(meter: overflow_budget.BudgetMeter) -> AdminOverflowHoursMeter:
+    return AdminOverflowHoursMeter(
+        limit_hours=_opt_us_to_hours(meter.limit),
+        settled_hours=_us_to_hours(meter.settled),
+        held_hours=_us_to_hours(meter.held),
+        total_hours=_us_to_hours(meter.total),
+        remaining_hours=_opt_us_to_hours(meter.remaining),
+        projected_month_end_hours=_opt_us_to_hours(meter.projected_month_end),
+        percent_used=meter.percent_used,
+        threshold_state=meter.threshold_state,
+    )
+
+
+def _usd_meter(meter: overflow_budget.BudgetMeter) -> AdminOverflowUsdMeter:
+    return AdminOverflowUsdMeter(
+        limit_usd_micros=meter.limit,
+        settled_usd_micros=meter.settled,
+        held_usd_micros=meter.held,
+        total_usd_micros=meter.total,
+        remaining_usd_micros=meter.remaining,
+        projected_month_end_usd_micros=meter.projected_month_end,
+        percent_used=meter.percent_used,
+        threshold_state=meter.threshold_state,
+        has_unknown_cost=meter.has_unknown_cost,
+    )
+
+
+def _overflow_budgets_view(snap: overflow_budget.OverflowBudgetSnapshot) -> AdminOverflowBudgets:
+    return AdminOverflowBudgets(
+        enabled=True,
+        period_start=_iso_utc(snap.period_start),
+        next_reset=_iso_utc(snap.next_reset),
+        as_of=_iso_utc(snap.as_of),
+        server=AdminOverflowServer(
+            after_seconds=snap.after_seconds,
+            has_quote=all(p.has_quote for p in snap.profiles),
+            paused=snap.paused,
+            max_machines=snap.max_machines,
+            active_machines=snap.active_machines,
+            available_machines=snap.available_machines,
+            has_active_hold=snap.has_active_hold,
+            pending_requested_leases=snap.pending_requested_leases,
+            unknown_cost_leases=snap.unknown_cost_leases,
+            unknown_cost_hours=_us_to_hours(snap.unknown_cost_us),
+            hours=_hours_meter(snap.hours),
+            usd=_usd_meter(snap.usd),
+            can_accept_new=snap.can_accept_new,
+            block_reason=snap.block_reason,
+        ),
+        profiles=[
+            AdminOverflowProfile(
+                id=p.id,
+                adapter=p.adapter,
+                priority=p.priority,
+                has_quote=p.has_quote,
+                usd_per_hour_micros=p.usd_per_hour_micros,
+                usd_per_start_micros=p.usd_per_start_micros,
+                paused=p.paused,
+                effectively_paused=p.effectively_paused,
+                max_machines=p.max_machines,
+                active_machines=p.active_machines,
+                available_machines=p.available_machines,
+                has_active_hold=p.has_active_hold,
+                pending_requested_leases=p.pending_requested_leases,
+                unknown_cost_leases=p.unknown_cost_leases,
+                unknown_cost_hours=_us_to_hours(p.unknown_cost_us),
+                hours=_hours_meter(p.hours),
+                usd=_usd_meter(p.usd),
+                can_accept_new=p.can_accept_new,
+                block_reason=p.block_reason,
+            )
+            for p in snap.profiles
+        ],
+        removed_profiles=[
+            AdminOverflowHistoricalProfile(
+                profile_id=h.profile_id,
+                active_machines=h.active_machines,
+                settled_hours=_us_to_hours(h.settled_us),
+                held_hours=_us_to_hours(h.held_us),
+                total_hours=_us_to_hours(h.total_us),
+                settled_usd_micros=h.settled_usd_micros,
+                held_usd_micros=h.held_usd_micros,
+                total_usd_micros=h.total_usd_micros,
+                pending_requested_leases=h.pending_requested_leases,
+                unknown_cost_leases=h.unknown_cost_leases,
+                unknown_cost_hours=_us_to_hours(h.unknown_cost_us),
+            )
+            for h in snap.removed_profiles
+        ],
+    )
+
+
+@admin_pages_router.get("/overflow", response_model=AdminOverflowBudgets)
+def admin_overflow(request: Request) -> AdminOverflowBudgets:
+    """Current UTC month overflow rental budgets for the server and configured profiles."""
+    cfg: Settings = request.app.state.settings
+    now = _utc_now()
+    if cfg.overflow is None:
+        period_start, next_reset = overflow_budget.utc_month_bounds(now)
+        return AdminOverflowBudgets(
+            enabled=False,
+            period_start=_iso_utc(period_start),
+            next_reset=_iso_utc(next_reset),
+            as_of=_iso_utc(now),
+            server=None,
+            profiles=[],
+            removed_profiles=[],
+        )
+    svc = _service(request)
+    with svc.db.connection(write=False, snapshot=True) as conn:
+        snap = overflow_budget.budget_snapshot(conn, cfg.overflow, now)
+    return _overflow_budgets_view(snap)
+
+
+def _write_overflow_pause_snapshot(
+    db: Database,
+    overflow_cfg: Overflow,
+    *,
+    paused: bool,
+    profile_id: str | None = None,
+) -> overflow_budget.OverflowBudgetSnapshot:
+    with db.connection(write=True) as conn:
+        now = _utc_now()
+        overflow_budget.set_overflow_paused(
+            conn, paused=paused, profile_id=profile_id, now=now
+        )
+        return overflow_budget.budget_snapshot(conn, overflow_cfg, now)
+
+
+async def _apply_overflow_pause(
+    request: Request, *, paused: bool, profile_id: str | None = None
+) -> AdminOverflowBudgets:
+    cfg: Settings = request.app.state.settings
+    overflow_cfg = cfg.overflow
+    if overflow_cfg is None:
+        raise ApiError(409, "Overflow is not configured")
+    if profile_id is not None:
+        if not PROFILE_ID_RE.fullmatch(profile_id):
+            raise ValidationApiError("Invalid overflow profile ID")
+        if overflow_cfg.profile(profile_id) is None:
+            raise NotFoundError("Overflow profile not found")
+    svc = _service(request)
+    snap = await run_in_threadpool(
+        _write_overflow_pause_snapshot,
+        svc.db,
+        overflow_cfg,
+        paused=paused,
+        profile_id=profile_id,
+    )
+    if not paused and svc.on_run_enqueued:
+        svc.on_run_enqueued()
+    return _overflow_budgets_view(snap)
+
+
+@admin_pages_router.put("/overflow/pause", response_model=AdminOverflowBudgets)
+async def admin_set_overflow_pause(
+    body: AdminOverflowPause, request: Request
+) -> AdminOverflowBudgets:
+    """Pause or resume all overflow rentals without changing limits or running jobs."""
+    return await _apply_overflow_pause(request, paused=body.paused)
+
+
+@admin_pages_router.put(
+    "/overflow/profiles/{profile_id}/pause", response_model=AdminOverflowBudgets
+)
+async def admin_set_overflow_profile_pause(
+    profile_id: Annotated[str, Path(min_length=1, max_length=64)],
+    body: AdminOverflowPause,
+    request: Request,
+) -> AdminOverflowBudgets:
+    """Pause or resume one configured overflow profile without changing limits or running jobs."""
+    return await _apply_overflow_pause(request, paused=body.paused, profile_id=profile_id)

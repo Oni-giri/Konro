@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
+from act_ci import overflow_budget
 from act_ci.db import LOG_CLEARED_PREFIX
 from act_ci.failed_tests import failures_text
 from act_ci.log_cursors import LogCursorSigner, can_skip, step_update
@@ -63,9 +65,37 @@ def masker_tag(signer: LogCursorSigner, masker: SecretMasker) -> str:
     return signer.masker_tag(masker.fingerprint()).hex()
 
 
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _run_overflow_view(summary: overflow_budget.RunLeaseSummary | None) -> dict[str, Any] | None:
+    """Serialize one run's overflow lease for admin details, hiding local runs and released holds."""
+    if summary is None or summary.state == "released":
+        return None
+    settled = summary.state == "settled"
+    held_minutes = None if settled else summary.duration_us / 60_000_000.0
+    return {
+        "profile_id": summary.profile_id,
+        "machine": summary.machine,
+        "state": summary.state,
+        "usage_pending": summary.usage_pending,
+        "finished_inferred": bool(settled and getattr(summary, "finished_inferred", False)),
+        "minutes": summary.minutes if settled else None,
+        "held_minutes": held_minutes,
+        "estimated_usd_micros": summary.estimated_usd_micros if settled else None,
+        "held_usd_micros": None if settled else summary.estimated_usd_micros,
+        "cost_unknown": summary.cost_unknown,
+        "overrun": summary.overrun,
+    }
+
+
 def run_details(svc: CiService, signer: LogCursorSigner, run_id: str) -> dict[str, Any]:
     """The run, its jobs and steps (status, times, ``log_chars``), without reading any log."""
-    run = svc.get_run_status(ADMIN_PRINCIPAL, run_id)
+    overflow_block_reasons: dict[str, overflow_budget.QueueBlockReason] = {}
+    run = svc.get_run_status(
+        ADMIN_PRINCIPAL, run_id, overflow_block_reasons_out=overflow_block_reasons
+    )
     row = _run_row(svc, run_id)
     masker = svc.build_masker_for_repo(svc.db.get_repo_by_id(row["repo_id"]))
     jobs: dict[str, dict[str, Any]] = {}
@@ -103,12 +133,16 @@ def run_details(svc: CiService, signer: LogCursorSigner, run_id: str) -> dict[st
                 replacement_workflow = masker.mask(str(payload["replacement_workflow"]))
         except Exception:
             replacement_workflow = None
+    with svc.db.connection(write=False) as conn:
+        lease = overflow_budget.get_run_lease_summary(conn, run_id, now=_utc_now())
     return {
         "run": run.model_dump(),
         "jobs": list(jobs.values()),
         # Overlay file names are in run.overlay_files; their contents are never sent.
         "replacement_workflow": replacement_workflow,
         "masker_tag": masker_tag(signer, masker),
+        "overflow": _run_overflow_view(lease),
+        "overflow_block_reason": overflow_block_reasons.get(run.id),
     }
 
 

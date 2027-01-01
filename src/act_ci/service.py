@@ -19,7 +19,7 @@ _UNSET: Any = object()
 from act_ci.artifact_reports import iter_artifact_reports
 from act_ci.artifacts import ArtifactStore, KeptFile
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
-from act_ci import github_store, rerun_failed
+from act_ci import github_store, overflow_budget, rerun_failed
 from act_ci.git_refs import unsafe_ref_reason
 from act_ci.failed_tests import RunFailuresResponse, build_run_failures
 from act_ci.failures_cache import RunFailuresCache
@@ -1295,7 +1295,12 @@ class CiService:
 
         return ram_mb, ram_src, cpus, cpu_src
 
-    def _queued_wait_reasons(self, principal: Principal | None = None) -> dict[str, str]:
+    def _queued_wait_reasons(
+        self,
+        principal: Principal | None = None,
+        *,
+        overflow_block_reasons_out: dict[str, overflow_budget.QueueBlockReason] | None = None,
+    ) -> dict[str, str]:
         if self.get_healthy_slots is not None:
             healthy_slots = self.get_healthy_slots()
         else:
@@ -1308,6 +1313,7 @@ class CiService:
             else None
         )
         redact_private = principal is not None and principal.role not in ("admin", "operator")
+        is_admin = principal is not None and principal.role == "admin"
         if self.queue_control.draining:
             return self._drain_wait_reasons()
         return self.db.explain_queued_runs(
@@ -1320,6 +1326,12 @@ class CiService:
             live_available_ram_mb=live_ram,
             allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
             redact_private_blockers=redact_private,
+            remote=(
+                self.settings.overflow
+                if (is_admin and not self.settings.job_allowed_networks)
+                else None
+            ),
+            overflow_block_reasons_out=overflow_block_reasons_out if is_admin else None,
         )
 
     @staticmethod
@@ -1888,7 +1900,13 @@ class CiService:
             for r in rows
         ]
 
-    def get_run_status(self, principal: Principal, run_id: str) -> RunPublicView:
+    def get_run_status(
+        self,
+        principal: Principal,
+        run_id: str,
+        *,
+        overflow_block_reasons_out: dict[str, overflow_budget.QueueBlockReason] | None = None,
+    ) -> RunPublicView:
         self._require_role(
             principal,
             ("admin", "operator", "viewer"),
@@ -1904,7 +1922,9 @@ class CiService:
         masker = self.build_masker_for_repo(repo_row)
         resources_row = self.db.get_run_resources(row["id"])
         wait_reason = (
-            self._queued_wait_reasons(principal).get(row["id"])
+            self._queued_wait_reasons(
+                principal, overflow_block_reasons_out=overflow_block_reasons_out
+            ).get(row["id"])
             if row["status"] == "queued"
             else None
         )

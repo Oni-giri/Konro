@@ -5,6 +5,7 @@
 - [Setting values](#setting-values)
 - [Python CLI](#python-cli)
 - [Environment variables](#environment-variables)
+- [Overflow provider profiles](#overflow-provider-profiles)
 
 For a new installation, start with the [quickstart](../README.md#quickstart). For a remote server, read [admin access](security.md#who-can-open-the-admin-pages) before opening a port.
 
@@ -41,14 +42,19 @@ Optional settings for standalone Linux and Docker Compose installations. Leave t
 | `KONRO_JOB_ALLOWED_NETWORKS` | unset | Private IP addresses or networks that **every** repository's jobs may reach, separated by commas, such as `192.168.1.20, 10.0.5.0/24`. See [What jobs can reach on the network](security.md#what-jobs-can-reach-on-the-network). |
 | `KONRO_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
 | `KONRO_CONCURRENT_JOBS` | `1` | How many jobs of one run `act` runs at the same time. Each extra job needs its own RAM, so measure first: see [Parallel jobs](queue.md#parallel-jobs). |
-| `KONRO_OVERFLOW_PROVIDER` | unset | Set to `daytona` to enable [rented machines](queue.md#rented-machines). Each repository also needs to opt in. |
-| `KONRO_OVERFLOW_API_KEY` | unset | Daytona project key for the server. Inject through the server environment. |
-| `KONRO_OVERFLOW_IMAGE` | unset | Trusted Docker-in-Docker image name or ID already registered on Daytona. Omit to pull `docker:27-dind` automatically. |
-| `KONRO_OVERFLOW_CPUS` | `4` | vCPUs per machine. |
-| `KONRO_OVERFLOW_RAM_MB` | `8192` | Memory in MiB per machine. |
-| `KONRO_OVERFLOW_MAX_MACHINES` | `2` | Maximum number of rented machines running at once. |
-| `KONRO_OVERFLOW_AFTER_SECONDS` | `120` | Minimum time in the queue before a run can use a rented machine. |
-| `KONRO_OVERFLOW_MAX_HOURS` | `100` | Machine hours per UTC calendar month. Set to `0` to pause rentals. |
+| `KONRO_OVERFLOW_PROVIDER` | unset | Set to `daytona` for single-provider [rented machines](queue.md#rented-machines). Leave unset when using `KONRO_OVERFLOW_PROVIDERS`. Each repository also needs to opt in. |
+| `KONRO_OVERFLOW_API_KEY` | unset | Daytona project key for single-provider overflow. Inject through the server environment. Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
+| `KONRO_OVERFLOW_IMAGE` | unset | Trusted Docker-in-Docker image name or ID already registered on Daytona in single-provider mode. Omit to pull `docker:27-dind` automatically. Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
+| `KONRO_OVERFLOW_CPUS` | `4` | vCPUs per machine in single-provider mode. Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
+| `KONRO_OVERFLOW_RAM_MB` | `8192` | Memory in MiB per machine in single-provider mode. Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
+| `KONRO_OVERFLOW_MAX_MACHINES` | `2` | Maximum rented machines running at once across the server in both single-provider and multi-profile modes. Set to `0` to pause new rentals. |
+| `KONRO_OVERFLOW_AFTER_SECONDS` | `120` | Minimum time in the queue before a run can use a rented machine in either mode. |
+| `KONRO_OVERFLOW_MAX_HOURS` | `100` | Server-wide machine hours per UTC calendar month in both single-provider and multi-profile modes. Set to `0` to pause new rentals. |
+| `KONRO_OVERFLOW_MAX_USD` | unset | Optional server-wide monthly USD estimate cap per UTC calendar month in either mode. Requires a positive hourly rate on every configured provider in scope. Set to `0` to pause new rentals. |
+| `KONRO_OVERFLOW_USD_PER_HOUR` | unset | Optional operator-supplied USD per machine hour in single-provider mode (positive decimal, up to 6 decimal places). Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
+| `KONRO_OVERFLOW_USD_PER_START` | unset | Optional fixed USD charge per machine start in single-provider mode (non-negative decimal, up to 6 decimal places). Requires `KONRO_OVERFLOW_USD_PER_HOUR` and cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
+| `KONRO_OVERFLOW_PROVIDERS` | unset | Ordered JSON array of named overflow provider profiles for multi-profile overflow. Each profile sets `id`, `adapter`, `cpus`, `ram_mb`, `repos`, and optional `image`, `max_machines`, `max_hours`, `max_usd`, `usd_per_hour`, and `usd_per_start`. Cannot be combined with `KONRO_OVERFLOW_PROVIDER`. See [Overflow provider profiles](#overflow-provider-profiles). |
+| `KONRO_OVERFLOW_API_KEYS` | unset | JSON object mapping each profile ID in `KONRO_OVERFLOW_PROVIDERS` to its provider API key. Inject through the server environment, separate from the profile list. Cannot be combined with `KONRO_OVERFLOW_PROVIDER`. |
 | `KONRO_PRUNE_UNTIL` | `168h` | How long an image can go unused before image cleanup (every 6 hours) deletes it from a slot's Docker. An image counts as used when a run creates a container from it, so an image used at least once a week is never deleted. An image no run has used yet counts from when Konro first saw it. Images in use are never deleted. Unused build cache older than this is also deleted. |
 | `KONRO_RAM_BUDGET_MB` | `6144` in `docker-compose.multi.yml` / unset | RAM in MB that all running runs may share. Set it together with `KONRO_CPU_BUDGET` to enforce [RAM and CPU limits](queue.md#ram-and-cpu-limits). |
 | `KONRO_CPU_BUDGET` | `4` in `docker-compose.multi.yml` / unset | CPU cores that all running runs may share. |
@@ -79,3 +85,45 @@ The three Compose files pass every setting above to Konro, under either name, ex
 Compose itself also reads `KONRO_LISTEN_HOST` (default `127.0.0.1`) and `KONRO_LISTEN_PORT` (default `8755`) for the address it publishes, and `docker-compose.vps.yml` and `docker-compose.multi.yml` read `KONRO_IMAGE` for the image to run. See [how Compose combines the two names](vps.md#how-compose-combines-the-two-setting-names).
 
 On Linux with glibc (as in the image), Konro fixes glibc's `malloc` mmap and trim thresholds at 128 KiB when it starts, so memory freed after reading large logs goes back to the system. `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` or those `GLIBC_TUNABLES`, if set, are kept instead.
+
+## Overflow provider profiles
+
+Overflow stays off until you set either `KONRO_OVERFLOW_PROVIDER=daytona` (single-provider mode, using the stable profile ID `daytona`) or `KONRO_OVERFLOW_PROVIDERS` (ordered multi-profile mode). When both are unset, Konro ignores leftover overflow variables and runs locally only. Mixing single-provider settings (`KONRO_OVERFLOW_PROVIDER`, `KONRO_OVERFLOW_API_KEY`, `KONRO_OVERFLOW_IMAGE`, `KONRO_OVERFLOW_CPUS`, `KONRO_OVERFLOW_RAM_MB`, `KONRO_OVERFLOW_USD_PER_HOUR`, `KONRO_OVERFLOW_USD_PER_START`) with `KONRO_OVERFLOW_PROVIDERS` or `KONRO_OVERFLOW_API_KEYS` fails startup.
+
+Both modes keep the same server-wide defaults unless you override them (`KONRO_OVERFLOW_MAX_MACHINES=2`, `KONRO_OVERFLOW_MAX_HOURS=100` per UTC calendar month, `KONRO_OVERFLOW_AFTER_SECONDS=120`, and `KONRO_OVERFLOW_MAX_USD` unset). Adding a profile with a higher `max_machines` or `max_hours` never raises the server-wide caps automatically. Raise `KONRO_OVERFLOW_MAX_MACHINES` or `KONRO_OVERFLOW_MAX_HOURS` explicitly when you want higher combined capacity.
+
+Omitting an optional cap (`KONRO_OVERFLOW_MAX_USD`, or a profile's `max_machines`, `max_hours`, or `max_usd`) leaves that scope unlimited within the remaining guards. Setting `0` on any cap stops new reservations in that scope while leaving running jobs and cleanup active. Monetary rates use operator-supplied whole-machine decimals (`usd_per_hour` positive, optional `usd_per_start` non-negative, up to 6 decimal places). Any `max_usd` cap requires a positive `usd_per_hour` for every provider in that scope.
+
+Each profile `id` must be unique and match `^[a-z0-9][a-z0-9_-]{0,63}$`. Treat the ID as the permanent identity of one trusted destination and its accounting history. Every profile also requires an explicit `repos` list so adding a backup never expands an existing repository opt-in silently. List opted-in repository names, `["*"]` for all opted-in repositories, or `[]` to stop new assignments while keeping cleanup active.
+
+The non-secret example below defines two ordered Daytona profiles with fictional rates and explicit repository allowlists. Place the compact JSON string in `KONRO_OVERFLOW_PROVIDERS`, and pair it with a combined server cap such as `KONRO_OVERFLOW_MAX_USD=60.00` when capping total spend across profiles.
+
+```json
+[
+  {
+    "id": "daytona-primary",
+    "adapter": "daytona",
+    "cpus": 4,
+    "ram_mb": 8192,
+    "max_machines": 2,
+    "max_hours": 60,
+    "max_usd": "20.00",
+    "usd_per_hour": "0.40",
+    "usd_per_start": "0.02",
+    "repos": ["alpha", "beta"]
+  },
+  {
+    "id": "daytona-backup",
+    "adapter": "daytona",
+    "cpus": 8,
+    "ram_mb": 16384,
+    "max_usd": "50.00",
+    "usd_per_hour": "0.80",
+    "repos": ["alpha"]
+  }
+]
+```
+
+Keep provider keys out of `KONRO_OVERFLOW_PROVIDERS` and version control. Pass a JSON object through `KONRO_OVERFLOW_API_KEYS` in the server environment or secret manager mapping each configured profile ID to its key. Konro rejects missing keys, unknown profile IDs, duplicate JSON keys, and credential fields inside `KONRO_OVERFLOW_PROVIDERS` without echoing raw values or IDs in error messages.
+
+Overflow settings follow the same environment alias and Compose fallback rules described in [Setting values](#setting-values). See [Rented machines](queue.md#rented-machines) for scheduling order, budget calculations, pause controls, and profile rotation or retirement.

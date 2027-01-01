@@ -1,0 +1,250 @@
+/* Overflow rental budgets section on the Impact page. Bundled lazily with Impact. */
+
+.act-ov-section {
+  scroll-margin-top: 16px;
+}
+
+.act-ov-head {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.act-ov-head-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.act-ov-marks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.act-ov-period {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 16px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.act-ov-inline-mono {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.act-ov-status-note {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.act-ov-tile,
+.act-ov-meter {
+  min-width: 0;
+}
+
+.act-ov-meter {
+  background: var(--surface-sunken);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.act-ov-meter-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.act-ov-val {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.act-ov-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.act-ov-bar {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: var(--radius-bar);
+  background: var(--ratio-track);
+  overflow: hidden;
+}
+
+.act-ov-bar::-webkit-progress-bar {
+  background: var(--ratio-track);
+  border-radius: var(--radius-bar);
+}
+
+.act-ov-bar::-webkit-progress-value {
+  background: var(--ratio-pass);
+  border-radius: var(--radius-bar);
+}
+
+.act-ov-bar::-moz-progress-bar {
+  background: var(--ratio-pass);
+  border-radius: var(--radius-bar);
+}
+
+.act-ov-bar-warn50::-webkit-progress-value {
+  background: var(--status-review);
+}
+
+.act-ov-bar-warn50::-moz-progress-bar {
+  background: var(--status-review);
+}
+
+.act-ov-bar-warn80::-webkit-progress-value {
+  background: var(--text-warning);
+}
+
+.act-ov-bar-warn80::-moz-progress-bar {
+  background: var(--text-warning);
+}
+
+.act-ov-bar-exhausted::-webkit-progress-value {
+  background: var(--ratio-fail);
+}
+
+.act-ov-bar-exhausted::-moz-progress-bar {
+  background: var(--ratio-fail);
+}
+
+.act-ov-pct {
+  font-variant-numeric: tabular-nums;
+}
+
+.act-ov-dl {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.act-ov-dl dt {
+  color: var(--ink-subtle);
+}
+
+.act-ov-dl dd {
+  margin: 0;
+  text-align: right;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.act-ov-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.act-ov-subhead {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.act-ov-profiles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.act-ov-profile {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.act-ov-profile-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.act-ov-profile-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.act-ov-pri {
+  font-size: 12px;
+  color: var(--ink-subtle);
+  flex: none;
+}
+
+.act-ov-id {
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.act-ov-rate {
+  font-size: 12px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.act-ov-profile-end {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-left: auto;
+}
+
+.act-ov-profile-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 639px) {
+  .act-ov-profile-end {
+    margin-left: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+}

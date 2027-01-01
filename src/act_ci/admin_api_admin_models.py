@@ -13,6 +13,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from act_ci.github_integration import MAX_WEBHOOK_SECRET_LEN
+from act_ci.overflow_budget import BlockReason as OverflowBlockReason
+from act_ci.overflow_budget import ThresholdState as OverflowThresholdState
 
 TokenRole = Literal["operator", "viewer"]
 # How the Activity page shows a result: allowed (ok, noop...), blocked (denied, unauthorized...)
@@ -274,3 +276,115 @@ class AdminImpactSettings(_Body):
         default=None, max_length=64, description="Dollars per minute as typed; blank turns it off."
     )
     repo_ids: list[StrictInt] | None = Field(default=None, max_length=10_000)
+
+
+# ---- Overflow monthly budgets ----
+
+
+class AdminOverflowHoursMeter(BaseModel):
+    """Monthly machine-hour usage and allowance in hours."""
+
+    limit_hours: float | None = Field(
+        allow_inf_nan=False,
+        description="Configured monthly machine-hour limit in hours, or null when unlimited.",
+    )
+    settled_hours: float = Field(allow_inf_nan=False)
+    held_hours: float = Field(allow_inf_nan=False)
+    total_hours: float = Field(allow_inf_nan=False)
+    remaining_hours: float | None = Field(allow_inf_nan=False)
+    projected_month_end_hours: float | None = Field(allow_inf_nan=False)
+    percent_used: float | None = Field(allow_inf_nan=False)
+    threshold_state: OverflowThresholdState
+
+
+class AdminOverflowUsdMeter(BaseModel):
+    """Monthly estimated USD usage and allowance in integer microdollars."""
+
+    limit_usd_micros: int | None = Field(
+        description="Configured monthly estimated USD cap in microdollars (1 USD equals 1,000,000), or null when unlimited."
+    )
+    settled_usd_micros: int
+    held_usd_micros: int
+    total_usd_micros: int
+    remaining_usd_micros: int | None
+    projected_month_end_usd_micros: int | None
+    percent_used: float | None = Field(allow_inf_nan=False)
+    threshold_state: OverflowThresholdState
+    has_unknown_cost: bool
+
+
+class AdminOverflowServer(BaseModel):
+    """Server-wide overflow allowance, holds and pause state for the current UTC month."""
+
+    after_seconds: int
+    has_quote: bool
+    paused: bool
+    max_machines: int | None
+    active_machines: int
+    available_machines: int | None
+    has_active_hold: bool
+    pending_requested_leases: int
+    unknown_cost_leases: int
+    unknown_cost_hours: float = Field(allow_inf_nan=False)
+    hours: AdminOverflowHoursMeter
+    usd: AdminOverflowUsdMeter
+    can_accept_new: bool
+    block_reason: OverflowBlockReason | None
+
+
+class AdminOverflowProfile(BaseModel):
+    """Safe current-month budget and status summary for one configured overflow profile."""
+
+    id: str
+    adapter: str
+    priority: int
+    has_quote: bool
+    usd_per_hour_micros: int | None
+    usd_per_start_micros: int | None
+    paused: bool
+    effectively_paused: bool
+    max_machines: int | None
+    active_machines: int
+    available_machines: int | None
+    has_active_hold: bool
+    pending_requested_leases: int
+    unknown_cost_leases: int
+    unknown_cost_hours: float = Field(allow_inf_nan=False)
+    hours: AdminOverflowHoursMeter
+    usd: AdminOverflowUsdMeter
+    can_accept_new: bool
+    block_reason: OverflowBlockReason | None
+
+
+class AdminOverflowHistoricalProfile(BaseModel):
+    """Current-month usage attributed to a profile that is no longer configured."""
+
+    profile_id: str
+    active_machines: int
+    settled_hours: float = Field(allow_inf_nan=False)
+    held_hours: float = Field(allow_inf_nan=False)
+    total_hours: float = Field(allow_inf_nan=False)
+    settled_usd_micros: int
+    held_usd_micros: int
+    total_usd_micros: int
+    pending_requested_leases: int
+    unknown_cost_leases: int
+    unknown_cost_hours: float = Field(allow_inf_nan=False)
+
+
+class AdminOverflowBudgets(BaseModel):
+    """Current UTC month overflow rental budgets for the server and each provider profile."""
+
+    enabled: bool
+    period_start: str
+    next_reset: str
+    as_of: str
+    server: AdminOverflowServer | None
+    profiles: list[AdminOverflowProfile]
+    removed_profiles: list[AdminOverflowHistoricalProfile]
+
+
+class AdminOverflowPause(_Body):
+    """Explicit desired pause state for overflow rentals."""
+
+    paused: StrictBool

@@ -1,5 +1,5 @@
-// Refresh run details every 1.5 s while active, then every 15 s if a rental is still open.
-// Only fetch the logs of visible steps that may have changed.
+// Refresh run details every 1.5 s while active, every 15 s if a rental is open, or every 30 s
+// during a bounded window after an absence-inferred settlement. Only fetch visible step logs.
 
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { useParams } from "react-router";
@@ -125,7 +125,13 @@ function RunDetailsPage({ runId }: { runId: string }) {
           )
         ) : (
           <>
-            {isActive(details.run.status) ? <StopBar run={details.run} /> : null}
+            {isActive(details.run.status) ? (
+              <StopBar
+                run={details.run}
+                overflow={details.overflow}
+                overflowBlockReason={details.overflow_block_reason}
+              />
+            ) : null}
             <RunError run={details.run} />
             {details.run.reused ? <ReusedCard run={details.run} /> : null}
             {details.run.partial ? <PartialCard run={details.run} /> : null}
@@ -136,7 +142,7 @@ function RunDetailsPage({ runId }: { runId: string }) {
             {view === "steps" ? (
               <div className="act-col">
                 <StepsView details={details} open={open} onToggle={toggle} logs={logs} />
-                <SlotLifecycle run={details.run} />
+                <SlotLifecycle run={details.run} overflow={details.overflow} />
               </div>
             ) : null}
             <ContainersCard run={details.run} />
@@ -144,7 +150,13 @@ function RunDetailsPage({ runId }: { runId: string }) {
           </>
         )}
       </div>
-      {details ? <RunRail run={details.run} /> : null}
+      {details ? (
+        <RunRail
+          run={details.run}
+          overflow={details.overflow}
+          overflowBlockReason={details.overflow_block_reason}
+        />
+      ) : null}
     </div>
   );
 }

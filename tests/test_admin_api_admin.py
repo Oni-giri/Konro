@@ -57,7 +57,7 @@ def _routes() -> list[tuple[str, str]]:
     for route in admin_pages_router.routes:
         assert isinstance(route, APIRoute)
         url = route.path.replace("{token_id}", "1").replace("{repo_id}", "1")
-        url = url.replace("{commit_id}", "1")
+        url = url.replace("{commit_id}", "1").replace("{profile_id}", "primary")
         out += [(m, url) for m in route.methods]
     return out
 
@@ -77,6 +77,9 @@ def test_the_routes_are_the_planned_ones() -> None:
         ("POST", "/admin/api/github/commits/1/approve"),
         ("GET", "/admin/api/impact"),
         ("PUT", "/admin/api/impact/settings"),
+        ("GET", "/admin/api/overflow"),
+        ("PUT", "/admin/api/overflow/pause"),
+        ("PUT", "/admin/api/overflow/profiles/primary/pause"),
     ])
 
 
@@ -122,7 +125,7 @@ def test_changes_need_the_csrf_token_and_this_site(api: TestClient) -> None:
 def _all_gets(api: TestClient) -> str:
     """Every GET response of /admin/api, as one text."""
     urls = ["/admin/api/session", "/admin/api/shell", "/admin/api/tokens", "/admin/api/activity",
-            "/admin/api/backup", "/admin/api/github", "/admin/api/impact"]
+            "/admin/api/backup", "/admin/api/github", "/admin/api/impact", "/admin/api/overflow"]
     texts = []
     for url in urls:
         resp = api.get(url)

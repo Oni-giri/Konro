@@ -574,3 +574,147 @@ def test_the_documented_defaults_are_the_codes(monkeypatch):
             wrong[name] = (documented, "differs from the code's default")
         monkeypatch.delenv(name)
     assert wrong == {}, "the table's Default column and the code disagree"
+
+
+def compose_interpolate(value: str, host_env: dict[str, str]) -> str:
+    """Resolve Compose `${VAR:-fallback}` expressions against a simulated host environment."""
+    out: list[str] = []
+    i = 0
+    while i < len(value):
+        if value[i : i + 2] == "${":
+            depth, j = 1, i + 2
+            while j < len(value) and depth > 0:
+                if value[j : j + 2] == "${":
+                    depth += 1
+                    j += 2
+                elif value[j] == "}":
+                    depth -= 1
+                    j += 1
+                else:
+                    j += 1
+            name, sep, fallback = value[i + 2 : j - 1].partition(":-")
+            assert sep == ":-" and re.fullmatch(r"[A-Z0-9_]+", name), f"unexpected {value!r}"
+            resolved = host_env.get(name, "")
+            out.append(resolved if resolved else compose_interpolate(fallback, host_env))
+            i = j
+        else:
+            out.append(value[i])
+            i += 1
+    return "".join(out)
+
+
+def _apply_compose_env(
+    compose_file: str, host_env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    for key in list(os.environ):
+        if key.startswith(("KONRO_", "ACT_CI_")):
+            monkeypatch.delenv(key)
+    for key, expr in web_environment(compose_file).items():
+        monkeypatch.setenv(key, compose_interpolate(expr, host_env))
+
+
+def _doc_overflow_profiles_sample() -> str:
+    text = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+    section = text.split("## Overflow provider profiles", 1)[1]
+    match = re.search(r"```json\n(.*?)\n```", section, re.DOTALL)
+    assert match is not None, "docs/configuration.md must include a JSON example under Overflow provider profiles"
+    return match.group(1)
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_compose_overflow_multi_profile_and_alias_precedence(compose_file, monkeypatch):
+    import json
+
+    secret_a = "SYNTHETIC_COMPOSE_KEY_ALPHA_01"
+    secret_b = "SYNTHETIC_COMPOSE_KEY_BETA_02"
+    providers = [
+        {
+            "id": "primary",
+            "adapter": "daytona",
+            "cpus": 4,
+            "ram_mb": 8192,
+            "max_machines": 8,
+            "max_usd": "20.00",
+            "usd_per_hour": "0.40",
+            "usd_per_start": "0.02",
+            "repos": ["alpha", "beta"],
+        },
+        {
+            "id": "backup",
+            "adapter": "daytona",
+            "cpus": 8,
+            "ram_mb": 16384,
+            "max_usd": "50.00",
+            "usd_per_hour": "0.80",
+            "repos": ["alpha"],
+        },
+    ]
+    keys = {"primary": secret_a, "backup": secret_b}
+
+    # ACT_CI_* aliases work through Compose and retain the safe 2-slot / 100h server defaults.
+    host_env = {
+        "ACT_CI_OVERFLOW_PROVIDERS": json.dumps(providers),
+        "ACT_CI_OVERFLOW_API_KEYS": json.dumps(keys),
+        "ACT_CI_OVERFLOW_MAX_USD": "60",
+        "ACT_CI_OVERFLOW_MAX_HOURS": "50",
+        "KONRO_OVERFLOW_MAX_HOURS": "",  # empty falls through to ACT_CI_ in Compose
+    }
+    _apply_compose_env(compose_file, host_env, monkeypatch)
+    cfg = load_settings().overflow
+    assert cfg is not None and cfg.is_multi_profile
+    assert [p.id for p in cfg.effective_profiles] == ["primary", "backup"]
+    assert cfg.max_machines == 2 and cfg.slot_limit == 2
+    assert cfg.max_hours == 50.0
+    assert cfg.max_usd_micros == 60_000_000
+    assert cfg.after_seconds == 120
+    assert cfg.effective_profiles[1].max_machines is None
+    assert cfg.effective_profiles[1].max_hours is None
+    assert secret_a not in repr(cfg) and secret_b not in repr(cfg)
+
+    # Explicit KONRO_* overrides ACT_CI_* (including 0 pausing a scope).
+    override_env = host_env | {
+        "KONRO_OVERFLOW_MAX_MACHINES": "4",
+        "KONRO_OVERFLOW_MAX_HOURS": "0",
+        "KONRO_OVERFLOW_MAX_USD": "0",
+    }
+    _apply_compose_env(compose_file, override_env, monkeypatch)
+    overridden = load_settings().overflow
+    assert overridden is not None
+    assert overridden.max_machines == 4 and overridden.slot_limit == 4
+    assert overridden.max_hours == 0.0
+    assert overridden.max_usd_micros == 0
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_docs_overflow_profile_example_loads_through_compose(compose_file, monkeypatch):
+    import json
+
+    sample_json = _doc_overflow_profiles_sample()
+    parsed = json.loads(sample_json)
+    assert isinstance(parsed, list) and len(parsed) == 2
+    assert all("api_key" not in item for item in parsed)
+    ids = [item["id"] for item in parsed]
+    keys = {pid: f"SYNTHETIC_DOC_KEY_{idx}" for idx, pid in enumerate(ids)}
+
+    _apply_compose_env(
+        compose_file,
+        {
+            "KONRO_OVERFLOW_PROVIDERS": sample_json,
+            "KONRO_OVERFLOW_API_KEYS": json.dumps(keys),
+            "KONRO_OVERFLOW_MAX_USD": "60.00",
+        },
+        monkeypatch,
+    )
+    cfg = load_settings().overflow
+    assert cfg is not None and cfg.is_multi_profile
+    assert [p.id for p in cfg.effective_profiles] == ids
+    assert cfg.max_machines == 2 and cfg.slot_limit == 2
+    assert cfg.max_hours == 100.0
+    assert cfg.after_seconds == 120
+    assert cfg.max_usd_micros == 60_000_000
+    assert cfg.effective_profiles[0].allows_repo("alpha")
+    assert not cfg.effective_profiles[1].allows_repo("beta")
+    for secret in keys.values():
+        assert secret not in repr(cfg)

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from act_ci import overflow
+from act_ci import overflow_budget, overflow_config
 from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
 
 logger = logging.getLogger("act_ci.db")
@@ -508,7 +508,9 @@ class Database:
         return conn
 
     @contextmanager
-    def connection(self, write: bool = False) -> Iterator[sqlite3.Connection]:
+    def connection(
+        self, write: bool = False, *, snapshot: bool = False
+    ) -> Iterator[sqlite3.Connection]:
         if write:
             with self._write_lock:
                 conn = self._connect()
@@ -527,15 +529,22 @@ class Database:
         else:
             conn = self._connect()
             try:
+                if snapshot:
+                    conn.execute("BEGIN DEFERRED;")
                 yield conn
             finally:
+                if snapshot and conn.in_transaction:
+                    try:
+                        conn.execute("ROLLBACK;")
+                    except sqlite3.Error:
+                        pass
                 conn.close()
 
     def _migrate(self) -> None:
         with self._write_lock:
             conn = self._connect()
             try:
-                conn.executescript(SCHEMA_SQL + overflow.SCHEMA)
+                conn.executescript(SCHEMA_SQL + overflow_budget.SCHEMA)
                 now = utc_now_iso()
                 cur1 = conn.execute(
                     "SELECT 1 FROM schema_migrations WHERE version = 1"
@@ -1087,6 +1096,7 @@ class Database:
                             conn.execute("ALTER TABLE repos ADD COLUMN allow_overflow INTEGER NOT NULL "
                                          "DEFAULT 0 CHECK (allow_overflow IN (0, 1))")
                         conn.execute("INSERT INTO schema_migrations VALUES (24, ?)", (now,))
+                overflow_budget.migrate_overflow_budgets(conn, now)
             finally:
                 conn.close()
 
@@ -1953,17 +1963,17 @@ class Database:
         live_available_ram_mb: int | None = None,
         allow_dind_jobs_enabled: bool = False,
         now_dt: datetime | None = None,
-        remote: overflow.Overflow | None = None,
+        remote: overflow_config.Overflow | None = None,
     ) -> dict[str, Any] | None:
         """Atomically pick the next runnable queued run and reserve its slot & budget."""
-        now_obj = self._normalize_utc_dt(now_dt)
-        now = now_obj.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         budgets_enabled = remote is None and ram_budget_mb is not None and cpu_budget is not None
         healthy_list = list(healthy_slots)
         if not healthy_list:
             return None
 
         with self.connection(write=True) as conn:
+            now_obj = self._normalize_utc_dt(now_dt)
+            now = now_obj.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             active_rows = conn.execute(
                 """
                 SELECT run_id, slot_id, requested_ram_mb, requested_cpus, allow_dind
@@ -1981,10 +1991,6 @@ class Database:
             active_rows = [] if remote else [
                 r for r in active_rows if not str(r["slot_id"]).startswith("overflow-")
             ]
-            if remote:
-                capacity = overflow.available(conn, remote, now_obj)
-                if not capacity.fits(1):
-                    return None
             # A Docker-enabled run holds the entire server until its cleanup finishes.
             if any(bool(r["allow_dind"]) for r in active_rows):
                 return None
@@ -2004,6 +2010,21 @@ class Database:
             free_ram = (int(ram_budget_mb) - used_ram) if budgets_enabled else None
             free_cpu = (float(cpu_budget) - used_cpu) if budgets_enabled else None
 
+            overflow_cols = (
+                f"""
+                       rp.name AS repo_name,
+                       rp.git_url AS repo_git_url,
+                       rp.timeout_seconds AS repo_timeout_seconds,
+                       rp.allow_overflow AS repo_allow_overflow,
+                       rp.job_allowed_networks AS repo_job_allowed_networks,
+                       rp.runner_build AS repo_runner_build,
+                       EXISTS(SELECT 1 FROM overflow_leases ol WHERE ol.run_id = r.id) AS has_overflow_lease,
+                       CASE WHEN rp.allow_overflow = 1 THEN {overflow_budget.RUN_IS_FORK_SQL} ELSE 0 END AS is_fork,
+                """
+                if remote is not None
+                else ""
+            )
+
             queued_rows = conn.execute(
                 f"""
                 SELECT r.*,
@@ -2013,6 +2034,7 @@ class Database:
                        rr.cpu_limit_source AS rr_cpu_source,
                        rr.allow_dind AS rr_allow_dind,
                        rp.allow_dind AS repo_allow_dind,
+                       {overflow_cols}
                        {QUEUE_RULE_COLUMNS_SQL}
                 FROM runs r
                 LEFT JOIN run_resources rr ON rr.run_id = r.id
@@ -2022,6 +2044,8 @@ class Database:
                 ORDER BY r.created_at ASC, r.rowid ASC
                 """
             ).fetchall()
+            if not queued_rows:
+                return None
             queued_rows = order_queued_runs(
                 queued_rows, now=now_obj, parse_ts=self._parse_iso_dt
             )
@@ -2030,6 +2054,8 @@ class Database:
                     "SELECT repo_id, token_id FROM runs WHERE status = 'running'"
                 ).fetchall()
             )
+            admission: overflow_budget.AdmissionContext | None = None
+            viable_profiles: tuple[overflow_config.OverflowProfile, ...] = ()
 
             for row in queued_rows:
                 run_id = row["id"]
@@ -2050,20 +2076,41 @@ class Database:
                     # and don't save space for it.
                     continue
 
+                chosen_profile: overflow_config.OverflowProfile | None = None
                 if remote:
                     created = self._parse_iso_dt(row["created_at"])
-                    if not created or (now_obj - created).total_seconds() < remote.after_seconds:
+                    if (
+                        not created
+                        or (now_obj - created).total_seconds() < remote.after_seconds
+                        or not bool(row["repo_allow_overflow"])
+                        or row["repo_job_allowed_networks"] != ""
+                        or row["repo_runner_build"] != "off"
+                        or bool(row["has_overflow_lease"])
+                        or bool(row["is_fork"])
+                        or overflow_config.origin_has_embedded_credentials(row["repo_git_url"])
+                    ):
                         continue
-                    repo = conn.execute(
-                        """SELECT timeout_seconds FROM repos WHERE id = ? AND allow_overflow
-                           AND job_allowed_networks = '' AND runner_build = 'off'
-                           AND NOT EXISTS (SELECT 1 FROM overflow_leases WHERE run_id = ?)
-                           AND NOT EXISTS (SELECT 1 FROM github_pr_commits WHERE run_id = ? AND is_fork)""",
-                        (row["repo_id"], run_id, run_id),
-                    ).fetchone()
-                    if not repo:
-                        continue
-                    if not capacity.fits(repo["timeout_seconds"]):
+                    # Build admission lazily on the first eligible remote candidate so idle or
+                    # local-only ticks never aggregate the monthly ledger.
+                    if admission is None:
+                        admission = overflow_budget.AdmissionContext(conn, remote, now_obj)
+                        if admission.global_preflight_block() is not None:
+                            return None
+                        viable_profiles = tuple(
+                            p
+                            for p in remote.effective_profiles
+                            if admission.profile_preflight_block(p) is None
+                        )
+                        if not viable_profiles:
+                            return None
+                    chosen_profile, _ = admission.select_profile(
+                        repo_name=str(row["repo_name"]),
+                        timeout_seconds=int(row["repo_timeout_seconds"]),
+                        req_ram_mb=int(row["rr_ram_mb"]) if row["rr_ram_mb"] is not None else None,
+                        req_cpus=float(row["rr_cpus"]) if row["rr_cpus"] is not None else None,
+                        candidates=viable_profiles,
+                    )
+                    if chosen_profile is None:
                         continue
 
                 req_ram = (
@@ -2101,13 +2148,6 @@ class Database:
                 if budgets_enabled and live_available_ram_mb is not None:
                     fits_live_ram = req_ram <= live_available_ram_mb
 
-                # Resource resolution already includes the server defaults
-                # when budgets are enabled. A NULL request has no lower bound.
-                if remote and (
-                    (row["rr_ram_mb"] is not None and req_ram > remote.ram_mb)
-                    or (row["rr_cpus"] is not None and req_cpu > remote.cpus)
-                ):
-                    continue
                 if fits_dind and fits_budget and fits_live_ram:
                     chosen_slot = free_slots[0]
                     cur = conn.execute(
@@ -2149,7 +2189,14 @@ class Database:
                         ),
                     )
                     if remote:
-                        overflow.reserve(conn, run_id, now_obj, repo["timeout_seconds"])
+                        assert chosen_profile is not None
+                        overflow_budget.reserve(
+                            conn,
+                            run_id,
+                            now_obj,
+                            int(row["repo_timeout_seconds"]),
+                            profile=chosen_profile,
+                        )
                     updated = conn.execute(
                         "SELECT * FROM runs WHERE id = ?", (run_id,)
                     ).fetchone()
@@ -2157,7 +2204,9 @@ class Database:
                         result = dict(updated)
                         result["assigned_slot"] = chosen_slot
                         if remote:
-                            result["overflow_timeout_seconds"] = repo["timeout_seconds"]
+                            assert chosen_profile is not None
+                            result["overflow_timeout_seconds"] = int(row["repo_timeout_seconds"])
+                            result["overflow_profile_id"] = chosen_profile.id
                         result["requested_ram_mb"] = req_ram if budgets_enabled else row["rr_ram_mb"]
                         result["requested_cpus"] = req_cpu if budgets_enabled else row["rr_cpus"]
                         result["allow_dind"] = 1 if run_is_dind else 0
@@ -2204,6 +2253,30 @@ class Database:
             conn.execute("DELETE FROM run_steps WHERE run_id = ?", (run_id,))
             conn.execute("DELETE FROM run_log_sizes WHERE run_id = ?", (run_id,))
             return True
+
+    def get_overflow_pauses(self) -> tuple[bool, frozenset[str]]:
+        """Return durable (global_paused, paused_profile_ids) state."""
+        with self.connection(write=False) as conn:
+            return overflow_budget.get_overflow_pauses(conn)
+
+    def is_overflow_paused(self, profile_id: str | None = None) -> bool:
+        """Return whether global overflow or a specific profile is paused."""
+        with self.connection(write=False) as conn:
+            return overflow_budget.is_overflow_paused(conn, profile_id)
+
+    def set_overflow_paused(
+        self,
+        *,
+        paused: bool,
+        profile_id: str | None = None,
+        now_dt: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Persistently pause or resume all overflow or a single profile."""
+        with self.connection(write=True) as conn:
+            now_obj = self._normalize_utc_dt(now_dt)
+            return overflow_budget.set_overflow_paused(
+                conn, paused=paused, profile_id=profile_id, now=now_obj
+            )
 
     def release_run_reservation(self, run_id: str) -> None:
         """Release a run's slot & resource reservation after cleanup succeeds."""
@@ -2275,13 +2348,30 @@ class Database:
         allow_dind_jobs_enabled: bool = False,
         now_dt: datetime | None = None,
         redact_private_blockers: bool = False,
+        remote: overflow_config.Overflow | None = None,
+        overflow_block_reasons_out: dict[str, overflow_budget.QueueBlockReason] | None = None,
     ) -> dict[str, str]:
         """Compute human-readable waiting reasons for all currently queued runs."""
         now_obj = self._normalize_utc_dt(now_dt)
         budgets_enabled = ram_budget_mb is not None and cpu_budget is not None
         healthy_list = list(healthy_slots)
 
-        with self.connection(write=False) as conn:
+        overflow_cols = (
+            f"""
+                       rp.name AS repo_name,
+                       rp.git_url AS repo_git_url,
+                       rp.timeout_seconds AS repo_timeout_seconds,
+                       rp.allow_overflow AS repo_allow_overflow,
+                       rp.job_allowed_networks AS repo_job_allowed_networks,
+                       rp.runner_build AS repo_runner_build,
+                       EXISTS(SELECT 1 FROM overflow_leases ol WHERE ol.run_id = r.id) AS has_overflow_lease,
+                       CASE WHEN rp.allow_overflow = 1 THEN {overflow_budget.RUN_IS_FORK_SQL} ELSE 0 END AS is_fork,
+            """
+            if remote is not None
+            else ""
+        )
+
+        with self.connection(write=False, snapshot=True) as conn:
             active_rows = conn.execute(
                 """
                 SELECT rr.run_id, rr.slot_id, rr.requested_ram_mb, rr.requested_cpus,
@@ -2298,6 +2388,7 @@ class Database:
                        rr.requested_cpus AS rr_cpus,
                        rr.allow_dind AS rr_allow_dind,
                        rp.allow_dind AS repo_allow_dind,
+                       {overflow_cols}
                        {QUEUE_RULE_COLUMNS_SQL}
                 FROM runs r
                 LEFT JOIN run_resources rr ON rr.run_id = r.id
@@ -2307,135 +2398,172 @@ class Database:
                 ORDER BY r.created_at ASC, r.rowid ASC
                 """
             ).fetchall()
+            if not queued_rows:
+                return {}
             limits = ActiveRunLimits(
                 conn.execute(
                     "SELECT repo_id, token_id FROM runs WHERE status = 'running'"
                 ).fetchall()
             )
+            queued_rows = order_queued_runs(
+                queued_rows, now=now_obj, parse_ts=self._parse_iso_dt
+            )
 
-        if not queued_rows:
-            return {}
-        queued_rows = order_queued_runs(
-            queued_rows, now=now_obj, parse_ts=self._parse_iso_dt
-        )
-
-        busy_slots = {str(r["slot_id"]) for r in active_rows if r["slot_id"]}
-        free_slots = [s for s in healthy_list if s not in busy_slots]
-        dind_holder_row = next((r for r in active_rows if bool(r["allow_dind"])), None)
-        used_ram = sum(
-            int(r["requested_ram_mb"])
-            if r["requested_ram_mb"] is not None
-            else int(default_run_ram_mb)
-            for r in active_rows
-        )
-        used_cpu = sum(
-            float(r["requested_cpus"])
-            if r["requested_cpus"] is not None
-            else float(default_run_cpus)
-            for r in active_rows
-        )
-        free_ram = max(0, int(ram_budget_mb) - used_ram) if budgets_enabled else None
-        free_cpu = max(0.0, float(cpu_budget) - used_cpu) if budgets_enabled else None
-
-        reasons: dict[str, str] = {}
-        saving_for_run_id: str | None = None
-        saving_for_private = False
-        fifo_blocked = False
-
-        for row in queued_rows:
-            run_id = str(row["id"])
-            limit_reason = limits.blocked_reason(row)
-            if limit_reason is not None:
-                reasons[run_id] = limit_reason
-                continue
-            if not free_slots:
-                reasons[run_id] = "No free slot"
-                continue
-            if dind_holder_row is not None:
-                if redact_private_blockers and bool(dind_holder_row["is_private"]):
-                    reasons[run_id] = "Waiting for an active Docker-enabled run to finish"
-                else:
-                    reasons[run_id] = (
-                        f"Waiting for Docker-enabled {dind_holder_row['run_id']} to finish"
-                    )
-                continue
-            if saving_for_run_id is not None:
-                if redact_private_blockers and saving_for_private:
-                    reasons[run_id] = "Space is being saved for an older queued run"
-                else:
-                    reasons[run_id] = f"Space is being saved for {saving_for_run_id}"
-                continue
-            if not budgets_enabled and fifo_blocked:
-                reasons[run_id] = "Waiting for earlier queued runs"
-                continue
-
-            req_ram = (
-                int(row["rr_ram_mb"])
-                if row["rr_ram_mb"] is not None
+            busy_slots = {str(r["slot_id"]) for r in active_rows if r["slot_id"]}
+            free_slots = [s for s in healthy_list if s not in busy_slots]
+            dind_holder_row = next((r for r in active_rows if bool(r["allow_dind"])), None)
+            used_ram = sum(
+                int(r["requested_ram_mb"])
+                if r["requested_ram_mb"] is not None
                 else int(default_run_ram_mb)
+                for r in active_rows
             )
-            req_cpu = (
-                float(row["rr_cpus"])
-                if row["rr_cpus"] is not None
+            used_cpu = sum(
+                float(r["requested_cpus"])
+                if r["requested_cpus"] is not None
                 else float(default_run_cpus)
+                for r in active_rows
             )
-            run_is_dind = (
-                bool(row["rr_allow_dind"]) or bool(row["repo_allow_dind"])
-            ) and allow_dind_jobs_enabled
+            free_ram = max(0, int(ram_budget_mb) - used_ram) if budgets_enabled else None
+            free_cpu = max(0.0, float(cpu_budget) - used_cpu) if budgets_enabled else None
 
-            blocked_reason: str | None = None
-            exceeds_total_budget = False
-            if run_is_dind and len(active_rows) > 0:
-                blocked_reason = (
-                    "Waiting for active runs to finish (Docker-enabled run needs the whole server)"
-                )
-            elif budgets_enabled:
-                assert (
-                    free_ram is not None
-                    and free_cpu is not None
-                    and ram_budget_mb is not None
-                    and cpu_budget is not None
-                )
-                exceeds_total_budget = (
-                    req_ram > int(ram_budget_mb)
-                    or req_cpu > float(cpu_budget) + 1e-9
-                )
-                if req_ram > int(ram_budget_mb):
-                    blocked_reason = (
-                        f"Needs {req_ram} MB RAM (exceeds {int(ram_budget_mb)} MB server budget)"
-                    )
-                elif req_cpu > float(cpu_budget) + 1e-9:
-                    blocked_reason = (
-                        f"Needs {req_cpu:g} CPUs (exceeds {float(cpu_budget):g} CPU server budget)"
-                    )
-                elif req_ram > free_ram:
-                    blocked_reason = f"Needs {req_ram} MB RAM; {free_ram} MB available"
-                elif req_cpu > free_cpu + 1e-9:
-                    shown_free_cpu = round(free_cpu, 2)
-                    blocked_reason = f"Needs {req_cpu:g} CPUs; {shown_free_cpu:g} CPUs available"
-                elif live_available_ram_mb is not None and req_ram > live_available_ram_mb:
-                    blocked_reason = (
-                        f"Waiting for host RAM (needs {req_ram} MB; {live_available_ram_mb} MB free)"
-                    )
+            reasons: dict[str, str] = {}
+            saving_for_run_id: str | None = None
+            saving_for_private = False
+            fifo_blocked = False
+            overflow_admission: overflow_budget.AdmissionContext | None = None
 
-            if blocked_reason is not None:
-                reasons[run_id] = blocked_reason
-                if not budgets_enabled:
-                    fifo_blocked = True
-                elif len(active_rows) > 0 and not exceeds_total_budget:
-                    created_dt = self._parse_iso_dt(row["created_at"])
-                    waited = (
-                        (now_obj - created_dt).total_seconds()
-                        if created_dt is not None
-                        else 0.0
-                    )
-                    if waited >= max_skip_wait_seconds:
-                        saving_for_run_id = run_id
-                        saving_for_private = bool(row["is_private"])
-            else:
-                reasons[run_id] = "Ready to start"
+            def maybe_add_overflow_reason(row: Any, local_reason: str) -> str:
+                nonlocal overflow_admission
+                if (
+                    remote is None
+                    or not bool(row["repo_allow_overflow"])
+                    or row["repo_job_allowed_networks"] != ""
+                    or row["repo_runner_build"] != "off"
+                    or bool(row["has_overflow_lease"])
+                    or bool(row["is_fork"])
+                    or overflow_config.origin_has_embedded_credentials(row["repo_git_url"])
+                ):
+                    return local_reason
+                created = self._parse_iso_dt(row["created_at"])
+                if not created or (now_obj - created).total_seconds() < remote.after_seconds:
+                    return local_reason
+                if overflow_admission is None:
+                    overflow_admission = overflow_budget.AdmissionContext(conn, remote, now_obj)
+                overflow_code, overflow_reason = overflow_budget.explain_run_overflow_block_detail(
+                    conn,
+                    remote,
+                    now=now_obj,
+                    repo_name=str(row["repo_name"]),
+                    timeout_seconds=int(row["repo_timeout_seconds"]),
+                    req_ram_mb=int(row["rr_ram_mb"]) if row["rr_ram_mb"] is not None else None,
+                    req_cpus=float(row["rr_cpus"]) if row["rr_cpus"] is not None else None,
+                    admission=overflow_admission,
+                )
+                if overflow_reason is None:
+                    return "Ready to start on overflow"
+                if overflow_code is not None and overflow_block_reasons_out is not None:
+                    overflow_block_reasons_out[str(row["id"])] = overflow_code
+                return f"{local_reason}. {overflow_reason}"
 
-        return reasons
+            for row in queued_rows:
+                run_id = str(row["id"])
+                limit_reason = limits.blocked_reason(row)
+                if limit_reason is not None:
+                    reasons[run_id] = limit_reason
+                    continue
+                if not free_slots:
+                    reasons[run_id] = maybe_add_overflow_reason(row, "No free slot")
+                    continue
+                if dind_holder_row is not None:
+                    if redact_private_blockers and bool(dind_holder_row["is_private"]):
+                        local_msg = "Waiting for an active Docker-enabled run to finish"
+                    else:
+                        local_msg = (
+                            f"Waiting for Docker-enabled {dind_holder_row['run_id']} to finish"
+                        )
+                    reasons[run_id] = maybe_add_overflow_reason(row, local_msg)
+                    continue
+                if saving_for_run_id is not None:
+                    if redact_private_blockers and saving_for_private:
+                        local_msg = "Space is being saved for an older queued run"
+                    else:
+                        local_msg = f"Space is being saved for {saving_for_run_id}"
+                    reasons[run_id] = maybe_add_overflow_reason(row, local_msg)
+                    continue
+                if not budgets_enabled and fifo_blocked:
+                    reasons[run_id] = maybe_add_overflow_reason(
+                        row, "Waiting for earlier queued runs"
+                    )
+                    continue
+
+                req_ram = (
+                    int(row["rr_ram_mb"])
+                    if row["rr_ram_mb"] is not None
+                    else int(default_run_ram_mb)
+                )
+                req_cpu = (
+                    float(row["rr_cpus"])
+                    if row["rr_cpus"] is not None
+                    else float(default_run_cpus)
+                )
+                run_is_dind = (
+                    bool(row["rr_allow_dind"]) or bool(row["repo_allow_dind"])
+                ) and allow_dind_jobs_enabled
+
+                blocked_reason: str | None = None
+                exceeds_total_budget = False
+                if run_is_dind and len(active_rows) > 0:
+                    blocked_reason = (
+                        "Waiting for active runs to finish (Docker-enabled run needs the whole server)"
+                    )
+                elif budgets_enabled:
+                    assert (
+                        free_ram is not None
+                        and free_cpu is not None
+                        and ram_budget_mb is not None
+                        and cpu_budget is not None
+                    )
+                    exceeds_total_budget = (
+                        req_ram > int(ram_budget_mb)
+                        or req_cpu > float(cpu_budget) + 1e-9
+                    )
+                    if req_ram > int(ram_budget_mb):
+                        blocked_reason = (
+                            f"Needs {req_ram} MB RAM (exceeds {int(ram_budget_mb)} MB server budget)"
+                        )
+                    elif req_cpu > float(cpu_budget) + 1e-9:
+                        blocked_reason = (
+                            f"Needs {req_cpu:g} CPUs (exceeds {float(cpu_budget):g} CPU server budget)"
+                        )
+                    elif req_ram > free_ram:
+                        blocked_reason = f"Needs {req_ram} MB RAM; {free_ram} MB available"
+                    elif req_cpu > free_cpu + 1e-9:
+                        shown_free_cpu = round(free_cpu, 2)
+                        blocked_reason = f"Needs {req_cpu:g} CPUs; {shown_free_cpu:g} CPUs available"
+                    elif live_available_ram_mb is not None and req_ram > live_available_ram_mb:
+                        blocked_reason = (
+                            f"Waiting for host RAM (needs {req_ram} MB; {live_available_ram_mb} MB free)"
+                        )
+
+                if blocked_reason is not None:
+                    reasons[run_id] = maybe_add_overflow_reason(row, blocked_reason)
+                    if not budgets_enabled:
+                        fifo_blocked = True
+                    elif len(active_rows) > 0 and not exceeds_total_budget:
+                        created_dt = self._parse_iso_dt(row["created_at"])
+                        waited = (
+                            (now_obj - created_dt).total_seconds()
+                            if created_dt is not None
+                            else 0.0
+                        )
+                        if waited >= max_skip_wait_seconds:
+                            saving_for_run_id = run_id
+                            saving_for_private = bool(row["is_private"])
+                else:
+                    reasons[run_id] = "Ready to start"
+
+            return reasons
 
     def recover_interrupted_runs(self) -> list[str]:
         """Mark runs left in 'running' state from an unclean shutdown as failed."""

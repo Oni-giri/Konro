@@ -21,7 +21,8 @@ from daytona.v2.errors import (
 )
 from daytona.v2.types import CpuArch, DaytonaConfig, Resources
 
-from act_ci.overflow import ROOT, BootFailed, NotProvisioned, Overflow
+from act_ci.overflow import ROOT, BootFailed, NotProvisioned
+from act_ci.overflow_config import Overflow, OverflowProfile
 
 _ARCHITECTURES: dict[str, CpuArch] = {
     "aarch64": "arm64",
@@ -103,7 +104,7 @@ class DaytonaMachine:
 
 
 class DaytonaProvider:
-    def __init__(self, config: Overflow):
+    def __init__(self, config: Overflow | OverflowProfile):
         self.config = config
         self.api = AsyncDaytona(DaytonaConfig(api_key=config.api_key, request_timeout=60))
 

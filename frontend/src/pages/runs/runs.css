@@ -668,9 +668,20 @@
 
 .act-stat-h {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
+}
+
+.act-run-rail .om-prop-k {
+  flex: none;
+}
+
+.act-run-rail .om-prop > :last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 @media (max-width: 1180px) {

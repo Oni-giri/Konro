@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from act_ci.admin_views import ProjectColor
 from act_ci.failed_tests import RunFailuresResponse
 from act_ci.models import RunArtifactsView, RunPublicView
+from act_ci.overflow_budget import QueueBlockReason as OverflowQueueBlockReason
 
 
 # The app switches on these, so its types list them. ``db.VALID_RUN_STATUSES`` and the statuses
@@ -115,6 +116,51 @@ class AdminRunJob(BaseModel):
     steps: list[AdminRunStep]
 
 
+RunOverflowState = Literal["held", "pending", "settled"]
+
+
+class AdminRunOverflow(BaseModel):
+    """Admin-only overflow rental accounting for one run."""
+
+    profile_id: str
+    machine: str | None = None
+    state: RunOverflowState
+    usage_pending: bool = Field(
+        description="True while a provider request is open or awaiting confirmed deletion."
+    )
+    finished_inferred: bool = Field(
+        default=False,
+        description=(
+            "True when settled usage was estimated because the machine was missing from a "
+            "complete provider listing rather than confirmed deleted."
+        ),
+    )
+    minutes: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        description="Settled machine minutes, or null while held or pending.",
+    )
+    held_minutes: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        description="Reserved or held machine minutes while open, or null once settled.",
+    )
+    estimated_usd_micros: int | None = Field(
+        default=None,
+        description="Settled estimated cost in microdollars, or null if open or unpriced.",
+    )
+    held_usd_micros: int | None = Field(
+        default=None,
+        description="Held estimated cost in microdollars while open, or null if settled or unpriced.",
+    )
+    cost_unknown: bool = Field(
+        description="True when the lease has no recorded hourly price."
+    )
+    overrun: bool = Field(
+        description="True when machine runtime exceeded the initial reservation."
+    )
+
+
 class AdminRun(RunPublicView):
     """``/api/v1``'s run, with its statuses listed."""
 
@@ -126,6 +172,14 @@ class AdminRunDetails(BaseModel):
     jobs: list[AdminRunJob]
     replacement_workflow: str | None = Field(description="Masked.")
     masker_tag: str
+    overflow: AdminRunOverflow | None = Field(
+        default=None,
+        description="Overflow rental accounting for this run, or null for local runs and unrequested releases.",
+    )
+    overflow_block_reason: OverflowQueueBlockReason | None = Field(
+        default=None,
+        description="Structured overflow block reason while this run is queued, or null when ready or local-only.",
+    )
 
 
 class AdminRunReport(BaseModel):
