@@ -46,6 +46,8 @@ The provider receives the run's checkout (including fetched Git history), workfl
 
 Each run gets a fresh Linux x86-64 machine. Konro requests a deletion deadline at creation, checks Docker and the machine's identity, disables the Vault and requests no workspace Secrets. It transfers the checkout and selected job inputs, runs `act`, streams logs and deletes the machine. Cleanup checks the installation and run labels, the generated name and the exact machine ID. The [Free plan's quotas](https://instabox.sh/docs/account/limits) still apply. New starts may be refused, idle machines can pause, and the initial two-hour runtime can extend to eight hours with use. Choose short jobs and runner images that support Linux amd64.
 
+For repositories with **Allow Docker inside workflow jobs** enabled, Konro adds the guest Docker socket's group to the configured runner when needed. This lets a non-root runner use Docker. If a job defines its own `container:`, `act` uses that container's options and the extra group does not apply.
+
 The Konro server image includes the matching `act` binary for InstaBox. For a manual ARM64 installation, also install the pinned `act_Linux_x86_64.tar.gz` release at `/usr/local/share/konro/act-linux-amd64.tar.gz` after verifying its checksum against the Dockerfile. Konro skips InstaBox if that archive is missing.
 
 ### Trust checks and scheduling order

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import random
+import re
 import shutil
 import time
 from dataclasses import replace
@@ -40,6 +41,7 @@ jobs:
           test ! -e /tmp/konro.tar.gz
           test ! -e /opt/konro/act.secrets
           test -f "$(cat path.txt)"
+          echo "FIXTURE_UID=$(id -u)"
           docker run --rm --user 10001:10001 -v /home/runner/work/_temp:/temp busybox:1.37 touch /temp/nonroot
           test -f /home/runner/work/_temp/nonroot
           test -z "${DAYTONA_API_KEY:-}"
@@ -157,7 +159,9 @@ async def _live_workflow(adapter, test_settings, tmp_path, monkeypatch):
         allow_dind=True,
         allow_overflow=True,
         secrets_dict={"FIXTURE": "fixture-only"},
-        default_image="docker:27-cli",
+        default_image=(
+            "ghcr.io/catthehacker/ubuntu:runner-24.04" if adapter == "instabox" else "docker:27-cli"
+        ),
         timeout_seconds=240,
     )
     worker = state.worker
@@ -192,6 +196,8 @@ async def _live_workflow(adapter, test_settings, tmp_path, monkeypatch):
         steps = state.db.list_run_steps(run.id)
         logs = "".join(step["log_text"] for step in steps)
         assert "FIXTURE_BUILD_PASSED" in logs and "FIXTURE_HTTP_PASSED" in logs
+        if adapter == "instabox":
+            assert re.search(r"\bFIXTURE_UID=[1-9][0-9]*\b", logs)
         assert first_log is not None
         metrics = state.db.get_run_resources(run.id)
         assert metrics["slot_id"] == "overflow-0"
