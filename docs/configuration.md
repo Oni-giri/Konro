@@ -42,17 +42,17 @@ Optional settings for standalone Linux and Docker Compose installations. Leave t
 | `KONRO_JOB_ALLOWED_NETWORKS` | unset | Private IP addresses or networks that **every** repository's jobs may reach, separated by commas, such as `192.168.1.20, 10.0.5.0/24`. See [What jobs can reach on the network](security.md#what-jobs-can-reach-on-the-network). |
 | `KONRO_DEFAULT_RUNNER_IMAGE` | `catthehacker/ubuntu:act-22.04` | Default runner image pre-filled for new repositories (for non-root GitHub Actions parity, use `ghcr.io/catthehacker/ubuntu:runner-24.04`). |
 | `KONRO_CONCURRENT_JOBS` | `1` | How many jobs of one run `act` runs at the same time. Each extra job needs its own RAM, so measure first: see [Parallel jobs](queue.md#parallel-jobs). |
-| `KONRO_OVERFLOW_PROVIDER` | unset | Set to `daytona` for single-provider [rented machines](queue.md#rented-machines). Leave unset when using `KONRO_OVERFLOW_PROVIDERS`. Each repository also needs to opt in. |
-| `KONRO_OVERFLOW_API_KEY` | unset | Daytona project key for single-provider overflow. Inject through the server environment. Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
-| `KONRO_OVERFLOW_IMAGE` | unset | Trusted Docker-in-Docker image name or ID already registered on Daytona in single-provider mode. Omit to pull `docker:27-dind` automatically. Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
+| `KONRO_OVERFLOW_PROVIDER` | unset | Set to `instabox` (Free) or `daytona` for single-provider [rented machines](queue.md#rented-machines). Leave unset when using `KONRO_OVERFLOW_PROVIDERS`. Each repository also needs to opt in. |
+| `KONRO_OVERFLOW_API_KEY` | unset | InstaBox workspace key or Daytona project key for single-provider overflow. Inject through the server environment. Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
+| `KONRO_OVERFLOW_IMAGE` | unset | Daytona only. Trusted Docker-in-Docker image name or ID already registered in the project. Omit to pull `docker:27-dind` automatically. Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
 | `KONRO_OVERFLOW_CPUS` | `4` | vCPUs per machine in single-provider mode. Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
 | `KONRO_OVERFLOW_RAM_MB` | `8192` | Memory in MiB per machine in single-provider mode. Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
-| `KONRO_OVERFLOW_MAX_MACHINES` | `2` | Maximum rented machines running at once across the server in both single-provider and multi-profile modes. Set to `0` to pause new rentals. |
+| `KONRO_OVERFLOW_MAX_MACHINES` | `2` | Maximum rented machines running at once across the server in both single-provider and multi-profile modes. Single-provider InstaBox is limited to one machine. Set to `0` to pause new rentals. |
 | `KONRO_OVERFLOW_AFTER_SECONDS` | `120` | Minimum time in the queue before a run can use a rented machine in either mode. |
 | `KONRO_OVERFLOW_MAX_HOURS` | `100` | Server-wide machine hours per UTC calendar month in both single-provider and multi-profile modes. Set to `0` to pause new rentals. |
-| `KONRO_OVERFLOW_MAX_USD` | unset | Optional server-wide monthly USD estimate cap per UTC calendar month in either mode. Requires a positive hourly rate on every configured provider in scope. Set to `0` to pause new rentals. |
-| `KONRO_OVERFLOW_USD_PER_HOUR` | unset | Optional operator-supplied USD per machine hour in single-provider mode (positive decimal, up to 6 decimal places). Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
-| `KONRO_OVERFLOW_USD_PER_START` | unset | Optional fixed USD charge per machine start in single-provider mode (non-negative decimal, up to 6 decimal places). Requires `KONRO_OVERFLOW_USD_PER_HOUR` and cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
+| `KONRO_OVERFLOW_MAX_USD` | unset | Optional server-wide monthly USD estimate cap per UTC calendar month in either mode. Requires a positive hourly rate on each Daytona profile in scope. InstaBox Free has a built-in zero rate. Set to `0` to pause new rentals. |
+| `KONRO_OVERFLOW_USD_PER_HOUR` | unset | Optional operator-supplied USD per machine hour for single-provider Daytona (positive decimal, up to 6 decimal places). Cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
+| `KONRO_OVERFLOW_USD_PER_START` | unset | Optional fixed USD charge per machine start for single-provider Daytona (non-negative decimal, up to 6 decimal places). Requires `KONRO_OVERFLOW_USD_PER_HOUR` and cannot be combined with `KONRO_OVERFLOW_PROVIDERS`. |
 | `KONRO_OVERFLOW_PROVIDERS` | unset | Ordered JSON array of named overflow provider profiles for multi-profile overflow. Each profile sets `id`, `adapter`, `cpus`, `ram_mb`, `repos`, and optional `image`, `max_machines`, `max_hours`, `max_usd`, `usd_per_hour`, and `usd_per_start`. Cannot be combined with `KONRO_OVERFLOW_PROVIDER`. See [Overflow provider profiles](#overflow-provider-profiles). |
 | `KONRO_OVERFLOW_API_KEYS` | unset | JSON object mapping each profile ID in `KONRO_OVERFLOW_PROVIDERS` to its provider API key. Inject through the server environment, separate from the profile list. Cannot be combined with `KONRO_OVERFLOW_PROVIDER`. |
 | `KONRO_PRUNE_UNTIL` | `168h` | How long an image can go unused before image cleanup (every 6 hours) deletes it from a slot's Docker. An image counts as used when a run creates a container from it, so an image used at least once a week is never deleted. An image no run has used yet counts from when Konro first saw it. Images in use are never deleted. Unused build cache older than this is also deleted. |
@@ -88,11 +88,11 @@ On Linux with glibc (as in the image), Konro fixes glibc's `malloc` mmap and tri
 
 ## Overflow provider profiles
 
-Overflow stays off until you set either `KONRO_OVERFLOW_PROVIDER=daytona` (single-provider mode, using the stable profile ID `daytona`) or `KONRO_OVERFLOW_PROVIDERS` (ordered multi-profile mode). When both are unset, Konro ignores leftover overflow variables and runs locally only. Mixing single-provider settings (`KONRO_OVERFLOW_PROVIDER`, `KONRO_OVERFLOW_API_KEY`, `KONRO_OVERFLOW_IMAGE`, `KONRO_OVERFLOW_CPUS`, `KONRO_OVERFLOW_RAM_MB`, `KONRO_OVERFLOW_USD_PER_HOUR`, `KONRO_OVERFLOW_USD_PER_START`) with `KONRO_OVERFLOW_PROVIDERS` or `KONRO_OVERFLOW_API_KEYS` fails startup.
+Overflow stays off until you set `KONRO_OVERFLOW_PROVIDER` (`instabox` or `daytona`, also used as the single profile ID) or `KONRO_OVERFLOW_PROVIDERS` (ordered multi-profile mode). When both are unset, Konro ignores leftover overflow variables and runs locally only. Mixing single-provider settings (`KONRO_OVERFLOW_PROVIDER`, `KONRO_OVERFLOW_API_KEY`, `KONRO_OVERFLOW_IMAGE`, `KONRO_OVERFLOW_CPUS`, `KONRO_OVERFLOW_RAM_MB`, `KONRO_OVERFLOW_USD_PER_HOUR`, `KONRO_OVERFLOW_USD_PER_START`) with `KONRO_OVERFLOW_PROVIDERS` or `KONRO_OVERFLOW_API_KEYS` fails startup.
 
 Both modes keep the same server-wide defaults unless you override them (`KONRO_OVERFLOW_MAX_MACHINES=2`, `KONRO_OVERFLOW_MAX_HOURS=100` per UTC calendar month, `KONRO_OVERFLOW_AFTER_SECONDS=120`, and `KONRO_OVERFLOW_MAX_USD` unset). Adding a profile with a higher `max_machines` or `max_hours` never raises the server-wide caps automatically. Raise `KONRO_OVERFLOW_MAX_MACHINES` or `KONRO_OVERFLOW_MAX_HOURS` explicitly when you want higher combined capacity.
 
-Omitting an optional cap (`KONRO_OVERFLOW_MAX_USD`, or a profile's `max_machines`, `max_hours`, or `max_usd`) leaves that scope unlimited within the remaining guards. Setting `0` on any cap stops new reservations in that scope while leaving running jobs and cleanup active. Monetary rates use operator-supplied whole-machine decimals (`usd_per_hour` positive, optional `usd_per_start` non-negative, up to 6 decimal places). Any `max_usd` cap requires a positive `usd_per_hour` for every provider in that scope.
+Omitting an optional cap (`KONRO_OVERFLOW_MAX_USD`, or a profile's `max_machines`, `max_hours`, or `max_usd`) leaves that scope unlimited within the remaining guards. Setting `0` on any cap stops new reservations in that scope while leaving running jobs and cleanup active. Daytona rates use operator-supplied whole-machine decimals (`usd_per_hour` positive, optional `usd_per_start` non-negative, up to 6 decimal places). Any `max_usd` cap requires a positive `usd_per_hour` for each Daytona profile in that scope. InstaBox Free sets both rates to zero automatically.
 
 Each profile `id` must be unique and match `^[a-z0-9][a-z0-9_-]{0,63}$`. Treat the ID as the permanent identity of one trusted destination and its accounting history. Every profile also requires an explicit `repos` list so adding a backup never expands an existing repository opt-in silently. List opted-in repository names, `["*"]` for all opted-in repositories, or `[]` to stop new assignments while keeping cleanup active.
 
@@ -127,3 +127,36 @@ The non-secret example below defines two ordered Daytona profiles with fictional
 Keep provider keys out of `KONRO_OVERFLOW_PROVIDERS` and version control. Pass a JSON object through `KONRO_OVERFLOW_API_KEYS` in the server environment or secret manager mapping each configured profile ID to its key. Konro rejects missing keys, unknown profile IDs, duplicate JSON keys, and credential fields inside `KONRO_OVERFLOW_PROVIDERS` without echoing raw values or IDs in error messages.
 
 Overflow settings follow the same environment alias and Compose fallback rules described in [Setting values](#setting-values). See [Rented machines](queue.md#rented-machines) for scheduling order, budget calculations, pause controls, and profile rotation or retirement.
+
+### InstaBox Free
+
+For one free overflow slot, set `KONRO_OVERFLOW_PROVIDER=instabox` and inject the [InstaBox API key](https://instabox.sh/docs/security/api-keys) as `KONRO_OVERFLOW_API_KEY` in the server environment. Restart Konro and enable **Allow runs on rented machines** on each trusted repository. Leave the image, price and size settings unset. Local slots keep priority.
+
+Use a separate [Free workspace](https://instabox.sh/pricing) with a verified card, no existing machines and a key scoped to `machines:write` and `machines:delete` (includes read). The `agent-browser` template provides Docker, 4 vCPUs and 8192 MiB of RAM. Keep the workspace on Free while overflow is enabled. Konro checks the plan before requesting a machine and verifies that the machine is free before uploading the checkout. See [InstaBox limits and cleanup](queue.md#instabox-limits-and-cleanup).
+
+To allow a **paid fallback** for `demo`, use the following array in `KONRO_OVERFLOW_PROVIDERS` instead of the single-provider settings. Inject a separate `KONRO_OVERFLOW_API_KEYS` object mapping `instabox` and `daytona` to their respective keys. The Daytona rate below is fictional. Substitute your own rate and cap, or omit the Daytona profile and its key for free-only operation.
+
+```json
+[
+  {
+    "id": "instabox",
+    "adapter": "instabox",
+    "cpus": 4,
+    "ram_mb": 8192,
+    "max_machines": 1,
+    "repos": ["demo"]
+  },
+  {
+    "id": "daytona",
+    "adapter": "daytona",
+    "cpus": 4,
+    "ram_mb": 8192,
+    "max_machines": 1,
+    "max_usd": "5.00",
+    "usd_per_hour": "0.40",
+    "repos": ["demo"]
+  }
+]
+```
+
+A profile cap on Daytona keeps InstaBox available when that paid budget runs out. An exhausted **server-wide** cap pauses new reservations for both providers. Machine-hour caps still apply to free jobs. A USD cap of `0` pauses new admissions in its scope, including free jobs.

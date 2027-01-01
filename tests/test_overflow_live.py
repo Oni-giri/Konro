@@ -16,6 +16,7 @@ import pytest
 from act_ci.app import create_app
 from act_ci.models import TriggerRunRequest
 from act_ci.overflow import Overflow
+from act_ci.overflow_budget import get_run_lease_summary
 from act_ci.ui_routes import ADMIN_PRINCIPAL
 from tests.conftest import init_local_git_fixture
 
@@ -42,8 +43,11 @@ jobs:
           docker run --rm --user 10001:10001 -v /home/runner/work/_temp:/temp busybox:1.37 touch /temp/nonroot
           test -f /home/runner/work/_temp/nonroot
           test -z "${DAYTONA_API_KEY:-}"
+          test -z "${INSTABOX_API_KEY:-}"
           test -z "${KONRO_OVERFLOW_API_KEY:-}"
+          test -z "${KONRO_OVERFLOW_API_KEYS:-}"
           test -z "${ACT_CI_OVERFLOW_API_KEY:-}"
+          test -z "${ACT_CI_OVERFLOW_API_KEYS:-}"
           docker build -t konro-fixture .
           docker run --rm konro-fixture python -m unittest discover -s checks
           echo FIXTURE_BUILD_PASSED
@@ -109,8 +113,20 @@ def build_fixture(path: Path) -> None:
 async def test_live_daytona(request, test_settings, tmp_path, monkeypatch):
     if not request.config.getoption("--daytona-live"):
         pytest.skip("Only --daytona-live authorizes a billed machine")
-    if not os.environ.get("DAYTONA_API_KEY"):
-        pytest.fail("Supply DAYTONA_API_KEY in the test environment")
+    await _live_workflow("daytona", test_settings, tmp_path, monkeypatch)
+
+
+@pytest.mark.docker
+async def test_live_instabox(request, test_settings, tmp_path, monkeypatch):
+    if not request.config.getoption("--instabox-live"):
+        pytest.skip("Only --instabox-live authorizes a Free machine")
+    await _live_workflow("instabox", test_settings, tmp_path, monkeypatch)
+
+
+async def _live_workflow(adapter, test_settings, tmp_path, monkeypatch):
+    key_name = f"{adapter.upper()}_API_KEY"
+    if not os.environ.get(key_name):
+        pytest.fail(f"Supply {key_name} in the test environment")
     binary = shutil.which(os.environ.get("KONRO_ACT_BINARY", "act"))
     if not binary:
         pytest.fail("Supply the pinned act binary via PATH or KONRO_ACT_BINARY")
@@ -122,13 +138,14 @@ async def test_live_daytona(request, test_settings, tmp_path, monkeypatch):
         docker_binary="/bin/false",
         allow_dind_jobs=True,
         overflow=Overflow(
-            os.environ["DAYTONA_API_KEY"],
+            os.environ[key_name],
+            adapter=adapter,
             max_machines=1,
             after_seconds=2,
-            image=os.environ.get("DAYTONA_TEST_IMAGE"),
+            image=os.environ.get("DAYTONA_TEST_IMAGE") if adapter == "daytona" else None,
         ),
     )
-    monkeypatch.delenv("DAYTONA_API_KEY")
+    monkeypatch.delenv(key_name)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     build_fixture(source)
@@ -181,8 +198,14 @@ async def test_live_daytona(request, test_settings, tmp_path, monkeypatch):
         assert metrics["overflow_minutes"] > 0
         # The list endpoint can briefly include a machine after delete returns.
         async with asyncio.timeout(30):
-            while [item async for item in pool.provider.machines(pool.owner)]:
+            while [item async for item in pool.provider.machines(pool.owner_for(adapter))]:
                 await asyncio.sleep(1)
+        with state.db.connection() as conn:
+            lease = get_run_lease_summary(conn, run.id)
+        assert lease is not None and lease.profile_id == adapter
+        assert lease.state == "settled" and not lease.finished_inferred
+        if adapter == "instabox":
+            assert lease.estimated_usd_micros == 0 and not lease.cost_unknown
         print(
             f"First log {first_log:.1f}s, completed {elapsed:.1f}s, "
             f"{metrics['overflow_minutes']:.2f} machine minutes, {len(steps)} steps, "

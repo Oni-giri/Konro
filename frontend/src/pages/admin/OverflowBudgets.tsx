@@ -620,7 +620,7 @@ function ProviderRow({
           <span className="om-mono act-ov-id" title={profile.id}>
             {profile.id}
           </span>
-          <span className="om-hint">{profile.adapter}</span>
+          <span className="om-hint">{profile.adapter === "instabox" ? "InstaBox Free" : profile.adapter}</span>
           <span className={cx("om-mono act-ov-rate", !profile.has_quote && "act-adm-muted")}>
             {formatProviderRate(profile.usd_per_hour_micros, profile.usd_per_start_micros)}
           </span>
