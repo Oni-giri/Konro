@@ -17,6 +17,7 @@ import { closeSearch } from "../lib/search";
 import { resetToasts, toast } from "../lib/toasts";
 import { createRouterLink } from "../lib/routerLink";
 import { AppShell } from "./AppShell";
+import { PHONE_LAYOUT } from "./MobileNav";
 import { RouteError } from "./RouteError";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -404,6 +405,15 @@ describe("search", () => {
 });
 
 describe("phone menu", () => {
+  // jsdom's default viewport is desktop-sized. Simulate only the phone breakpoint.
+  let phone: EventTarget & { matches: boolean };
+  beforeEach(() => {
+    phone = Object.assign(new EventTarget(), { matches: true });
+    const matchMedia = window.matchMedia.bind(window);
+    vi.stubGlobal("matchMedia", (query: string) => query === PHONE_LAYOUT ? phone : matchMedia(query));
+  });
+
+
   it("opens the whole sidebar as a dialog, closes with Close and after following a link", async () => {
     const { view, router } = await render();
     const bar = view.querySelector<HTMLElement>('nav[aria-label="Phone navigation"]')!;
@@ -428,6 +438,19 @@ describe("phone menu", () => {
     expect(sheet()).not.toBeNull();
     await act(async () => router.navigate("/two"));
     expect(sheet()).toBeNull();
+  });
+
+  it("closes the menu when the desktop sidebar returns", async () => {
+    const { view } = await render();
+    const menu = view.querySelector<HTMLButtonElement>('.act-mnav[aria-haspopup="dialog"]')!;
+    await act(async () => menu.click());
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => {
+      phone.matches = false;
+      phone.dispatchEvent(new Event("change"));
+    });
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector('[role="dialog"][aria-label="Menu"]')).toBeNull();
   });
 
   it("Search on the bar opens search", async () => {
