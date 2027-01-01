@@ -109,6 +109,18 @@ async function render(initial: string) {
   return container;
 }
 
+async function unmount() {
+  const activeRoot = root;
+  const activeContainer = container;
+  root = null;
+  container = null;
+  try {
+    if (activeRoot) await act(async () => activeRoot.unmount());
+  } finally {
+    activeContainer?.remove();
+  }
+}
+
 const settle = async (ms = 0) => {
   for (let i = 0; i < 5; i++) await act(async () => vi.advanceTimersByTimeAsync(ms / 5));
 };
@@ -134,10 +146,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  if (root) await act(async () => root!.unmount());
-  container?.remove();
-  root = null;
-  container = null;
+  await unmount();
   resetRunLogStores();
   resetToasts();
   resetCsrfState();
@@ -544,5 +553,459 @@ describe("Run details: times and counts", () => {
     });
     await render("/runs/run_a");
     expect(usage()!.textContent).toContain("Sampled via sidecar Docker API (1 sample);");
+  });
+});
+
+describe("Run details: overflow budget accounting and queue reasons", () => {
+  const base = { jobs: [], replacement_workflow: null, masker_tag: "m" };
+  const overflowCard = () => rail().querySelector<HTMLElement>('[aria-label="Overflow rental"]');
+
+  it("keeps local-only runs uncluttered without an overflow rental card", async () => {
+    server({
+      details: {
+        ...base,
+        run: run({
+          resources: {
+            slot_id: "slot-0",
+            overflow_usage_pending: false,
+            sample_count: 2,
+            measurement_source: "sampled_docker_stats",
+            sampled: true,
+            oom_killed: false,
+          },
+        }),
+        overflow: null,
+      },
+    });
+    await render("/runs/run_a");
+    expect(overflowCard()).toBeNull();
+  });
+
+  it("shows both budget section links from overflow_block_reason even when wait_reason omits the word overflow", async () => {
+    const cases: Array<{ code: RunDetails["overflow_block_reason"]; waitReason: string }> = [
+      {
+        code: "global_usd_exhausted",
+        waitReason: "No free slot. Monthly server overflow USD budget reached",
+      },
+      {
+        code: "profile_usd_unknown",
+        waitReason: "No free slot. Provider monthly USD budget blocked by unpriced usage in this month",
+      },
+      {
+        code: "profile_hours_exhausted",
+        waitReason: "No free slot. Monthly provider machine-hour limit reached",
+      },
+      {
+        code: "profile_usd_insufficient",
+        waitReason: "No free slot. Run would exceed remaining provider monthly overflow USD budget",
+      },
+    ];
+
+    for (const item of cases) {
+      server({
+        details: {
+          ...base,
+          run: run({
+            status: "queued",
+            started_at: null,
+            finished_at: null,
+            duration_seconds: null,
+            wait_reason: item.waitReason,
+          }),
+          overflow: null,
+          overflow_block_reason: item.code,
+        },
+      });
+      await render("/runs/run_a");
+      expect(document.body.textContent).toContain(`Queued: ${item.waitReason}.`);
+      expect(prop(rail(), "Queue reason")).toContain(item.waitReason);
+      const links = [...document.querySelectorAll<HTMLAnchorElement>('a[href="/impact#overflow-budgets"]')];
+      expect(links.map((a) => a.textContent)).toEqual(["Review overflow budgets", "Budgets"]);
+      await unmount();
+    }
+  });
+
+  it("never shows overflow budget links for ready-on-overflow, local-only, or non-queued runs", async () => {
+    const cases: Array<{ status: Run["status"]; waitReason: string | null; code: RunDetails["overflow_block_reason"] }> = [
+      { status: "queued", waitReason: "Ready to start on overflow", code: null },
+      { status: "queued", waitReason: "No free slot", code: null },
+      { status: "queued", waitReason: "Waiting 60s before trying overflow providers", code: null },
+      { status: "running", waitReason: null, code: "global_paused" },
+    ];
+
+    for (const item of cases) {
+      server({
+        details: {
+          ...base,
+          run: run({
+            status: item.status,
+            started_at: item.status === "running" ? "2026-12-10T11:59:50Z" : null,
+            finished_at: null,
+            duration_seconds: null,
+            wait_reason: item.waitReason,
+          }),
+          overflow: null,
+          overflow_block_reason: item.code,
+        },
+      });
+      await render("/runs/run_a");
+      expect(document.querySelectorAll('a[href^="/impact"]')).toHaveLength(0);
+      await unmount();
+    }
+  });
+
+  it("shows provider, held time, and held charge on a running rented job and updates unconfirmed/pending to final after local fallback", async () => {
+    const details: RunDetails = {
+      ...base,
+      run: run({
+        status: "passed",
+        resources: {
+          slot_id: "slot-0",
+          overflow_machine: null,
+          overflow_minutes: null,
+          overflow_usage_pending: true,
+          sample_count: 2,
+          measurement_source: "sampled_docker_stats",
+          sampled: true,
+          oom_killed: false,
+        },
+      }),
+      overflow: {
+        profile_id: "primary-daytona",
+        machine: null,
+        state: "pending",
+        usage_pending: true,
+        finished_inferred: false,
+        minutes: null,
+        held_minutes: 15,
+        estimated_usd_micros: null,
+        held_usd_micros: 120_000,
+        cost_unknown: false,
+        overrun: false,
+      },
+    };
+    server({ details });
+    await render("/runs/run_a");
+
+    const card = overflowCard()!;
+    expect(card).not.toBeNull();
+    expect(card.textContent).toContain("Overflow rental (local fallback)");
+    expect(card.textContent).toContain("Request unconfirmed");
+    expect(prop(card, "Provider")).toBe("primary-daytona");
+    expect(prop(card, "Held time")).toBe("15.00 machine minutes");
+    expect(prop(card, "Held amount")).toBe("$0.12");
+
+    // Transition to settled final with confirmed deletion and overrun.
+    details.run.resources!.overflow_machine = "sbx-42";
+    details.run.resources!.overflow_minutes = 3;
+    details.run.resources!.overflow_usage_pending = false;
+    details.overflow = {
+      profile_id: "primary-daytona",
+      machine: "sbx-42",
+      state: "settled",
+      usage_pending: false,
+      finished_inferred: false,
+      minutes: 3,
+      held_minutes: null,
+      estimated_usd_micros: 40_000,
+      held_usd_micros: null,
+      cost_unknown: false,
+      overrun: true,
+    };
+
+    await settle(16_000);
+    const finalCard = overflowCard()!;
+    expect(finalCard.textContent).toContain("Final");
+    expect(prop(finalCard, "Machine")).toBe("sbx-42");
+    expect(prop(finalCard, "Machine time")).toBe("3.00 machine minutes");
+    expect(prop(finalCard, "Estimated charge")).toBe("$0.04");
+    expect(finalCard.textContent).toContain("Runtime exceeded the initial reservation.");
+    expect(lifecycle().textContent).toContain("Rented machine released");
+
+    // Polling stops once settled.
+    const calls = vi.mocked(fetch).mock.calls.length;
+    await settle(32_000);
+    expect(vi.mocked(fetch).mock.calls.length).toBe(calls);
+  });
+
+  it("never displays an unpriced overflow lease as $0.00", async () => {
+    server({
+      details: {
+        ...base,
+        run: run({
+          resources: {
+            slot_id: "overflow-0",
+            overflow_machine: "sbx-unpriced",
+            overflow_minutes: 4.5,
+            overflow_usage_pending: false,
+            sample_count: 0,
+            measurement_source: "sampled_docker_stats",
+            sampled: true,
+            oom_killed: false,
+          },
+        }),
+        overflow: {
+          profile_id: "legacy-daytona",
+          machine: "sbx-unpriced",
+          state: "settled",
+          usage_pending: false,
+          finished_inferred: false,
+          minutes: 4.5,
+          held_minutes: null,
+          estimated_usd_micros: null,
+          held_usd_micros: null,
+          cost_unknown: true,
+          overrun: false,
+        },
+      },
+    });
+    await render("/runs/run_a");
+    const card = overflowCard()!;
+    expect(prop(card, "Provider")).toBe("legacy-daytona");
+    expect(prop(card, "Estimated charge")).toBe("Not priced");
+    expect(card.textContent).not.toContain("$0.00");
+  });
+
+  it("labels an inferred absence estimate without Final or released wording and updates on a slow poll to confirmed deletion", async () => {
+    const details: RunDetails = {
+      ...base,
+      run: run({
+        status: "passed",
+        finished_at: "2026-12-10T11:59:31Z",
+        resources: {
+          slot_id: "slot-0",
+          overflow_machine: null,
+          overflow_minutes: 125 / 60,
+          overflow_usage_pending: false,
+          sample_count: 1,
+          measurement_source: "sampled_docker_stats",
+          sampled: true,
+          oom_killed: false,
+        },
+      }),
+      overflow: {
+        profile_id: "backup-daytona",
+        machine: null,
+        state: "settled",
+        usage_pending: false,
+        finished_inferred: true,
+        minutes: 125 / 60,
+        held_minutes: null,
+        estimated_usd_micros: 77_778,
+        held_usd_micros: null,
+        cost_unknown: false,
+        overrun: false,
+      },
+    };
+    server({ details });
+    await render("/runs/run_a");
+
+    const card = overflowCard()!;
+    expect(card.textContent).toContain("Overflow rental (local fallback)");
+    expect(card.textContent).toContain("Estimated, machine not found");
+    expect(card.textContent).toContain("missing from a complete provider listing");
+    expect(card.textContent).toContain("may be corrected");
+    expect(card.textContent).not.toContain("Final");
+    expect(card.textContent).not.toContain("confirmed deletion");
+    expect(prop(card, "Provider")).toBe("backup-daytona");
+    expect(prop(card, "Machine time")).toBe("2.08 machine minutes");
+    expect(prop(card, "Estimated charge")).toBe("$0.077778");
+
+    const steps = lifecycle();
+    expect(steps.textContent).toContain("Rented machine not found in listing (estimated, may update later)");
+    expect(steps.textContent).not.toContain("Rented machine released");
+    expect(steps.querySelectorAll(".om-step-todo")).toHaveLength(1);
+
+    // Slow polling does not fire at 15 s like pending cleanup.
+    const afterInitial = vi.mocked(fetch).mock.calls.length;
+    await settle(20_000);
+    expect(vi.mocked(fetch).mock.calls.length).toBe(afterInitial);
+
+    // Later listing observes and confirms deletion at T+725 ($0.211112).
+    details.run.resources!.overflow_machine = "box-late-1";
+    details.run.resources!.overflow_minutes = 725 / 60;
+    details.overflow = {
+      profile_id: "backup-daytona",
+      machine: "box-late-1",
+      state: "settled",
+      usage_pending: false,
+      finished_inferred: false,
+      minutes: 725 / 60,
+      held_minutes: null,
+      estimated_usd_micros: 211_112,
+      held_usd_micros: null,
+      cost_unknown: false,
+      overrun: false,
+    };
+
+    // The 30 s poll fires and updates the card once deletion is confirmed.
+    await settle(15_000);
+    const confirmedCard = overflowCard()!;
+    expect(confirmedCard.textContent).toContain("Final");
+    expect(confirmedCard.textContent).toContain("confirmed deletion");
+    expect(confirmedCard.textContent).not.toContain("Estimated, machine not found");
+    expect(prop(confirmedCard, "Machine")).toBe("box-late-1");
+    expect(prop(confirmedCard, "Machine time")).toBe("12.08 machine minutes");
+    expect(prop(confirmedCard, "Estimated charge")).toBe("$0.211112");
+    expect(lifecycle().textContent).toContain("Rented machine released");
+    expect(lifecycle().querySelectorAll(".om-step-todo")).toHaveLength(0);
+
+    // Polling stops once confirmed.
+    const afterConfirmed = vi.mocked(fetch).mock.calls.length;
+    await settle(130_000);
+    expect(vi.mocked(fetch).mock.calls.length).toBe(afterConfirmed);
+  });
+
+  it("avoids confirmed wording for known-ID unpriced inferred leases and handles legacy omitted finished_inferred", async () => {
+    server({
+      details: {
+        ...base,
+        run: run({
+          status: "passed",
+          resources: {
+            slot_id: "slot-0",
+            overflow_machine: "box-known-9",
+            overflow_minutes: 125 / 60,
+            overflow_usage_pending: false,
+            sample_count: 1,
+            measurement_source: "sampled_docker_stats",
+            sampled: true,
+            oom_killed: false,
+          },
+        }),
+        overflow: {
+          profile_id: "legacy-daytona",
+          machine: "box-known-9",
+          state: "settled",
+          usage_pending: false,
+          finished_inferred: true,
+          minutes: 125 / 60,
+          held_minutes: null,
+          estimated_usd_micros: null,
+          held_usd_micros: null,
+          cost_unknown: true,
+          overrun: false,
+        },
+      },
+    });
+    await render("/runs/run_a");
+
+    const card = overflowCard()!;
+    expect(card.textContent).toContain("Estimated, machine not found");
+    expect(card.textContent).not.toContain("Final");
+    expect(card.textContent).not.toContain("confirmed deletion");
+    expect(prop(card, "Machine")).toBe("box-known-9");
+    expect(prop(card, "Estimated charge")).toBe("Not priced");
+    expect(card.textContent).not.toContain("$0.00");
+    expect(rail().textContent).toContain("2.08 machine minutes (estimated)");
+    expect(lifecycle().textContent).not.toContain("Rented machine released");
+
+    await unmount();
+
+    // Legacy payload without finished_inferred stays treated as ordinary confirmed settled.
+    server({
+      details: {
+        ...base,
+        run: run({
+          resources: {
+            slot_id: "overflow-0",
+            overflow_machine: "sbx-legacy",
+            overflow_minutes: 3,
+            overflow_usage_pending: false,
+            sample_count: 0,
+            measurement_source: "sampled_docker_stats",
+            sampled: true,
+            oom_killed: false,
+          },
+        }),
+        overflow: {
+          profile_id: "daytona",
+          machine: "sbx-legacy",
+          state: "settled",
+          usage_pending: false,
+          minutes: 3,
+          held_minutes: null,
+          estimated_usd_micros: 40_000,
+          held_usd_micros: null,
+          cost_unknown: false,
+          overrun: false,
+        } as unknown as RunDetails["overflow"],
+      },
+    });
+    await render("/runs/run_a");
+    expect(overflowCard()!.textContent).toContain("Final");
+    expect(overflowCard()!.textContent).toContain("confirmed deletion");
+    expect(lifecycle().textContent).toContain("Rented machine released");
+    const legacyCalls = vi.mocked(fetch).mock.calls.length;
+    await settle(130_000);
+    expect(vi.mocked(fetch).mock.calls.length).toBe(legacyCalls);
+  });
+
+  it("bounds slow polling for inferred runs and skips timers on old inferred history while loading fresh on revisit", async () => {
+    const details: RunDetails = {
+      ...base,
+      run: run({
+        status: "passed",
+        finished_at: "2026-12-10T11:31:00Z", // 29 minutes before mocked system time (12:00:00Z)
+        resources: {
+          slot_id: "slot-0",
+          overflow_machine: null,
+          overflow_minutes: 125 / 60,
+          overflow_usage_pending: false,
+          sample_count: 1,
+          measurement_source: "sampled_docker_stats",
+          sampled: true,
+          oom_killed: false,
+        },
+      }),
+      overflow: {
+        profile_id: "backup-daytona",
+        machine: null,
+        state: "settled",
+        usage_pending: false,
+        finished_inferred: true,
+        minutes: 125 / 60,
+        held_minutes: null,
+        estimated_usd_micros: 77_778,
+        held_usd_micros: null,
+        cost_unknown: false,
+        overrun: false,
+      },
+    };
+    server({ details });
+    await render("/runs/run_a");
+
+    // Two 30 s polls fire at 12:00:30Z and 12:01:00Z (30 min after finished_at), after which polling stops.
+    const initialCalls = vi.mocked(fetch).mock.calls.length;
+    await settle(65_000);
+    expect(vi.mocked(fetch).mock.calls.length).toBe(initialCalls + 2);
+
+    const afterBound = vi.mocked(fetch).mock.calls.length;
+    await settle(180_000);
+    expect(vi.mocked(fetch).mock.calls.length).toBe(afterBound);
+
+    // Unmount and load an old inferred run (finished 2 hours earlier) with zero background polling.
+    await unmount();
+
+    details.run.finished_at = "2026-12-10T09:00:00Z";
+    await render("/runs/run_a");
+    const oldCalls = vi.mocked(fetch).mock.calls.length;
+    await settle(180_000);
+    expect(vi.mocked(fetch).mock.calls.length).toBe(oldCalls);
+
+    // A later correction is loaded when the operator revisits the run page.
+    await unmount();
+
+    details.overflow = {
+      ...details.overflow!,
+      machine: "box-revisit",
+      finished_inferred: false,
+      minutes: 725 / 60,
+      estimated_usd_micros: 211_112,
+    };
+    await render("/runs/run_a");
+    expect(overflowCard()!.textContent).toContain("Final");
+    expect(prop(overflowCard()!, "Estimated charge")).toBe("$0.211112");
+    expect(lifecycle().textContent).toContain("Rented machine released");
   });
 });

@@ -23,7 +23,19 @@ import {
   triggeredBy,
 } from "../../lib/runFormat";
 import type { LogsSnapshot } from "../../lib/runLogs";
-import { runHref, runLogTextHref, useCancelRun, useRunAgain, type Run, type RunDetails, type RunJob, type RunReport } from "../../lib/runs";
+import { formatUsdMicros, OVERFLOW_BUDGETS_HREF } from "../overflowFormat";
+import {
+  runHref,
+  runLogTextHref,
+  useCancelRun,
+  useRunAgain,
+  type Run,
+  type RunDetails,
+  type RunJob,
+  type RunOverflow,
+  type RunOverflowBlockReason,
+  type RunReport,
+} from "../../lib/runs";
 import { toast } from "../../lib/toasts";
 import { UtcTime } from "../../components/UtcTime";
 import { StatusGlyph } from "../../omakase";
@@ -96,27 +108,47 @@ function rentedSlot(run: Run): boolean {
   return run.resources?.slot_id?.startsWith("overflow-") ?? false;
 }
 
-function activeRunText(run: Run): string {
+function activeRunText(run: Run, overflow?: RunOverflow | null): string {
   if (run.status === "queued") {
     return run.wait_reason && run.wait_reason !== "Ready to start"
       ? `Queued: ${run.wait_reason}.`
       : "This run is queued and starts automatically as soon as capacity is available.";
   }
   if (!rentedSlot(run)) return "This run uses a local slot. Logs refresh every 1.5 seconds.";
-  return run.resources?.overflow_machine
-    ? "This run uses a rented machine. Logs refresh every 1.5 seconds."
-    : "Konro is preparing this run for a rented machine. Logs refresh every 1.5 seconds.";
+  const provider = overflow?.profile_id ? ` on ${overflow.profile_id}` : "";
+  return overflow?.machine || run.resources?.overflow_machine
+    ? `This run uses a rented machine${provider}. Logs refresh every 1.5 seconds.`
+    : `Konro is preparing this run for a rented machine${provider}. Logs refresh every 1.5 seconds.`;
 }
 
-export function StopBar({ run }: { run: Run }) {
+export function StopBar({
+  run,
+  overflow,
+  overflowBlockReason,
+}: {
+  run: Run;
+  overflow?: RunOverflow | null;
+  overflowBlockReason?: RunOverflowBlockReason | null;
+}) {
   const cancel = useCancelRun();
   const button = useRef<HTMLButtonElement>(null);
   // The run ended, so this bar goes: the page's heading takes the focus.
   useFocusAfterRemoval(button, RUN_TITLE);
+  const showBudgetLink = run.status === "queued" && overflowBlockReason != null;
   return (
     <div className="om-card act-bar">
       <span className="om-spin" aria-hidden="true" />
-      <span className="act-bar-text">{activeRunText(run)}</span>
+      <span className="act-bar-text">
+        {activeRunText(run, overflow)}
+        {showBudgetLink ? (
+          <>
+            {" "}
+            <AppLink href={OVERFLOW_BUDGETS_HREF} className="om-link">
+              Review overflow budgets
+            </AppLink>
+          </>
+        ) : null}
+      </span>
       <ActionButton
         ref={button}
         variant="danger"
@@ -558,10 +590,10 @@ export function PlainOutput({ details, logs }: { details: RunDetails; logs: Logs
   );
 }
 
-export function SlotLifecycle({ run }: { run: Run }) {
+export function SlotLifecycle({ run, overflow }: { run: Run; overflow?: RunOverflow | null }) {
   const active = isActive(run.status);
   const remote = rentedSlot(run);
-  const rental = run.resources?.overflow_machine || run.resources?.overflow_usage_pending;
+  const rental = Boolean(overflow || run.resources?.overflow_machine || run.resources?.overflow_usage_pending);
   return (
     <section className="om-card" aria-labelledby="run-slot-t">
       <div className="om-card-h">
@@ -587,7 +619,7 @@ export function SlotLifecycle({ run }: { run: Run }) {
               {rental ? "Cleaned up the local workspace and containers" : "Deleted workspace and destroyed all job containers"}
             </SlotStep>
           )}
-          {rental && <RentalCleanup run={run} />}
+          {rental && <RentalCleanup run={run} overflow={overflow} />}
         </ol>
       </div>
     </section>
@@ -595,14 +627,20 @@ export function SlotLifecycle({ run }: { run: Run }) {
 }
 
 // Cleanup can outlive the run or a failed setup that sent it back to a local slot.
-function RentalCleanup({ run }: { run: Run }) {
-  if (run.resources?.overflow_minutes != null) return <SlotStep done>Rented machine released</SlotStep>;
+function RentalCleanup({ run, overflow }: { run: Run; overflow?: RunOverflow | null }) {
+  const settled = overflow ? overflow.state === "settled" : run.resources?.overflow_minutes != null;
+  const inferred = Boolean(overflow && settled && overflow.finished_inferred);
+  if (inferred) {
+    return <SlotStep done={false}>Rented machine not found in listing (estimated, may update later)</SlotStep>;
+  }
+  if (settled) return <SlotStep done>Rented machine released</SlotStep>;
   if (rentedSlot(run) && isActive(run.status)) {
     return <SlotStep done={false}>Release the rented machine after this run</SlotStep>;
   }
+  const hasMachine = Boolean(overflow?.machine || run.resources?.overflow_machine);
   return (
     <SlotStep done={false}>
-      {run.resources?.overflow_machine ? "Rented machine cleanup pending" : "Machine request unconfirmed"}
+      {hasMachine ? "Rented machine cleanup pending" : "Machine request unconfirmed"}
     </SlotStep>
   );
 }
@@ -699,7 +737,90 @@ export function limitsText(res: NonNullable<Run["resources"]>): string {
   return `${ram} / ${cpu}${source}`;
 }
 
-export function RunRail({ run }: { run: Run }) {
+function OverflowRentalCard({ overflow, remote }: { overflow: RunOverflow; remote: boolean }) {
+  const settled = overflow.state === "settled";
+  const inferred = settled && Boolean(overflow.finished_inferred);
+  const stateMark = inferred ? (
+    <span className="om-mark om-m-adv om-mk-hollow">Estimated, machine not found</span>
+  ) : settled ? (
+    <span className="om-mark om-m-all">Final</span>
+  ) : overflow.state === "pending" ? (
+    <span className="om-mark om-m-adv om-mk-dots">{overflow.machine ? "Cleanup pending" : "Request unconfirmed"}</span>
+  ) : (
+    <span className="om-mark om-l-feat">Held</span>
+  );
+
+  const noteParts: string[] = [];
+  if (inferred) {
+    noteParts.push(
+      "Estimated end time because the machine was missing from a complete provider listing. Deletion was not verified and this figure may be corrected if the machine appears later.",
+    );
+    if (overflow.overrun) noteParts.push("Runtime exceeded the initial reservation.");
+  } else if (settled) {
+    noteParts.push("Final local estimate from provider request through confirmed deletion.");
+    if (overflow.overrun) noteParts.push("Runtime exceeded the initial reservation.");
+  } else if (overflow.state === "pending") {
+    noteParts.push(
+      overflow.machine
+        ? "Cleanup is still pending and the hold stays active until deletion is confirmed."
+        : "Provider request was not confirmed and the hold stays active until reconciliation completes.",
+    );
+  } else {
+    noteParts.push("Reservation held until the rented machine is confirmed deleted.");
+  }
+  if (!remote) noteParts.push("This run fell back to a local slot after an overflow attempt.");
+  if (overflow.cost_unknown) noteParts.push("No hourly price was recorded for this lease.");
+
+  return (
+    <div className="om-stat" aria-label="Overflow rental">
+      <div className="act-stat-h">
+        <span className="om-stat-k">{remote ? "Overflow rental" : "Overflow rental (local fallback)"}</span>
+        {stateMark}
+      </div>
+      <Prop k="Provider">
+        <span className="om-mono act-cell-sm">{overflow.profile_id}</span>
+      </Prop>
+      {overflow.machine ? (
+        <Prop k="Machine">
+          <span className="om-mono act-cell-sm">{overflow.machine}</span>
+        </Prop>
+      ) : null}
+      {settled && overflow.minutes != null ? (
+        <Prop k="Machine time">
+          <span className="om-mono act-cell-mono">{overflow.minutes.toFixed(2)} machine minutes</span>
+        </Prop>
+      ) : overflow.held_minutes != null ? (
+        <Prop k="Held time">
+          <span className="om-mono act-cell-mono">{overflow.held_minutes.toFixed(2)} machine minutes</span>
+        </Prop>
+      ) : null}
+      {overflow.cost_unknown ? (
+        <Prop k={settled ? "Estimated charge" : "Held amount"}>
+          <span className="act-cell-sm">Not priced</span>
+        </Prop>
+      ) : settled && overflow.estimated_usd_micros != null ? (
+        <Prop k="Estimated charge">
+          <span className="om-mono act-cell-mono">{formatUsdMicros(overflow.estimated_usd_micros)}</span>
+        </Prop>
+      ) : overflow.held_usd_micros != null ? (
+        <Prop k="Held amount">
+          <span className="om-mono act-cell-mono">{formatUsdMicros(overflow.held_usd_micros)}</span>
+        </Prop>
+      ) : null}
+      <span className="om-stat-d">{noteParts.join(" ")}</span>
+    </div>
+  );
+}
+
+export function RunRail({
+  run,
+  overflow,
+  overflowBlockReason,
+}: {
+  run: Run;
+  overflow?: RunOverflow | null;
+  overflowBlockReason?: RunOverflowBlockReason | null;
+}) {
   const res = run.resources ?? null;
   const hasLimits = !!res && (res.requested_ram_mb != null || res.requested_cpus != null);
   const remote = rentedSlot(run);
@@ -713,6 +834,21 @@ export function RunRail({ run }: { run: Run }) {
         <Prop k="Status">
           <Glyph status={run.status} />
         </Prop>
+        {run.status === "queued" && run.wait_reason && run.wait_reason !== "Ready to start" ? (
+          <Prop k="Queue reason">
+            <span className="act-cell-sm">
+              {run.wait_reason}
+              {overflowBlockReason != null ? (
+                <>
+                  {" "}
+                  <AppLink href={OVERFLOW_BUDGETS_HREF} className="om-link">
+                    Budgets
+                  </AppLink>
+                </>
+              ) : null}
+            </span>
+          </Prop>
+        ) : null}
         <Prop k="Repository">
           <span className="act-strong5">{run.repo}</span>
         </Prop>
@@ -771,11 +907,18 @@ export function RunRail({ run }: { run: Run }) {
             <>
               {" "}{remote ? "Machine" : "Remote setup attempt"}{" "}
               <span className="om-mono">{res.overflow_machine}</span>
-              {res.overflow_minutes != null && <> · {res.overflow_minutes.toFixed(2)} machine minutes</>}
+              {res.overflow_minutes != null && (
+                <>
+                  {" "}· {res.overflow_minutes.toFixed(2)} machine minutes
+                  {overflow?.state === "settled" && overflow.finished_inferred ? " (estimated)" : ""}
+                </>
+              )}
             </>
           )}
         </span>
       </div>
+
+      {overflow ? <OverflowRentalCard overflow={overflow} remote={remote} /> : null}
 
       {remote && res && hasLimits && (
         <div className="om-stat" aria-label="Requested resources">

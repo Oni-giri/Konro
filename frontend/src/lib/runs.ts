@@ -23,6 +23,8 @@ import { isActive } from "./runFormat";
 export type RunsList = ApiSchema<"AdminRunsList">;
 export type Run = ApiSchema<"AdminRun">;
 export type RunDetails = ApiSchema<"AdminRunDetails">;
+export type RunOverflow = ApiSchema<"AdminRunOverflow">;
+export type RunOverflowBlockReason = NonNullable<RunDetails["overflow_block_reason"]>;
 export type RunJob = ApiSchema<"AdminRunJob">;
 export type RunStep = ApiSchema<"AdminRunStep">;
 export type RunReport = ApiSchema<"AdminRunReport">;
@@ -222,17 +224,41 @@ export function useClearLogs() {
 // ---- Run details ----
 
 export const RUN_POLL_MS = 1_500;
+export const RUN_PENDING_OVERFLOW_POLL_MS = 15_000;
+export const RUN_INFERRED_OVERFLOW_POLL_MS = 30_000;
+export const RUN_INFERRED_RECONCILE_WINDOW_MS = 30 * 60_000;
+
+/**
+ * Poll interval for run details. Active runs poll fast, open rentals poll every 15 s, and recent
+ * absence-inferred settlements poll every 30 s for a bounded window so late listings can update
+ * an open page without leaving infinite timers on old history.
+ */
+export function runPollMs(details: RunDetails | undefined, nowMs: number = Date.now()): number | false {
+  if (!details) return RUN_POLL_MS;
+  const { run, overflow } = details;
+  if (isActive(run.status)) return RUN_POLL_MS;
+  const pending = Boolean(run.resources?.overflow_usage_pending || overflow?.usage_pending);
+  if (pending) return RUN_PENDING_OVERFLOW_POLL_MS;
+  const inferred = Boolean(overflow?.state === "settled" && overflow.finished_inferred);
+  if (!inferred) return false;
+  const anchorIso = run.finished_at ?? run.started_at ?? run.created_at;
+  const anchorMs = anchorIso ? Date.parse(anchorIso) : Number.NaN;
+  if (!Number.isFinite(anchorMs)) return false;
+  const ageMs = nowMs - anchorMs;
+  if (ageMs >= RUN_INFERRED_RECONCILE_WINDOW_MS || ageMs < -RUN_INFERRED_RECONCILE_WINDOW_MS) return false;
+  return RUN_INFERRED_OVERFLOW_POLL_MS;
+}
 
 export function runQuery(runId: string) {
-  const base = polling(getQuery("/admin/api/runs/{run_id}", { run_id: runId }), (details) =>
-    details && !isActive(details.run.status) ? 15_000 : RUN_POLL_MS,
-  );
+  const base = polling(getQuery("/admin/api/runs/{run_id}", { run_id: runId }), (details) => {
+    const ms = runPollMs(details);
+    return ms === false ? RUN_PENDING_OVERFLOW_POLL_MS : ms;
+  });
   return queryOptions({
     ...base,
-    // Machine cleanup can finish later. Poll slowly until usage settles.
+    // Machine cleanup can finish later, and an inferred end can be corrected by a later listing.
     refetchInterval: (query: Query<RunDetails, Error, RunDetails, readonly unknown[]>) => {
-      const run = query.state.data?.run;
-      if (run && !isActive(run.status) && !run.resources?.overflow_usage_pending) return false;
+      if (runPollMs(query.state.data) === false) return false;
       return base.refetchInterval(query);
     },
   });

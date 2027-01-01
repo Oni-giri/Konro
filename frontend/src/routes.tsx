@@ -9,7 +9,7 @@ import { Outlet, type LazyRouteFunction, type RouteObject } from "react-router";
 import { AppShell } from "./components/AppShell";
 import { Loading } from "./components/Loading";
 import { RouteError } from "./components/RouteError";
-import { activityParams, activityQuery, backupQuery, githubQuery, impactDays, impactQuery, tokensQuery } from "./lib/adminQueries";
+import { activityParams, activityQuery, backupQuery, githubQuery, impactDays, impactQuery, overflowQuery, tokensQuery } from "./lib/adminQueries";
 import type { AppRouteHandle } from "./lib/prefetch";
 import { repoIdParam, repoLimitsQuery, repoSchedulesQuery, reposQuery } from "./lib/repos";
 import { routeTree, type PageModule, type RouteId, type RouteSpec } from "./routePaths";
@@ -64,7 +64,7 @@ const parts: Record<RouteId, RouteParts> = {
     handle: { prefetch: ({ params }) => repoQueries(params.repoId, repoSchedulesQuery) } satisfies AppRouteHandle,
   },
   impact: {
-    handle: { prefetch: ({ searchParams }) => [impactQuery(impactDays(searchParams))] } satisfies AppRouteHandle,
+    handle: { prefetch: ({ searchParams }) => [impactQuery(impactDays(searchParams)), overflowQuery] } satisfies AppRouteHandle,
   },
   tokens: { handle: { prefetch: () => [tokensQuery] } satisfies AppRouteHandle },
   github: { handle: { prefetch: () => [githubQuery] } satisfies AppRouteHandle },

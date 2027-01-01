@@ -26,6 +26,7 @@
    - **Reuse a recent passing result (hours, 0 = off):** optional, off by default. See [Reuse a recent passing result](api.md#reuse-a-recent-passing-result-opt-in).
    - **Max active runs** and **Queue priority:** optional. See [Sharing the queue fairly](queue.md#sharing-the-queue-fairly).
    - **Cancel outdated branch runs** and **Default branch:** optional, off by default. See [Cancel outdated branch runs by default](api.md#cancel-outdated-branch-runs-by-default).
+   - **Allow runs on rented machines.** Optional, off by default. Allows eligible queued runs to use configured [rented machines](queue.md#rented-machines) when the server and profile allowlists also permit this repository.
    - **Allow Docker inside workflow jobs (risky):** shown only when the server allows it with [`KONRO_ALLOW_DIND_JOBS`](configuration.md#environment-variables).
 3. Click **Save repository**.
    - Clone credentials and workflow secrets are encrypted at rest with Fernet (`AES-128-CBC` + `HMAC-SHA256`), never returned by any API or UI response, and automatically masked (`***`) in run logs.

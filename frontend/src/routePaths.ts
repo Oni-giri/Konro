@@ -59,7 +59,7 @@ export const routeTree = [
           { id: "repos", path: "repos", page: "pages/repos/Repos", data: ["/repos"] },
           { id: "repo-limits", path: "repos/:repoId/limits", page: "pages/repos/RepoLimits", data: ["/repos/:repoId/limits"] },
           { id: "repo-schedules", path: "repos/:repoId/schedules", page: "pages/repos/RepoSchedules", data: ["/repos/:repoId/schedules"] },
-          { id: "impact", path: "impact", page: "pages/admin/Impact", data: ["/impact?days=30"] },
+          { id: "impact", path: "impact", page: "pages/admin/Impact", data: ["/impact?days=30", "/overflow"] },
           { id: "tokens", path: "tokens", page: "pages/admin/Tokens", data: ["/tokens"] },
           { id: "github", path: "github", page: "pages/admin/GitHub", data: ["/github"] },
           { id: "activity", path: "activity", page: "pages/admin/Activity", data: ["/activity?limit=200&offset=0"] },

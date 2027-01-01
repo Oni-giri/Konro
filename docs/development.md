@@ -4,6 +4,7 @@
 
 - [Level 1 (No Docker required)](#level-1-no-docker-required)
 - [Web app (frontend)](#web-app-frontend)
+- [Overflow budgets two-profile walkthrough (offline)](#overflow-budgets-two-profile-walkthrough-offline)
 - [Level 2 (Real isolated Docker-in-Docker daemon + `act` v0.2.98)](#level-2-real-isolated-docker-in-docker-daemon--act-v0298)
 - [Level 3 (Plain Docker Compose stack smoke test)](#level-3-plain-docker-compose-stack-smoke-test)
 - [Design system (Omakase)](#design-system-omakase)
@@ -43,6 +44,78 @@ pip install .
 Without a build, the pages return a `503` with these instructions. A damaged or incomplete build gets its own `503`, and Konro logs why when it starts; the Docker image refuses to build with one. The app's TypeScript types come from the `/admin/api` routes: after changing one, run `python scripts/admin_api_types.py` and commit `frontend/src/api/`; a Level 1 test fails until you do.
 
 [frontend/DEVELOPMENT.md](../frontend/DEVELOPMENT.md) covers the checks (including `npm run brand`), size limits, the dev server (`python scripts/dev_server.py` with `npm run dev`, which reads `KONRO_DEV_BACKEND`) and CI. [frontend/README.md](../frontend/README.md) explains `frontend/route-map.json`, which says where each old UI route went in the React UI; `tests/test_ui_route_inventory.py` fails when a route is missing from it.
+
+## Overflow budgets two-profile walkthrough (offline)
+
+You can verify multi-profile overflow configuration, UTC monthly accounting, failover, pause persistence, admin API security, and the React UI locally without network access, Docker, or real provider credentials. Every test below uses fake clocks, fake provider clients, temporary SQLite files, and synthetic placeholder keys.
+
+### 1. Check a two-profile limit configuration offline
+
+A typical two-profile setup caps a preferred profile at `$20.00` (`$0.40/h` plus `$0.02/start`), a backup profile at `$50.00` (`$0.80/h`), and the combined server at `$60.00` alongside the server-wide machine and hour limits. Keep real keys out of `.env` files committed to source control and use synthetic placeholder keys for local checks.
+
+```bash
+export KONRO_OVERFLOW_PROVIDERS='[{"id":"daytona-primary","adapter":"daytona","cpus":4,"ram_mb":8192,"max_machines":2,"max_hours":60,"max_usd":"20.00","usd_per_hour":"0.40","usd_per_start":"0.02","repos":["alpha","beta"]},{"id":"daytona-backup","adapter":"daytona","cpus":8,"ram_mb":16384,"max_usd":"50.00","usd_per_hour":"0.80","repos":["alpha"]}]'
+export KONRO_OVERFLOW_API_KEYS='{"daytona-primary":"SYNTHETIC_PRIMARY_KEY","daytona-backup":"SYNTHETIC_BACKUP_KEY"}'
+export KONRO_OVERFLOW_MAX_USD='60.00'
+```
+
+Verify that all three Compose files pass these settings through, that the example in [Configuration](configuration.md#overflow-provider-profiles) parses cleanly, and that invalid or conflicting configurations fail safely without echoing secrets.
+
+```bash
+python -m pytest -q tests/test_compose_settings.py -k overflow
+python -m pytest -q tests/test_overflow_budgets.py -k test_config
+```
+
+### 2. Run the automated overflow and budget suites
+
+Run the focused backend tests covering exact microdollar quotes, UTC month boundaries, independent SQLite connection races, multi-profile failover, uncertain allocations, legacy schema migration, admin API auth/CSRF, Compose setting pass-through, and documentation checks.
+
+```bash
+python -m pytest -q \
+  tests/test_overflow_budgets.py \
+  tests/test_overflow_worker_multi.py \
+  tests/test_overflow.py \
+  tests/test_overflow_daytona.py \
+  tests/test_admin_api_overflow.py \
+  tests/test_compose_settings.py \
+  tests/test_konro_port.py \
+  tests/test_konro_brand.py \
+  tests/test_docs_links.py
+```
+
+To inspect specific acceptance scenarios individually, run named tests directly.
+
+```bash
+# Worked example 1 (900 s reservation, $0.12 exact fit vs $0.119999, 180 s settlement to $0.04)
+python -m pytest -q tests/test_overflow_budgets.py::test_worked_example_one_exact_quote_fit_and_settlement
+
+# Worked example 2 (23:55 UTC Dec 31 boundary split, midnight rollover, and settlement)
+python -m pytest -q tests/test_overflow_budgets.py::test_worked_example_two_utc_boundary_dec_to_jan_midnight_delay_and_settlement
+
+# Independent SQLite connection race across two profiles sharing global caps
+python -m pytest -q tests/test_overflow_budgets.py::test_concurrent_claims_across_two_profiles_sharing_global_caps
+
+# Definitive refusal reassigning to backup and settling at frozen prices
+python -m pytest -q tests/test_overflow_worker_multi.py::test_two_profile_worker_reassignment_on_not_provisioned_and_pricing_settlement
+
+# Cross-profile ownership isolation including legacy daytona labels
+python -m pytest -q tests/test_overflow_worker_multi.py::test_shared_account_and_overlapping_machine_id_isolation_including_legacy
+
+# Legacy v24 upgrade preserving open leases and failing closed on unpriced USD caps
+python -m pytest -q tests/test_overflow_budgets.py::test_upgrade_from_v24_preserves_open_and_finished_leases_and_fails_closed_on_unknown_cost
+```
+
+### 3. Verify API types, frontend checks, and browser views
+
+Check that generated admin API types match the server, run frontend unit tests and build checks, and exercise the Impact overflow budget controls and run page states in Chromium with fake data.
+
+```bash
+python scripts/admin_api_types.py --check
+(cd frontend && npm run api-types -- --check && npm run typecheck && npm test && npm run build && npm run size && npm run brand)
+python -m pytest -q -m browser tests/browser/test_overflow_budgets.py
+```
+
+Never pass `--daytona-live` when running the offline verification above.
 
 ## Level 2 (Real isolated Docker-in-Docker daemon + `act` v0.2.98)
 

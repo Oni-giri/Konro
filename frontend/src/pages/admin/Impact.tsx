@@ -17,6 +17,7 @@ import {
   IMPACT_DEFAULT_DAYS,
   plural,
   useImpact,
+  useOverflow,
   useSaveImpactSettings,
   type ImpactPage,
   useDraft,
@@ -26,6 +27,7 @@ import { useRefreshError } from "../../lib/data";
 import { usePageTitle } from "../../lib/page";
 import { useToast } from "../../lib/toasts";
 import { Panel, Select } from "../../omakase";
+import { OverflowSection } from "./OverflowBudgets";
 
 const PERIODS = [7, 30, 90, 365];
 
@@ -35,6 +37,7 @@ export function Component() {
   const days = impactDays(search);
   const navigate = useNavigate();
   const impact = useImpact(days);
+  const overflow = useOverflow();
   const refreshError = useRefreshError(impact);
   const data = impact.data;
   // While another period loads, the last one stays on screen; the choice shows the new one.
@@ -74,6 +77,7 @@ export function Component() {
             <Capacity data={data} />
             <Cost data={data} />
           </div>
+          <OverflowSection overflow={overflow} />
           <Settings data={data} days={data.days} />
         </>
       ) : impact.isError ? (

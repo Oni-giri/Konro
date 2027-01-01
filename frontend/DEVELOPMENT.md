@@ -169,7 +169,8 @@ when a refresh fails (show `refreshError(result)` as a note). Preload a page's c
 hover or focus with its route's `handle.prefetch` (`lib/prefetch.ts`; never logs).
 
 A page area's hooks go in their own module, for example `lib/repos.ts` (Repositories, Limits and
-Schedules, ACT-48) and `lib/admin.ts` (API tokens, Activity, Backup, GitHub and Impact, ACT-49).
+Schedules, ACT-48) and `lib/admin.ts` (API tokens, Activity, Backup, GitHub, Impact and overflow
+budgets, ACT-49).
 
 Every action (POST, PUT, DELETE) uses `useAction` (`lib/action.ts`), never TanStack's
 `useMutation`: a mutation keeps its variables and result in the mutation cache for minutes after

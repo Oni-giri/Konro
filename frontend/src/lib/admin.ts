@@ -11,10 +11,13 @@ import { useAction } from "./action";
 import { apiPath, apiRequest, loadSession, type ApiBody, type ApiOk, type ApiSchema } from "./api";
 import {
   ACTIVITY_DEFAULT_LIMIT,
+  OVERFLOW_ACTIVE_POLL_MS,
+  OVERFLOW_IDLE_POLL_MS,
   activityQuery,
   backupQuery,
   githubQuery,
   impactQuery,
+  overflowQuery,
   tokensQuery,
   type ActivityParams,
 } from "./adminQueries";
@@ -33,6 +36,12 @@ export type GitHubSettings = ApiSchema<"AdminGitHubSettings">;
 export type GitHubRepo = ApiSchema<"AdminGitHubRepo">;
 export type PrCommit = ApiSchema<"AdminPrCommit">;
 export type ImpactPage = ApiSchema<"AdminImpact">;
+export type OverflowBudgets = ApiSchema<"AdminOverflowBudgets">;
+export type OverflowServer = ApiSchema<"AdminOverflowServer">;
+export type OverflowProfile = ApiSchema<"AdminOverflowProfile">;
+export type OverflowHistoricalProfile = ApiSchema<"AdminOverflowHistoricalProfile">;
+export type OverflowHoursMeter = ApiSchema<"AdminOverflowHoursMeter">;
+export type OverflowUsdMeter = ApiSchema<"AdminOverflowUsdMeter">;
 
 // ---- API tokens ----
 
@@ -253,6 +262,49 @@ export function useSaveImpactSettings(days: number) {
         refetchType: "none",
       });
     },
+  );
+}
+
+// ---- Overflow rental budgets ----
+
+/**
+ * Current UTC month overflow budgets. Polls only when overflow is enabled, faster while a hold is
+ * open so settlement shows promptly.
+ */
+export function useOverflow() {
+  const polled = polling(overflowQuery, (data) =>
+    data?.server?.has_active_hold ? OVERFLOW_ACTIVE_POLL_MS : OVERFLOW_IDLE_POLL_MS,
+  );
+  return useQuery({
+    ...polled,
+    refetchInterval: (query) => (query.state.data?.enabled ? polled.refetchInterval(query) : false),
+  });
+}
+
+export function useSetOverflowPause() {
+  return useAction(
+    (paused: boolean) =>
+      apiRequest<ApiOk<"/admin/api/overflow/pause", "put">>("/overflow/pause", {
+        method: "PUT",
+        body: { paused },
+      }),
+    (budgets, _v, client) => client.setQueryData(overflowQuery.queryKey, budgets),
+    [overflowQuery.queryKey],
+  );
+}
+
+export function useSetOverflowProfilePause() {
+  return useAction(
+    ({ profileId, paused }: { profileId: string; paused: boolean }) =>
+      apiRequest<ApiOk<"/admin/api/overflow/profiles/{profile_id}/pause", "put">>(
+        apiPath("/admin/api/overflow/profiles/{profile_id}/pause", { profile_id: profileId }),
+        {
+          method: "PUT",
+          body: { paused },
+        },
+      ),
+    (budgets, _v, client) => client.setQueryData(overflowQuery.queryKey, budgets),
+    [overflowQuery.queryKey],
   );
 }
 
