@@ -1724,6 +1724,14 @@ _BLOCK_MESSAGES: dict[QueueBlockReason, str] = {
 }
 
 
+def remaining_queue_delay(cfg: Overflow, now: datetime, created_at: datetime) -> int:
+    """Seconds until eligibility. A clock rollback cannot re-enable a disabled delay."""
+    if cfg.after_seconds == 0:
+        return 0
+    waited = (to_utc(now) - to_utc(created_at)).total_seconds()
+    return max(0, math.ceil(cfg.after_seconds - waited))
+
+
 def explain_run_overflow_block_detail(
     conn: sqlite3.Connection,
     cfg: Overflow,
@@ -1739,12 +1747,9 @@ def explain_run_overflow_block_detail(
     """Return a structured overflow block code and concise queue reason, or (None, None) if ready."""
     now_utc = to_utc(now)
     if created_at is not None:
-        waited = (now_utc - to_utc(created_at)).total_seconds()
-        if waited < cfg.after_seconds:
-            return (
-                None,
-                f"Waiting {math.ceil(cfg.after_seconds - waited)}s before trying overflow providers",
-            )
+        remaining = remaining_queue_delay(cfg, now_utc, created_at)
+        if remaining:
+            return None, f"Waiting {remaining}s before trying overflow providers"
 
     ctx = admission if admission is not None else AdmissionContext(conn, cfg, now_utc)
     chosen, reasons = ctx.select_profile(

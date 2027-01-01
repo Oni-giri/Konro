@@ -18,4 +18,6 @@ Act-CI is now **Konro**, a self-hosted service for running GitHub Actions workfl
 
 For standalone installations, keep the same Compose project name and volumes. Drain active runs and save a database backup and its master key before switching to the published Konro image. Follow the [upgrade and rollback instructions](vps.md#upgrade-from-act-ci).
 
+If you enable [rented machines](queue.md#rented-machines), Konro can now request one as soon as local slots cannot take an eligible run. This includes paid providers. To keep the two-minute wait from earlier source builds, set `KONRO_OVERFLOW_AFTER_SECONDS=120`.
+
 The Compose files now pass every documented setting on to Konro, so some settings in `.env` (or in the shell that runs Compose) that Act-CI 0.4.1's files ignored take effect after the update, and a few of them stop `web` from starting if they don't fit together. Check `.env` against the list in [Before you update](vps.md#before-you-update) first.

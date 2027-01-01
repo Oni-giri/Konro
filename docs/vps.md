@@ -326,6 +326,8 @@ docker compose -p act-ci exec -T web sh -ec '
 
 ### Before you update
 
+If you use [rented machines](queue.md#rented-machines), the default queue delay has changed from 120 seconds to zero. This can start paid machines sooner when local slots are busy. Set `KONRO_OVERFLOW_AFTER_SECONDS=120` before updating to keep the previous wait. Explicit delays still apply.
+
 1. **Check for active runs.** [Drain mode](queue.md#drain-before-a-restart) stops new runs from starting and tells you when it's safe to restart. Or check by hand:
    - Open **Runs** in the web UI and select **Running**, or query the API with an [API token](repositories.md#api-tokens) (operator or viewer) in `KONRO_TOKEN`, set as in the [REST API guide](api.md):
      ```bash

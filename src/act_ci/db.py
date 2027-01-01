@@ -1964,14 +1964,22 @@ class Database:
         allow_dind_jobs_enabled: bool = False,
         now_dt: datetime | None = None,
         remote: overflow_config.Overflow | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> dict[str, Any] | None:
-        """Atomically pick the next runnable queued run and reserve its slot & budget."""
+        """Atomically pick the next runnable queued run and reserve its slot & budget.
+
+        Pass an existing write transaction to check local and overflow slots together.
+        """
         budgets_enabled = remote is None and ram_budget_mb is not None and cpu_budget is not None
         healthy_list = list(healthy_slots)
         if not healthy_list:
             return None
 
-        with self.connection(write=True) as conn:
+        if connection is not None and not connection.in_transaction:
+            raise ValueError("Claiming a run requires a transaction")
+        with (
+            nullcontext(connection) if connection is not None else self.connection(write=True)
+        ) as conn:
             now_obj = self._normalize_utc_dt(now_dt)
             now = now_obj.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             active_rows = conn.execute(
@@ -2081,7 +2089,7 @@ class Database:
                     created = self._parse_iso_dt(row["created_at"])
                     if (
                         not created
-                        or (now_obj - created).total_seconds() < remote.after_seconds
+                        or overflow_budget.remaining_queue_delay(remote, now_obj, created)
                         or not bool(row["repo_allow_overflow"])
                         or row["repo_job_allowed_networks"] != ""
                         or row["repo_runner_build"] != "off"
@@ -2446,7 +2454,7 @@ class Database:
                 ):
                     return local_reason
                 created = self._parse_iso_dt(row["created_at"])
-                if not created or (now_obj - created).total_seconds() < remote.after_seconds:
+                if not created or overflow_budget.remaining_queue_delay(remote, now_obj, created):
                     return local_reason
                 if overflow_admission is None:
                     overflow_admission = overflow_budget.AdmissionContext(conn, remote, now_obj)

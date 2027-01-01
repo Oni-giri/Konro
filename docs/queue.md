@@ -26,7 +26,9 @@ By default, queued runs start oldest first. Two optional settings share the queu
 
 ## Rented machines
 
-When local slots are busy or the local resource budget or Docker lock blocks a run, a run that has waited `KONRO_OVERFLOW_AFTER_SECONDS` (two minutes by default) can use a disposable rented machine on one or more configured overflow profiles. This helps several pull requests run at once while keeping the jobs of one run together.
+Konro tries local slots first. If they are busy or the local resource budget or Docker lock blocks an eligible run, Konro can request a rented machine immediately. All jobs of one run stay together on the same machine.
+
+`KONRO_OVERFLOW_AFTER_SECONDS` sets the minimum time a run must spend in the queue before Konro considers any configured provider. The default is `0`, including for paid providers. Set it to `120` to give local slots two minutes to free up. Machine provisioning and checkout transfer still take time.
 
 ### Single provider and ordered profiles
 
