@@ -631,7 +631,7 @@ async def test_single_free_config_and_factory(monkeypatch, prefix):
     assert cfg is not None and not cfg.is_multi_profile and cfg.slot_limit == 1
     (item,) = cfg.effective_profiles
     assert (item.adapter, item.id, item.cpus, item.ram_mb) == ("instabox", "instabox", 4, 8192)
-    assert item.max_machines == 1 and item.max_hours == 100 and cfg.after_seconds == 120
+    assert item.max_machines == 1 and item.max_hours == 100 and cfg.after_seconds == 0
     assert item.has_quote and item.usd_per_hour_micros == item.usd_per_start_micros == 0
     assert KEY not in repr(cfg) and KEY not in repr(item)
     clients = await build_providers(cfg)

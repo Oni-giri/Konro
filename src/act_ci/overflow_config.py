@@ -17,7 +17,7 @@ LEGACY_PROFILE_ID = "daytona"
 SUPPORTED_ADAPTERS = frozenset({"daytona", "instabox"})
 MICRODOLLARS_PER_USD, US_PER_SECOND, US_PER_HOUR = 1_000_000, 1_000_000, 3_600_000_000
 DEFAULT_CPUS, DEFAULT_RAM_MB, DEFAULT_MAX_MACHINES = 4, 8192, 2
-DEFAULT_AFTER_SECONDS, DEFAULT_MAX_HOURS = 120, 100.0
+DEFAULT_AFTER_SECONDS, DEFAULT_MAX_HOURS = 0, 100.0
 MAX_CPUS, MAX_RAM_MB, MAX_MACHINES = 1024, 1_048_576, 1000
 MAX_AFTER_SECONDS, MAX_PROFILES, MAX_IMAGE_LEN, _MAX_NUM_LEN = 30 * 86400, 64, 512, 64
 MAX_HOURS, MAX_USD = Decimal(1_000_000), Decimal(1_000_000)
@@ -420,7 +420,7 @@ class OverflowProfile:
 class Overflow:
     """Server-wide overflow settings for single-provider and ordered multi-profile modes.
 
-    Defaults are 2 slots (1 for InstaBox alone), 100 UTC hours/month and a 120 s wait.
+    Defaults are 2 slots (1 for InstaBox alone), 100 UTC hours/month and no queue delay.
     """
 
     api_key: str = field(default="", repr=False)

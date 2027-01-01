@@ -668,13 +668,19 @@ def test_compose_overflow_multi_profile_and_alias_precedence(compose_file, monke
     assert cfg.max_machines == 2 and cfg.slot_limit == 2
     assert cfg.max_hours == 50.0
     assert cfg.max_usd_micros == 60_000_000
-    assert cfg.after_seconds == 120
+    assert cfg.after_seconds == 0
     assert cfg.effective_profiles[1].max_machines is None
     assert cfg.effective_profiles[1].max_hours is None
     assert secret_a not in repr(cfg) and secret_b not in repr(cfg)
 
+    host_env["ACT_CI_OVERFLOW_AFTER_SECONDS"] = "30"
+    _apply_compose_env(compose_file, host_env, monkeypatch)
+    legacy = load_settings().overflow
+    assert legacy is not None and legacy.after_seconds == 30
+
     # Explicit KONRO_* overrides ACT_CI_* (including 0 pausing a scope).
     override_env = host_env | {
+        "KONRO_OVERFLOW_AFTER_SECONDS": "120",
         "KONRO_OVERFLOW_MAX_MACHINES": "4",
         "KONRO_OVERFLOW_MAX_HOURS": "0",
         "KONRO_OVERFLOW_MAX_USD": "0",
@@ -682,6 +688,7 @@ def test_compose_overflow_multi_profile_and_alias_precedence(compose_file, monke
     _apply_compose_env(compose_file, override_env, monkeypatch)
     overridden = load_settings().overflow
     assert overridden is not None
+    assert overridden.after_seconds == 120
     assert overridden.max_machines == 4 and overridden.slot_limit == 4
     assert overridden.max_hours == 0.0
     assert overridden.max_usd_micros == 0
@@ -699,6 +706,7 @@ def test_instabox_free_and_documented_fallback_through_compose(compose_file, mon
     )
     single = load_settings().overflow
     assert single and single.slot_limit == 1 and single.adapter == "instabox"
+    assert single.after_seconds == 0
     assert single.usd_per_hour_micros == 0 and key not in repr(single)
 
     text = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
@@ -714,6 +722,7 @@ def test_instabox_free_and_documented_fallback_through_compose(compose_file, mon
     )
     multi = load_settings().overflow
     assert multi and multi.slot_limit == 2 and key not in repr(multi)
+    assert multi.after_seconds == 0
     free, paid = multi.effective_profiles
     assert (free.adapter, paid.adapter) == ("instabox", "daytona")
     assert free.usd_per_hour_micros == 0 and paid.max_usd_micros == 5_000_000
@@ -745,7 +754,7 @@ def test_docs_overflow_profile_example_loads_through_compose(compose_file, monke
     assert [p.id for p in cfg.effective_profiles] == ids
     assert cfg.max_machines == 2 and cfg.slot_limit == 2
     assert cfg.max_hours == 100.0
-    assert cfg.after_seconds == 120
+    assert cfg.after_seconds == 0
     assert cfg.max_usd_micros == 60_000_000
     assert cfg.effective_profiles[0].allows_repo("alpha")
     assert not cfg.effective_profiles[1].allows_repo("beta")

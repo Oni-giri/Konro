@@ -230,7 +230,7 @@ def test_config_off_by_default_and_legacy_single_provider_with_usd(monkeypatch):
     assert not cfg.is_multi_profile
     assert cfg.max_hours == 100.0
     assert cfg.max_machines == 2
-    assert cfg.after_seconds == 120
+    assert cfg.after_seconds == 0
     assert cfg.usd_per_hour_micros == 400_000
     assert cfg.usd_per_start_micros == 20_000
     assert cfg.max_usd_micros == 20_500_000
@@ -269,7 +269,7 @@ def test_config_multi_profile_preserves_safe_server_defaults_and_aliases(monkeyp
     assert base.is_multi_profile
     assert base.max_machines == 2
     assert base.max_hours == 100.0
-    assert base.after_seconds == 120
+    assert base.after_seconds == 0
     assert base.max_usd_micros is None
     assert base.slot_limit == 2
     assert all(p.max_machines is None and p.max_hours is None for p in base.effective_profiles)

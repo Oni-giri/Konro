@@ -434,38 +434,36 @@ class RunnerWorker:
         """Claim the next run for a free slot, unless drain mode is on."""
         if self.queue_control is not None and self.queue_control.draining:
             return None
-        if avail_ids:
-            local = self.db.claim_next_run(
-                healthy_slots=avail_ids,
-                ram_budget_mb=self.settings.ram_budget_mb,
-                cpu_budget=self.settings.cpu_budget,
-                default_run_ram_mb=self.settings.default_run_ram_mb,
-                default_run_cpus=self.settings.default_run_cpus,
-                max_skip_wait_seconds=self.settings.max_skip_wait_seconds,
-                live_available_ram_mb=self.get_live_available_ram_mb(),
-                allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
-            )
-            if local:
-                return local
-        # A local slot can be idle but blocked by the Docker lock or host budget.
-        if not self.pool or not self.settings.overflow or self.settings.job_allowed_networks:
+        remote_ids = []
+        if self.pool and self.settings.overflow and not self.settings.job_allowed_networks:
+            remote_ids = [
+                st.slot.slot_id
+                for st in self.slots
+                if st.slot.remote and st.healthy and not st.task and not st.active_run_id
+            ]
+        if not avail_ids and not remote_ids:
             return None
-        free = [
-            st.slot.slot_id for st in self.slots
-            if st.slot.remote and st.healthy and not st.task and not st.active_run_id
-        ]
-        if not free:
-            return None
-        return self.db.claim_next_run(
-            healthy_slots=free,
-            remote=self.settings.overflow,
-            ram_budget_mb=None,
-            cpu_budget=None,
-            default_run_ram_mb=self.settings.default_run_ram_mb,
-            default_run_cpus=self.settings.default_run_cpus,
-            max_skip_wait_seconds=self.settings.max_skip_wait_seconds,
-            allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
-        )
+        live_ram = self.get_live_available_ram_mb() if avail_ids else None
+        # A new arrival between checks must never bypass an idle local slot.
+        with self.db.connection(write=True) as conn:
+            for slots, remote in ((avail_ids, None), (remote_ids, self.settings.overflow)):
+                if not slots:
+                    continue
+                run = self.db.claim_next_run(
+                    connection=conn,
+                    healthy_slots=slots,
+                    remote=remote,
+                    ram_budget_mb=self.settings.ram_budget_mb if remote is None else None,
+                    cpu_budget=self.settings.cpu_budget if remote is None else None,
+                    default_run_ram_mb=self.settings.default_run_ram_mb,
+                    default_run_cpus=self.settings.default_run_cpus,
+                    max_skip_wait_seconds=self.settings.max_skip_wait_seconds,
+                    live_available_ram_mb=live_ram if remote is None else None,
+                    allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
+                )
+                if run:
+                    return run
+        return None
 
     def get_live_available_ram_mb(self) -> int | None:
         if not self.settings.budgets_enabled or not self.settings.check_live_host_ram:

@@ -153,18 +153,92 @@ def test_overflow_settings(monkeypatch):
         Overflow.from_env()
 
 
-def test_local_first_wait_limit_capacity_and_isolation(setup):
+def test_default_prefers_local_then_uses_overflow_immediately(setup, monkeypatch):
+    freeze_db_clock(monkeypatch, datetime(2026, 6, 15, 12, 0, tzinfo=UTC))
     w = setup.worker
-    first, second, third, fourth = [enqueue(setup) for _ in range(4)]
-    assert w._claim_next(["slot-0"])["id"] == first
     w.settings = replace(w.settings, overflow=Overflow("key"))
-    assert not w._claim_next([])
-    w.settings = replace(w.settings, overflow=Overflow("key", after_seconds=0))
-    assert w._claim_next([])["id"] == second
+    first, second, third, fourth = [enqueue(setup) for _ in range(4)]
+    local = w._claim_next(["slot-0"])
+    assert (local["id"], local["assigned_slot"]) == (first, "slot-0")
+    remote = w._claim_next([])
+    assert (remote["id"], remote["assigned_slot"]) == (second, "overflow-0")
     assert w._claim_next([])["id"] == third
     assert not w._claim_next([])
     setup.db.release_run_reservation(first)
     assert w._claim_next(["slot-0"])["id"] == fourth
+
+
+def test_arrival_between_checks_cannot_skip_idle_local_slot(setup, monkeypatch):
+    db = setup.db
+    claim, connect = db.claim_next_run, db._connect
+    attempted = False
+
+    def nonblocking_connect():
+        conn = connect()
+        conn.execute("PRAGMA busy_timeout=0")
+        return conn
+
+    def claim_with_arrival(**kwargs):
+        nonlocal attempted
+        result = claim(**kwargs)
+        if kwargs.get("remote") is None and result is None:
+            # Try to queue a run from a separate connection exactly after the local check.
+            attempted = True
+            with pytest.raises(sqlite3.OperationalError) as exc:
+                enqueue(setup)
+            assert exc.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "_connect", nonblocking_connect)
+        patch.setattr(db, "claim_next_run", claim_with_arrival)
+        assert setup.worker._claim_next(["slot-0"]) is None
+        assert attempted
+
+    # Once the scheduler commits, the waiting writer can proceed.
+    run = enqueue(setup)
+    local = setup.worker._claim_next(["slot-0"])
+    assert (local["id"], local["assigned_slot"]) == (run, "slot-0")
+
+
+@pytest.mark.parametrize(
+    ("delay", "elapsed", "expected_wait"),
+    [
+        (0, -1, None),  # A backward clock adjustment cannot re-enable a disabled delay.
+        (120, 119, "Waiting 1s before trying overflow providers"),
+        (120, 120, None),
+    ],
+)
+def test_overflow_delay_from_enqueue_matches_queue_reasons(
+    setup, monkeypatch, delay, elapsed, expected_wait
+):
+    from act_ci.overflow_budget import explain_run_overflow_block
+
+    created = freeze_db_clock(monkeypatch, datetime(2026, 6, 15, 12, 0, tzinfo=UTC))
+    cfg = Overflow("key", after_seconds=delay)
+    setup.worker.settings = replace(setup.worker.settings, overflow=cfg)
+    run = enqueue(setup)
+    now = freeze_db_clock(monkeypatch, created + timedelta(seconds=elapsed))
+    reasons = setup.db.explain_queued_runs(
+        healthy_slots=[],
+        ram_budget_mb=None,
+        cpu_budget=None,
+        default_run_ram_mb=4096,
+        default_run_cpus=2,
+        max_skip_wait_seconds=900,
+        remote=cfg,
+    )
+    assert reasons[run] == ("No free slot" if expected_wait else "Ready to start on overflow")
+    with setup.db.connection() as conn:
+        reason = explain_run_overflow_block(
+            conn, cfg, now=now, repo_name="demo", timeout_seconds=1800, created_at=created
+        )
+        assert reason == expected_wait
+    claim = setup.worker._claim_next([])
+    if expected_wait:
+        assert claim is None
+    else:
+        assert claim["id"] == run
 
 
 def test_smaller_machine_checks_only_resolved_limits(setup):
