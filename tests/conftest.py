@@ -17,6 +17,7 @@ from act_ci.config import Settings
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--daytona-live", action="store_true", help="Run the paid Daytona smoke test")
+    parser.addoption("--instabox-live", action="store_true", help="Run the InstaBox Free smoke test")
     # Here, not in tests/browser/conftest.py: pytest reads options only from conftests it loads at
     # startup, which that one isn't when pytest runs on tests/ (the default).
     parser.addoption("--browser-name", action="append", default=[], metavar="NAME",

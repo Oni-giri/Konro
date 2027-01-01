@@ -21,8 +21,9 @@ from daytona.v2.errors import (
 )
 from daytona.v2.types import CpuArch, DaytonaConfig, Resources
 
-from act_ci.overflow import ROOT, BootFailed, NotProvisioned
+from act_ci.overflow import BootFailed, NotProvisioned
 from act_ci.overflow_config import Overflow, OverflowProfile
+from act_ci.remote_act import ROOT, act_argv, prepare_command
 
 _ARCHITECTURES: dict[str, CpuArch] = {
     "aarch64": "arm64",
@@ -30,26 +31,6 @@ _ARCHITECTURES: dict[str, CpuArch] = {
     "x86_64": "amd64",
     "amd64": "amd64",
 }
-
-# Feed act through a one-use pipe. Unlink the regular file before starting
-# act so even a job that can mount the sandbox disk won't find it there.
-_START_ACT = """\
-set -eu
-exec 3<../act.secrets
-rm ../act.secrets
-mkfifo ../input
-# Open the FIFO in the background shell itself so it can be stopped
-# if act exits without reading it (for example, on an invalid option).
-(exec >../input; cat <&3; rm -f ../input) >/dev/null 2>&1 &
-writer=$!
-exec 3<&-
-trap '
-    if [ -p ../input ]; then kill "$writer" 2>/dev/null || :; fi
-    wait "$writer" 2>/dev/null || :
-    rm -f ../input
-' EXIT
-"$@" 2>&1
-"""
 
 
 class DaytonaMachine:
@@ -64,33 +45,14 @@ class DaytonaMachine:
 
     async def prepare(self, bundle: Path) -> None:
         await self.sandbox.fs.upload_file(bundle, "/tmp/konro.tar.gz")
-        result = await self.sandbox.process.run(
-            f"mkdir -m 0700 {ROOT} && cd {ROOT} && tar xzf /tmp/konro.tar.gz "
-            "&& chmod 600 act.secrets && rm /tmp/konro.tar.gz && mkdir home cache artifacts "
-            "&& mkdir -p /home/runner/work/_temp && chmod 1777 /home/runner/work/_temp "
-            "&& ./act --version"
-        )
+        result = await self.sandbox.process.run(prepare_command("/tmp/konro.tar.gz"))
         if result.exit_code != 0:
             raise RuntimeError("Could not prepare remote act")
 
     async def execute(self, argv: list[str]) -> AsyncGenerator[bytes | int, None]:
         # Merge stdout/stderr before framing so a JSON line can't be split by stderr.
         proc = await self.sandbox.process.start(
-            argv=[
-                "sh",
-                "-c",
-                _START_ACT,
-                "konro",
-                "env",
-                "-i",
-                "PATH=/usr/local/bin:/usr/bin:/bin",
-                f"HOME={ROOT}/home",
-                f"XDG_CONFIG_HOME={ROOT}/home/.config",
-                "LC_ALL=C.UTF-8",
-                f"XDG_CACHE_HOME={ROOT}/cache",
-                "DOCKER_HOST=unix:///var/run/docker.sock",
-                *argv,
-            ],
+            argv=act_argv(argv),
             cwd=str(ROOT / "work"),
         )
         async for event in proc.stream_logs(encoding="base64"):

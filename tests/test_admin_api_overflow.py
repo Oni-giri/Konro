@@ -801,6 +801,28 @@ def test_overflow_no_quote_and_single_provider_usd_budget(
         assert data.profiles[0].usd_per_start_micros == 20_000
 
 
+def test_instabox_free_budget_and_pause(test_settings: Settings) -> None:
+    cfg = Overflow(api_key="ibk_synthetic_api_key", adapter="instabox", max_usd_micros=1)
+    with TestClient(_make_app(test_settings, overflow=cfg)) as client:
+        resp = client.get("/admin/api/overflow")
+        assert resp.status_code == 200 and cfg.api_key not in resp.text
+        data = AdminOverflowBudgets.model_validate(resp.json())
+        assert data.server is not None and data.server.has_quote
+        assert data.server.usd.remaining_usd_micros == 1
+        (profile,) = data.profiles
+        assert profile.id == profile.adapter == "instabox"
+        assert profile.has_quote and profile.can_accept_new
+        assert profile.usd_per_hour_micros == profile.usd_per_start_micros == 0
+        assert profile.available_machines == profile.max_machines == 1
+        url = "/admin/api/overflow/profiles/instabox/pause"
+        for paused in (True, False):
+            change = _put(client, url, {"paused": paused})
+            assert change.status_code == 200 and cfg.api_key not in change.text
+            data = AdminOverflowBudgets.model_validate(client.get("/admin/api/overflow").json())
+            assert data.profiles[0].paused is paused
+            assert data.profiles[0].can_accept_new is not paused
+
+
 def test_overflow_read_uses_single_consistent_snapshot(
     test_settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

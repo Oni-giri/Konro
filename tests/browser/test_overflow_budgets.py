@@ -261,6 +261,20 @@ def test_impact_overflow_budgets_controls_persistence_and_a11y(
         assert _axe(phone) == []
 
 
+def test_impact_instabox_free_has_a_known_price(open_page: Any) -> None:
+    config = Overflow(api_key="ibk_synthetic_browser_key", adapter="instabox")
+    with start_live_app(overflow=config) as app:
+        page, _ = open_page(f"{app.url}/impact", wait=None, viewport=PHONE)
+        profile = page.locator('[data-profile-id="instabox"]')
+        profile.wait_for()
+        text = profile.inner_text()
+        assert "InstaBox Free" in text and "$0.00/h" in text
+        assert "No price" not in text and "1 unused in provider cap" in text
+        assert config.api_key not in page.content()
+        _no_sideways_scroll(page)
+        assert _axe(page) == []
+
+
 def test_impact_overflow_missing_price_and_no_cap(open_page: Any) -> None:
     unpriced = Overflow.from_profiles(
         (

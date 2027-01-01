@@ -7,6 +7,7 @@ import subprocess
 import tarfile
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from shlex import quote
 
 import pytest
 
@@ -578,6 +579,39 @@ def test_archive_is_private_and_never_follows_symlinks(tmp_path):
     with pytest.raises(FileNotFoundError):
         pack(bundle, "/bin/true", workspace, secret, tmp_path / "missing")
     assert not bundle.exists()
+
+
+@pytest.mark.parametrize("cross_arch", [False, True])
+def test_remote_preparation_uses_the_matching_act_and_removes_archives(tmp_path, cross_arch):
+    from act_ci.overflow import pack
+    from act_ci.remote_act import ROOT, prepare_command
+
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "marker").touch()
+    secret = tmp_path / "secrets"
+    secret.write_text("test data")
+    bundle = tmp_path / "checkout archive"
+    native = tmp_path / "act"
+    native.write_text('#!/bin/sh\ntest -d "$HOME" && test "$1" = --version && echo compatible\n')
+    native.chmod(0o755)
+    pack(bundle, "/bin/false" if cross_arch else str(native), source, secret, None)
+    archive = tmp_path / "guest's archive"
+    if cross_arch:
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(native, arcname="act")
+
+    guest = tmp_path / "guest"
+    cmd = prepare_command(str(bundle), act_archive=str(archive) if cross_arch else None)
+    cmd = cmd.replace(str(ROOT), quote(str(guest)))
+    cmd = cmd.replace("/home/runner/work/_temp", quote(str(tmp_path / "temp")))
+    result = subprocess.run(
+        ["sh", "-ec", cmd], check=True, capture_output=True, env={"PATH": "/usr/bin:/bin"}
+    )
+    assert result.stdout == b"compatible\n"
+    assert (guest / "work" / "marker").exists()
+    assert (guest / "act.secrets").stat().st_mode & 0o777 == 0o600
+    assert not bundle.exists() and not archive.exists()
 
 
 async def test_unconfirmed_create_reconciled_only_after_successful_listing(setup, monkeypatch):

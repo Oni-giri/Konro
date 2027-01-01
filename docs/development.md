@@ -76,6 +76,7 @@ python -m pytest -q \
   tests/test_overflow_worker_multi.py \
   tests/test_overflow.py \
   tests/test_overflow_daytona.py \
+  tests/test_overflow_instabox.py \
   tests/test_admin_api_overflow.py \
   tests/test_compose_settings.py \
   tests/test_konro_port.py \
@@ -115,7 +116,7 @@ python scripts/admin_api_types.py --check
 python -m pytest -q -m browser tests/browser/test_overflow_budgets.py
 ```
 
-Never pass `--daytona-live` when running the offline verification above.
+Leave `--daytona-live` and `--instabox-live` off for offline verification.
 
 ## Level 2 (Real isolated Docker-in-Docker daemon + `act` v0.2.98)
 
@@ -126,6 +127,16 @@ KONRO_TEST_DOCKER_HOST=tcp://127.0.0.1:23750 pytest -m "docker" -v
 ```
 
 The dependency cache test also needs `KONRO_TEST_CACHE_ADDRESS`: an IPv4 address on this computer that jobs in that Docker can reach. Without it, that test is skipped.
+
+### Optional live InstaBox Free test
+
+Use an empty, card-verified [InstaBox Free workspace](configuration.md#instabox-free). Supply only its key as `INSTABOX_API_KEY` in the test environment. The server uses `KONRO_OVERFLOW_API_KEY` in single-provider mode. Use the pinned Linux `act` on `PATH` or set `KONRO_ACT_BINARY` to its path. No local Docker daemon is needed.
+
+```sh
+pytest -q -s tests/test_overflow_live.py::test_live_instabox --instabox-live
+```
+
+The test uses one start from the Free quota and runs the same synthetic Docker and Compose workflow described below. It checks that Konro confirms deletion and records a settled $0 estimate. Without the explicit switch it skips even when the key is available. The switch leaves the separate paid Daytona test disabled.
 
 ### Optional live Daytona test
 

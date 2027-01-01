@@ -8,6 +8,7 @@ from daytona.v2 import errors
 
 from act_ci import daytona_provider as adapter
 from act_ci.overflow import BootFailed, NotProvisioned, Overflow
+from act_ci.remote_act import START_ACT
 from tests.overflow_contract import ProviderContract
 
 
@@ -155,7 +156,7 @@ def test_secret_pipe_unlinks_file_before_act_and_preserves_input(tmp_path):
         [
             "sh",
             "-c",
-            adapter._START_ACT,
+            START_ACT,
             "konro",
             sys.executable,
             "-c",
@@ -183,7 +184,7 @@ def test_secret_pipe_closes_when_act_exits_without_reading(tmp_path):
     work.mkdir()
     (tmp_path / "act.secrets").write_text("EXAMPLE=fixture")
     result = subprocess.run(
-        ["sh", "-c", adapter._START_ACT, "konro", "sh", "-c", "echo invalid >&2; exit 42"],
+        ["sh", "-c", START_ACT, "konro", "sh", "-c", "echo invalid >&2; exit 42"],
         check=False,
         cwd=work,
         capture_output=True,

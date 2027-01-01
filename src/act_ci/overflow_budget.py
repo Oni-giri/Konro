@@ -765,10 +765,9 @@ def _check_scope_budget(
             return _SCOPE_BUDGET_REASONS[(scope, "usd_unknown")]
         if not preflight and add_usd is None:
             return "no_quote"
-        if max_usd_micros == 0 or (
-            usage.total_usd_micros >= max_usd_micros
-            and (preflight or usage.total_usd_micros + (add_usd or 0) > max_usd_micros)
-        ):
+        # A reached cap pauses the whole scope, even when revalidating a
+        # zero-cost profile after another reservation used the last dollar.
+        if usage.total_usd_micros >= max_usd_micros:
             return _SCOPE_BUDGET_REASONS[(scope, "usd_exhausted")]
         if not preflight and usage.total_usd_micros + (add_usd or 0) > max_usd_micros:
             return _SCOPE_BUDGET_REASONS[
@@ -1867,7 +1866,7 @@ def _next_budget_stop_reason(
         if global_rem_usd is not None:
             if charge.total_usd_micros is None:
                 return "no_quote"
-            if global_rem_usd[ym] < charge.total_usd_micros:
+            if global_rem_usd[ym] == 0 or global_rem_usd[ym] < charge.total_usd_micros:
                 return (
                     "global_usd_exhausted"
                     if global_rem_usd[ym] == 0
@@ -1887,7 +1886,7 @@ def _next_budget_stop_reason(
                 - p_usage.total_usd_micros
                 - allocated * charge.total_usd_micros,
             )
-            if p_rem_u < charge.total_usd_micros:
+            if p_rem_u == 0 or p_rem_u < charge.total_usd_micros:
                 return "profile_usd_exhausted" if p_rem_u == 0 else "profile_usd_insufficient"
     return "profile_machines_full"
 

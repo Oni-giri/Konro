@@ -14,6 +14,8 @@ Use trusted code on a private network. Konro runs jobs on a privileged Docker-in
 
 > **Warning:** Konro needs a Docker daemon that nothing else uses. Before and after each run, it **deletes every container** on that daemon, plus unused networks and volumes. The Compose files include a private one. If you run Konro another way, never set `KONRO_DOCKER_HOST` or `KONRO_DOCKER_HOSTS` to your own Docker or Podman. Konro ignores `DOCKER_HOST`.
 
+If you opt a repository into [rented machines](queue.md#rented-machines), its checkout, Git history, workflow inputs and regular workflow secrets can reach a remote Docker host. The server's local job firewall does not apply there. Use a dedicated provider workspace with trusted members and restrict the provider key to machine operations. InstaBox jobs run on disposable machines with Vault disabled and no workspace Secrets selected.
+
 ## Who can open the admin pages
 
 Anyone who can use the admin pages controls Konro, including every repository's secrets. Workflow jobs must never be able to open them, so Konro has two protections:

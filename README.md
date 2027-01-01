@@ -75,5 +75,6 @@ For a quick repeat on the latest default branch, **Run HEAD** next to the reposi
 - **Keep up with a changing branch.** A script can [cancel older runs in the same group](docs/api.md#cancel-outdated-runs-in-the-same-group-opt-in) when it queues a newer commit.
 - **Run checks automatically.** [Schedule a nightly run](docs/queue.md#scheduled-runs) or [run new pull request commits](docs/github.md).
 - **Speed up the next run.** [Cache dependencies](docs/storage.md#dependency-cache) or [build a runner image](docs/runner-images.md) with your tools already installed.
+- **Run more checks when local slots are busy.** Opt trusted repositories into [one InstaBox Free machine](docs/configuration.md#instabox-free) or [ordered providers with budgets](docs/queue.md#rented-machines).
 
 [Browse the docs](docs/README.md) · [Compare with GitHub-hosted runners](docs/runners.md) · [Contribute](docs/development.md) · [MIT license](LICENSE)

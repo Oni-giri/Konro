@@ -32,6 +32,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       tini \
     && rm -rf /var/lib/apt/lists/*
 
+# InstaBox Free guests run amd64 even when the Konro server runs on ARM.
 RUN set -eux; \
     case "${TARGETARCH}" in \
       amd64) \
@@ -43,6 +44,10 @@ RUN set -eux; \
       arm64) \
         ACT_ARCH="Linux_arm64"; \
         ACT_SHA="${ACT_SHA256_ARM64}"; \
+        mkdir -p /usr/local/share/konro; \
+        remote_act=/usr/local/share/konro/act-linux-amd64.tar.gz; \
+        curl -fsSL "https://github.com/nektos/act/releases/download/v${ACT_VERSION}/act_Linux_x86_64.tar.gz" -o "${remote_act}"; \
+        echo "${ACT_SHA256_AMD64}  ${remote_act}" | sha256sum -c -; \
         DOCKER_ARCH="aarch64"; \
         DOCKER_SHA="${DOCKER_CLI_SHA256_ARM64}"; \
         ;; \

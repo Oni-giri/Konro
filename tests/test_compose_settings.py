@@ -688,6 +688,39 @@ def test_compose_overflow_multi_profile_and_alias_precedence(compose_file, monke
 
 
 @pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_instabox_free_and_documented_fallback_through_compose(compose_file, monkeypatch):
+    import json
+
+    key = "ibk_synthetic_compose_key"
+    _apply_compose_env(
+        compose_file,
+        {"KONRO_OVERFLOW_PROVIDER": "instabox", "KONRO_OVERFLOW_API_KEY": key},
+        monkeypatch,
+    )
+    single = load_settings().overflow
+    assert single and single.slot_limit == 1 and single.adapter == "instabox"
+    assert single.usd_per_hour_micros == 0 and key not in repr(single)
+
+    text = (ROOT / "docs" / "configuration.md").read_text(encoding="utf-8")
+    section = text.split("### InstaBox Free", 1)[1]
+    sample = section.split("```json\n", 1)[1].split("\n```", 1)[0]
+    _apply_compose_env(
+        compose_file,
+        {
+            "KONRO_OVERFLOW_PROVIDERS": sample,
+            "KONRO_OVERFLOW_API_KEYS": json.dumps({"instabox": key, "daytona": "synthetic"}),
+        },
+        monkeypatch,
+    )
+    multi = load_settings().overflow
+    assert multi and multi.slot_limit == 2 and key not in repr(multi)
+    free, paid = multi.effective_profiles
+    assert (free.adapter, paid.adapter) == ("instabox", "daytona")
+    assert free.usd_per_hour_micros == 0 and paid.max_usd_micros == 5_000_000
+    assert all(p.allows_repo("demo") and not p.allows_repo("other") for p in (free, paid))
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
 def test_docs_overflow_profile_example_loads_through_compose(compose_file, monkeypatch):
     import json
 

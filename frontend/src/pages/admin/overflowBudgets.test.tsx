@@ -325,6 +325,7 @@ describe("overflow numeric formatting", () => {
 
   it("never displays a missing price as $0", () => {
     expect(formatProviderRate(null, null)).toBe("No price configured");
+    expect(formatProviderRate(0, 0)).toBe("$0.00/h");
     expect(formatProviderRate(400_000, null)).toBe("$0.40/h");
     expect(formatProviderRate(400_000, 0)).toBe("$0.40/h");
     expect(formatProviderRate(400_000, 20_000)).toBe("$0.40/h + $0.02/start");

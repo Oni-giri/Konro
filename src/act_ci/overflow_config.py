@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 from act_ci.env import env_setting
 
 LEGACY_PROFILE_ID = "daytona"
-SUPPORTED_ADAPTERS = frozenset({"daytona"})
+SUPPORTED_ADAPTERS = frozenset({"daytona", "instabox"})
 MICRODOLLARS_PER_USD, US_PER_SECOND, US_PER_HOUR = 1_000_000, 1_000_000, 3_600_000_000
 DEFAULT_CPUS, DEFAULT_RAM_MB, DEFAULT_MAX_MACHINES = 4, 8192, 2
 DEFAULT_AFTER_SECONDS, DEFAULT_MAX_HOURS = 120, 100.0
@@ -264,26 +264,65 @@ def _check_micros(val: int | None, name: str, *, allow_zero: bool = True) -> Non
 
 
 def _validate_pricing(
-    max_usd: int | None, hour_rate: int | None, start_rate: int | None, label: Callable[[str], str]
+    max_usd: int | None,
+    hour_rate: int | None,
+    start_rate: int | None,
+    label: Callable[[str], str],
+    *,
+    free: bool,
 ) -> None:
     _check_micros(max_usd, label("max_usd"), allow_zero=True)
-    _check_micros(hour_rate, label("usd_per_hour"), allow_zero=False)
+    _check_micros(hour_rate, label("usd_per_hour"), allow_zero=free)
     _check_micros(start_rate, label("usd_per_start"), allow_zero=True)
+    if free:
+        if hour_rate or start_rate:
+            _fail(
+                f"{label('usd_per_hour')} and {label('usd_per_start')} must be zero on InstaBox Free"
+            )
+        return
     if start_rate is not None and hour_rate is None:
         _fail(f"{label('usd_per_start')} requires {label('usd_per_hour')}")
     if max_usd is not None and hour_rate is None:
         _fail(f"{label('max_usd')} requires a positive {label('usd_per_hour')}")
 
 
-def _validate_profile_fields(obj: OverflowProfile | Overflow, label: Callable[[str], str]) -> None:
-    _clean_text(obj.api_key, label("api_key"))
+def _apply_profile_rules(obj: OverflowProfile | Overflow, label: Callable[[str], str]) -> None:
+    if not isinstance(obj.adapter, str) or obj.adapter not in SUPPORTED_ADAPTERS:
+        _fail(f"{label('adapter')} is not supported")
+    key = _clean_text(obj.api_key, label("api_key"))
     _parse_int(obj.cpus, label("cpus"), 1, MAX_CPUS)
     _parse_int(obj.ram_mb, label("ram_mb"), 1, MAX_RAM_MB)
     if obj.max_machines is not None:
         _parse_int(obj.max_machines, label("max_machines"), 0, MAX_MACHINES)
     if obj.max_hours is not None:
         parse_hours_value(obj.max_hours, label("max_hours"))
-    _validate_pricing(obj.max_usd_micros, obj.usd_per_hour_micros, obj.usd_per_start_micros, label)
+    free = obj.adapter == "instabox"
+    _validate_pricing(
+        obj.max_usd_micros,
+        obj.usd_per_hour_micros,
+        obj.usd_per_start_micros,
+        label,
+        free=free,
+    )
+    if free:
+        if not re.fullmatch(r"ibk_[!-~]+", key):
+            _fail(f"{label('api_key')} must be an InstaBox API key")
+        if obj.cpus != 4 or obj.ram_mb != 8192:
+            _fail(f"InstaBox Free requires {label('cpus')}=4 and {label('ram_mb')}=8192")
+        if obj.image is not None:
+            _fail(f"{label('image')} is not supported on InstaBox Free")
+        if isinstance(obj, OverflowProfile):
+            if obj.id == LEGACY_PROFILE_ID:
+                _fail(f"{label('id')} is reserved for the original Daytona profile")
+            if obj.max_machines not in (None, 0, 1):
+                _fail(f"{label('max_machines')} must be 0 or 1 on InstaBox Free")
+        # A known zero quote is distinct from an unknown price and a zero spending cap.
+        object.__setattr__(obj, "api_key", key)
+        object.__setattr__(obj, "max_machines", 0 if obj.max_machines == 0 else 1)
+        object.__setattr__(obj, "usd_per_hour_micros", 0)
+        object.__setattr__(obj, "usd_per_start_micros", 0)
+    elif key.startswith("ibk_"):
+        _fail(f"{label('api_key')} must match the selected provider")
     if obj.image is not None:
         _clean_text(obj.image, label("image"), max_len=MAX_IMAGE_LEN)
 
@@ -308,9 +347,7 @@ class OverflowProfile:
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not PROFILE_ID_RE.fullmatch(self.id):
             _fail("profile.id must match ^[a-z0-9][a-z0-9_-]{0,63}$")
-        if self.adapter not in SUPPORTED_ADAPTERS:
-            _fail("profile.adapter is not supported")
-        _validate_profile_fields(self, lambda k: f"profile.{k}")
+        _apply_profile_rules(self, lambda k: f"profile.{k}")
         if not isinstance(self.repos, tuple):
             _fail("profile.repos must be a tuple")
         _validate_repos(self.repos, "profile.repos")
@@ -357,9 +394,10 @@ class OverflowProfile:
             return None if val is None else fn(val, f"{prefix}.{key}", *args, **kw)
 
         max_usd = opt("max_usd", parse_usd_micros, allow_zero=True)
-        hour_rate = opt("usd_per_hour", parse_usd_micros, allow_zero=False)
+        free = adapter == "instabox"
+        hour_rate = opt("usd_per_hour", parse_usd_micros, allow_zero=free)
         start_rate = opt("usd_per_start", parse_usd_micros, allow_zero=True)
-        _validate_pricing(max_usd, hour_rate, start_rate, lambda k: f"{prefix}.{k}")
+        _validate_pricing(max_usd, hour_rate, start_rate, lambda k: f"{prefix}.{k}", free=free)
         if pid not in keys:
             _fail(f"KONRO_OVERFLOW_API_KEYS is missing a key for {prefix}")
         return cls(
@@ -382,7 +420,7 @@ class OverflowProfile:
 class Overflow:
     """Server-wide overflow settings for single-provider and ordered multi-profile modes.
 
-    Both modes keep safe global defaults (2 slots, 100 UTC hours/month, 120 s wait) unless set.
+    Defaults are 2 slots (1 for InstaBox alone), 100 UTC hours/month and a 120 s wait.
     """
 
     api_key: str = field(default="", repr=False)
@@ -396,6 +434,7 @@ class Overflow:
     usd_per_hour_micros: int | None = None
     usd_per_start_micros: int | None = None
     profiles: tuple[OverflowProfile, ...] = ()
+    adapter: str = "daytona"
 
     def __post_init__(self) -> None:
         _parse_int(self.after_seconds, "KONRO_OVERFLOW_AFTER_SECONDS", 0, MAX_AFTER_SECONDS)
@@ -408,7 +447,7 @@ class Overflow:
         if not self.profiles:
             if self.max_machines is None:
                 _fail("KONRO_OVERFLOW_MAX_MACHINES is required in single-provider mode")
-            _validate_profile_fields(self, lambda k: f"KONRO_OVERFLOW_{k.upper()}")
+            _apply_profile_rules(self, lambda k: f"KONRO_OVERFLOW_{k.upper()}")
             return
 
         if not isinstance(self.profiles, tuple):
@@ -417,6 +456,7 @@ class Overflow:
             _fail(f"KONRO_OVERFLOW_PROVIDERS supports at most {MAX_PROFILES} profiles")
         if (
             self.api_key
+            or self.adapter != "daytona"
             or self.image is not None
             or self.usd_per_hour_micros is not None
             or self.usd_per_start_micros is not None
@@ -445,7 +485,8 @@ class Overflow:
             return self.profiles
         return (
             OverflowProfile(
-                id=LEGACY_PROFILE_ID,
+                id=self.adapter,
+                adapter=self.adapter,
                 api_key=self.api_key,
                 cpus=self.cpus,
                 ram_mb=self.ram_mb,
@@ -583,16 +624,18 @@ class Overflow:
             return cfg
 
         assert raw_provider is not None
-        if raw_provider.strip() != "daytona":
-            _fail("KONRO_OVERFLOW_PROVIDER must be daytona or blank")
+        adapter = raw_provider.strip()
+        if adapter not in SUPPORTED_ADAPTERS:
+            _fail("KONRO_OVERFLOW_PROVIDER must be daytona, instabox or blank")
         if legacy["OVERFLOW_API_KEY"] is None:
-            _fail("KONRO_OVERFLOW_API_KEY is required for Daytona")
+            _fail("KONRO_OVERFLOW_API_KEY is required for an overflow provider")
         img, hr, st = (
             legacy["OVERFLOW_IMAGE"],
             legacy["OVERFLOW_USD_PER_HOUR"],
             legacy["OVERFLOW_USD_PER_START"],
         )
         return cls(
+            adapter=adapter,
             api_key=_clean_text(
                 legacy["OVERFLOW_API_KEY"], "KONRO_OVERFLOW_API_KEY", strip_outer=True
             ),
@@ -609,7 +652,9 @@ class Overflow:
             max_usd_micros=max_usd,
             usd_per_hour_micros=None
             if hr is None
-            else parse_usd_micros(hr, "KONRO_OVERFLOW_USD_PER_HOUR", allow_zero=False),
+            else parse_usd_micros(
+                hr, "KONRO_OVERFLOW_USD_PER_HOUR", allow_zero=adapter == "instabox"
+            ),
             usd_per_start_micros=None
             if st is None
             else parse_usd_micros(st, "KONRO_OVERFLOW_USD_PER_START", allow_zero=True),

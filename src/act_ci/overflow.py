@@ -44,6 +44,7 @@ from act_ci.overflow_budget import (
 )
 from act_ci.overflow_config import LEGACY_PROFILE_ID, PROFILE_ID_RE, OverflowProfile
 from act_ci.overflow_config import Overflow as Overflow
+from act_ci.remote_act import ROOT as ROOT
 
 if TYPE_CHECKING:
     from typing_extensions import Buffer
@@ -101,6 +102,10 @@ def create_provider(profile: OverflowProfile) -> Provider:
         from act_ci.daytona_provider import DaytonaProvider
 
         return DaytonaProvider(profile)
+    if profile.adapter == "instabox":
+        from act_ci.instabox_provider import InstaBoxProvider
+
+        return InstaBoxProvider(profile)
     raise ValueError("Unsupported overflow adapter")
 
 
@@ -110,10 +115,19 @@ async def build_providers(
 ) -> dict[str, Provider]:
     """Create all profile clients and close already-opened ones on partial startup failure."""
     make = factory if factory is not None else create_provider
+    instabox_gate = asyncio.Lock()
     providers: dict[str, Provider] = {}
     try:
         for profile in cfg.effective_profiles:
-            providers[profile.id] = make(profile)
+            provider = make(profile)
+            providers[profile.id] = provider
+            if profile.adapter == "instabox":
+                from act_ci.instabox_provider import InstaBoxProvider
+
+                # Different keys can refer to the same Free workspace. Only
+                # serialize vacancy checks and creates, never boot or execution.
+                if isinstance(provider, InstaBoxProvider):
+                    provider.admission_gate = instabox_gate
     except Exception:
         for provider in providers.values():
             try:
@@ -160,10 +174,6 @@ class LocalOnly(Exception):
 
 class RemoteFailure(Exception):
     """Execution may have begun. Never retry automatically."""
-
-
-# Docker-enabled job containers share /tmp with the sandbox.
-ROOT = Path("/opt/konro")
 
 
 class _BundleStream(gzip.GzipFile):
