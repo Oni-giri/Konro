@@ -71,11 +71,10 @@ class FakeProvider:
         pass
 
 
-@pytest.fixture
-def setup(test_settings, tmp_path):
+def _build_state(test_settings, tmp_path, *, overflow=None):
     cfg = replace(
         test_settings,
-        overflow=Overflow("provider-key", after_seconds=0),
+        overflow=overflow or Overflow("provider-key", after_seconds=0),
         act_binary="/bin/true",
         allow_dind_jobs=True,
     )
@@ -93,6 +92,31 @@ def setup(test_settings, tmp_path):
         secrets_dict={"DEMO": "sample-secret"},
     )
     return state
+
+
+@pytest.fixture
+def setup(test_settings, tmp_path):
+    return _build_state(test_settings, tmp_path)
+
+
+def freeze_db_clock(monkeypatch, now: datetime) -> datetime:
+    from act_ci import db as db_mod
+    from act_ci import runner as runner_mod
+
+    utc_now = now.astimezone(UTC)
+    now_iso = utc_now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    monkeypatch.setattr(db_mod, "utc_now_iso", lambda: now_iso)
+    monkeypatch.setattr(
+        db_mod.Database,
+        "_normalize_utc_dt",
+        staticmethod(
+            lambda dt: utc_now
+            if dt is None
+            else (dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC))
+        ),
+    )
+    monkeypatch.setattr(runner_mod, "_utc_now", lambda: utc_now)
+    return utc_now
 
 
 def enqueue(state):
@@ -155,7 +179,8 @@ def test_smaller_machine_checks_only_resolved_limits(setup):
     assert w._claim_next([]) is None
 
 
-def test_monthly_cap_reserves_concurrent_lifetimes(setup):
+def test_monthly_cap_reserves_concurrent_lifetimes(setup, monkeypatch):
+    now = freeze_db_clock(monkeypatch, datetime(2026, 6, 15, 12, 0, tzinfo=UTC))
     w = setup.worker
     w.settings = replace(w.settings, overflow=Overflow("key", after_seconds=0, max_hours=1))
     enqueue(setup)
@@ -163,9 +188,46 @@ def test_monthly_cap_reserves_concurrent_lifetimes(setup):
     assert w._claim_next([])
     assert not w._claim_next([])
     with setup.db.connection() as conn:
-        capacity = available(conn, w.settings.overflow, datetime.now(UTC) + timedelta(days=40))
+        capacity = available(conn, w.settings.overflow, now + timedelta(days=40))
         assert capacity.seconds == 3600
         assert capacity.machines == 2
+
+
+def test_monthly_cap_splits_concurrent_lifetimes_across_month_end(
+    test_settings, tmp_path, monkeypatch
+):
+    from act_ci.overflow_budget import (
+        explain_run_overflow_block_detail,
+        query_month_ledger,
+    )
+    from act_ci.overflow_config import US_PER_SECOND
+
+    now = freeze_db_clock(monkeypatch, datetime(2026, 12, 31, 23, 38, tzinfo=UTC))
+    cfg = Overflow("key", after_seconds=0, max_machines=3, max_hours=1)
+    state = _build_state(test_settings, tmp_path, overflow=cfg)
+    w = state.worker
+    first, second, third = [enqueue(state) for _ in range(3)]
+
+    assert w._claim_next([])["id"] == first
+    assert w._claim_next([])["id"] == second
+    assert w._claim_next([]) is None
+    assert state.db.get_run(third)["status"] == "queued"
+
+    with state.db.connection() as conn:
+        dec = query_month_ledger(conn, 2026, 12, now)
+        jan = query_month_ledger(conn, 2027, 1, now)
+        assert dec.held_us == 2640 * US_PER_SECOND
+        assert dec.settled_us == 0
+        assert jan.held_us == 1320 * US_PER_SECOND
+        assert jan.settled_us == 0
+        dec_cap = available(conn, cfg, now)
+        assert dec_cap.machines == 1
+        assert dec_cap.seconds == 960
+        assert available(conn, cfg, datetime(2027, 1, 1, tzinfo=UTC)).seconds == 2280
+        reason, _ = explain_run_overflow_block_detail(
+            conn, cfg, now=now, repo_name="demo", timeout_seconds=1800
+        )
+        assert reason == "global_hours_insufficient"
 
 
 def test_new_month_counts_only_the_overlap_of_an_ongoing_rental(setup):
@@ -186,7 +248,8 @@ def test_new_month_counts_only_the_overlap_of_an_ongoing_rental(setup):
         assert after.machines == cfg.max_machines
 
 
-async def test_idle_slot_status_matches_overflow_policy_and_budget(setup):
+async def test_idle_slot_status_matches_overflow_policy_and_budget(setup, monkeypatch):
+    freeze_db_clock(monkeypatch, datetime(2026, 6, 15, 12, 0, tzinfo=UTC))
     w = setup.worker
     w._worker_task = asyncio.current_task()
     enqueue(setup)
@@ -216,6 +279,59 @@ async def test_idle_slot_status_matches_overflow_policy_and_budget(setup):
     assert second["state"] == "unavailable" and "monthly" in second["detail"]
     enqueue(setup)
     assert not w._claim_next([])
+
+
+@pytest.mark.parametrize(
+    "boundary,cur_ym,cur_secs,next_ym,next_secs",
+    [
+        (datetime(2026, 12, 31, 23, 58, 30, tzinfo=UTC), (2026, 12), 180, (2027, 1), 182),
+        (datetime(2026, 2, 28, 23, 59, 14, tzinfo=UTC), (2026, 2), 92, (2026, 3), 270),
+        (datetime(2028, 2, 29, 23, 58, 46, tzinfo=UTC), (2028, 2), 148, (2028, 3), 214),
+    ],
+)
+async def test_idle_slot_status_splits_minimum_reservations_across_month_end(
+    setup, monkeypatch, boundary, cur_ym, cur_secs, next_ym, next_secs
+):
+    from act_ci.overflow_budget import query_month_ledger
+    from act_ci.overflow_config import US_PER_SECOND
+
+    now = freeze_db_clock(monkeypatch, boundary)
+    w = setup.worker
+    w._worker_task = asyncio.current_task()
+    w.settings = replace(w.settings, overflow=replace(w.settings.overflow, max_hours=0.1))
+    with setup.db.connection(write=True) as conn:
+        conn.execute("UPDATE repos SET timeout_seconds = 1")
+
+    local, first, second = w.slot_statuses()
+    assert local["state"] == "ready"
+    assert first["state"] == "ready" and second["state"] == "ready"
+
+    r1, r2, r3 = enqueue(setup), enqueue(setup), enqueue(setup)
+    claimed_1 = w._claim_next([])
+    assert claimed_1 is not None and claimed_1["id"] == r1
+    w.slots[1].active_run_id = claimed_1["id"]
+
+    _, first, second = w.slot_statuses()
+    assert first["state"] == "busy" and first["run_id"] == r1
+    assert second["state"] == "ready"
+
+    claimed_2 = w._claim_next([])
+    assert claimed_2 is not None and claimed_2["id"] == r2
+    w.slots[2].active_run_id = claimed_2["id"]
+
+    _, first, second = w.slot_statuses()
+    assert first["state"] == "busy" and first["run_id"] == r1
+    assert second["state"] == "busy" and second["run_id"] == r2
+    assert w._claim_next([]) is None
+    assert setup.db.get_run(r3)["status"] == "queued"
+
+    with setup.db.connection() as conn:
+        cur_ledger = query_month_ledger(conn, cur_ym[0], cur_ym[1], now)
+        next_ledger = query_month_ledger(conn, next_ym[0], next_ym[1], now)
+        assert cur_ledger.held_us == cur_secs * US_PER_SECOND
+        assert cur_ledger.settled_us == 0
+        assert next_ledger.held_us == next_secs * US_PER_SECOND
+        assert next_ledger.settled_us == 0
 
 
 @pytest.mark.parametrize(
@@ -420,12 +536,25 @@ async def test_embedded_git_credential_stops_before_checkout_or_machine_request(
     from unittest.mock import AsyncMock
 
     w = setup.worker
+    orig_url = setup.db.get_repo_by_name("demo")["git_url"]
     with setup.db.connection(write=True) as conn:
         conn.execute("UPDATE repos SET git_url = 'https://user:fixture@example.invalid/repo.git'")
     monkeypatch.setattr(w, "_clone_and_checkout", AsyncMock())
     monkeypatch.setattr(w.pool.provider, "create", AsyncMock())
     run_id = enqueue(setup)
-    await w.execute_claimed_run(w._claim_next([]))
+    # Preclaim admission skips embedded-credential origins without taking an overflow lease.
+    assert w._claim_next([]) is None
+    with setup.db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM overflow_leases").fetchone()[0] == 0
+
+    # A late URL edit after claim still stops before checkout or machine request.
+    with setup.db.connection(write=True) as conn:
+        conn.execute("UPDATE repos SET git_url = ?", (orig_url,))
+    claimed = w._claim_next([])
+    assert claimed is not None and claimed["id"] == run_id
+    with setup.db.connection(write=True) as conn:
+        conn.execute("UPDATE repos SET git_url = 'https://user:fixture@example.invalid/repo.git'")
+    await w.execute_claimed_run(claimed)
     w._clone_and_checkout.assert_not_awaited()
     w.pool.provider.create.assert_not_awaited()
     assert not w._claim_next([])

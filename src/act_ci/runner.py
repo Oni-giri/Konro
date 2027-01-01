@@ -39,7 +39,7 @@ from act_ci.artifacts import (
 )
 from act_ci.cache_proxy import ARTIFACTS as ARTIFACT_PROXY
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
-from act_ci import github_store, overflow
+from act_ci import github_store, overflow, overflow_budget, overflow_config
 from act_ci.git_refs import is_branch_head
 from act_ci.cache_proxy import read_address as read_cache_proxy_address
 from act_ci.cache_proxy import socket_path as cache_socket_path
@@ -104,6 +104,10 @@ from act_ci.untrusted import UntrustedCodeRefused, prepare_untrusted_workspace
 from act_ci.docker_off import DockerAccessRefused, check_docker_off_workspace
 
 logger = logging.getLogger("act_ci.runner")
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
 
 # How often expired dependency cache entries are deleted.
 CACHE_CLEAN_SECONDS = 3600
@@ -316,7 +320,7 @@ class RunnerWorker:
         self._overflow_cleanup: asyncio.Task[None] | None = None
         self.local_slots = self.slots.copy()
         if settings.overflow:
-            for i in range(settings.overflow.max_machines):
+            for i in range(settings.overflow.slot_limit):
                 index = len(self.slots)
                 root = settings.data_dir / "slots" / f"overflow-{i}"
                 slot = Slot(f"overflow-{i}", "overflow://unavailable",
@@ -366,13 +370,8 @@ class RunnerWorker:
             return 0, "Overflow is disabled"
         if self.settings.job_allowed_networks:
             return 0, "Server-wide private networks keep runs local"
-        with self.db.connection() as conn:
-            capacity = overflow.available(conn, cfg, datetime.now(UTC))
-        # Even a one-second run needs time for setup and cleanup.
-        by_time = capacity.seconds / overflow.lifetime(1)
-        if by_time < capacity.machines:
-            return max(0, int(by_time)), "Too little time left in the monthly overflow budget"
-        return capacity.machines, "Waiting for a reserved overflow machine to be released"
+        with self.db.connection(write=False, snapshot=True) as conn:
+            return overflow_budget.idle_overflow_slots(conn, cfg, _utc_now())
 
     def slot_statuses(self) -> list[dict[str, Any]]:
         """What each slot is doing right now, for the admin pages.
@@ -381,7 +380,15 @@ class RunnerWorker:
         or ``ready``. ``run_id`` is set for a busy slot, ``detail`` explains the state.
         """
         worker_running = self._worker_task is not None and not self._worker_task.done()
-        remote_ready, remote_limit = self._idle_overflow_slots() if worker_running else (0, "")
+        has_idle_remote = worker_running and any(
+            st.slot.remote
+            and st.healthy
+            and st.active_run_id is None
+            and st.task is None
+            and not st.pruning
+            for st in self.slots
+        )
+        remote_ready, remote_limit = self._idle_overflow_slots() if has_idle_remote else (0, "")
         statuses: list[dict[str, Any]] = []
         for st in self.slots:
             run_id: str | None = None
@@ -619,10 +626,12 @@ class RunnerWorker:
 
         if self.settings.overflow:
             if self.pool is None:
-                from act_ci.daytona_provider import DaytonaProvider
-
-                self.pool = overflow.Pool(self.db, DaytonaProvider(self.settings.overflow))
+                providers = await overflow.build_providers(self.settings.overflow)
+                self.pool = overflow.Pool(self.db, providers)
+            self.pool.warn_absent_profile_leases()
             self._overflow_cleanup = asyncio.create_task(self.pool.cleanup_loop())
+        else:
+            overflow.warn_absent_profile_leases(self.db, ())
         self._stop_event.clear()
         self._wake_event.set()
         self._worker_task = asyncio.create_task(self._worker_loop(), name="act-ci-scheduler")
@@ -1462,15 +1471,26 @@ class RunnerWorker:
             # Fork pull request code gets no exceptions at all, not even the server's (ACT-3).
             allowed_networks = [] if untrusted else self._job_allowed_networks(repo_row)
             # The checkout includes .git/config. Only transfer credential-free origins.
-            origin = urlparse(repo_row["git_url"]) if slot.remote else None
-            if slot.remote and (
-                (origin and (origin.password or origin.query or origin.fragment
-                             or (origin.username and origin.scheme != "ssh")))
-                or untrusted or allowed_networks or not repo_row.get("allow_overflow")
-                or runner_build.builds_runner_image(repo_row)
-                or timeout_seconds > run_row["overflow_timeout_seconds"]
-            ):
-                raise overflow.LocalOnly
+            if slot.remote:
+                cfg = self.settings.overflow
+                profile_id = (
+                    run_row.get("overflow_profile_id") or overflow_config.LEGACY_PROFILE_ID
+                )
+                claimed_profile = cfg.profile(profile_id) if cfg else None
+                if (
+                    claimed_profile is None
+                    or not claimed_profile.allows_repo(str(repo_row["name"]))
+                    or not claimed_profile.fits_resources(
+                        existing_rr.get("requested_ram_mb"), existing_rr.get("requested_cpus")
+                    )
+                    or overflow_config.origin_has_embedded_credentials(repo_row["git_url"])
+                    or untrusted
+                    or allowed_networks
+                    or not repo_row.get("allow_overflow")
+                    or runner_build.builds_runner_image(repo_row)
+                    or timeout_seconds > run_row["overflow_timeout_seconds"]
+                ):
+                    raise overflow.LocalOnly
             has_firewall = not slot.remote and await apply_allowed_networks(slot.docker_host, allowed_networks)
             if untrusted and not has_firewall:
                 raise RuntimeError(
@@ -2840,11 +2860,29 @@ class RunnerWorker:
                 stop_packing.set()
                 await overflow.join_cleanup(packing)
 
+            resolved_ram_mb = (
+                int(run_row["requested_ram_mb"])
+                if run_row.get("requested_ram_mb") is not None
+                else None
+            )
+            resolved_cpus = (
+                float(run_row["requested_cpus"])
+                if run_row.get("requested_cpus") is not None
+                else None
+            )
+
             def can_upload() -> bool:
                 latest = self.db.get_repo_by_id(run_row["repo_id"])
                 return bool(
-                    latest and latest["updated_at"] == repo_row["updated_at"]
-                    and latest["allow_overflow"] and not self._job_allowed_networks(latest)
+                    latest
+                    and latest["updated_at"] == repo_row["updated_at"]
+                    and latest["name"] == repo_row["name"]
+                    and latest["allow_overflow"]
+                    and not overflow_config.origin_has_embedded_credentials(latest["git_url"])
+                    and not self._job_allowed_networks(latest)
+                    and not runner_build.builds_runner_image(latest)
+                    and int(latest.get("timeout_seconds") or 1800)
+                    <= run_row["overflow_timeout_seconds"]
                     and asyncio.get_running_loop().time() < deadline
                     and not self._is_cancelled(run_id, target_state)
                 )
@@ -2881,7 +2919,21 @@ class RunnerWorker:
 
             remaining_time()
             job = asyncio.create_task(
-                self.pool.run(run_id, deadline, bundle, cmd, consume, can_upload, on_remote_start)
+                self.pool.run(
+                    run_id,
+                    deadline,
+                    bundle,
+                    cmd,
+                    consume,
+                    can_upload,
+                    on_remote_start,
+                    profile_id=run_row.get("overflow_profile_id"),
+                    config=lambda: self.settings.overflow,
+                    timeout_seconds=run_row.get("overflow_timeout_seconds"),
+                    repo_name=str(repo_row["name"]),
+                    req_ram_mb=resolved_ram_mb,
+                    req_cpus=resolved_cpus,
+                )
             )
             try:
                 while not job.done() and run_id not in self.pool.cleaning:
