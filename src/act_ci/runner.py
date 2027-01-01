@@ -16,9 +16,12 @@ import signal
 import socket
 import sqlite3
 import stat
+import tarfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -36,7 +39,7 @@ from act_ci.artifacts import (
 )
 from act_ci.cache_proxy import ARTIFACTS as ARTIFACT_PROXY
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
-from act_ci import github_store
+from act_ci import github_store, overflow
 from act_ci.git_refs import is_branch_head
 from act_ci.cache_proxy import read_address as read_cache_proxy_address
 from act_ci.cache_proxy import socket_path as cache_socket_path
@@ -135,6 +138,10 @@ class Slot:
     temp_root: Path
     cgroup_ctl_dir: Path | None = None
     slot_index: int = 0
+
+    @property
+    def remote(self) -> bool:
+        return self.slot_id.startswith("overflow-")
 
     def ensure_dirs(self) -> None:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -305,6 +312,16 @@ class RunnerWorker:
                 slot_index=idx,
             )
             self.slots.append(SlotState(slot=slot))
+        self.pool: overflow.Pool | None = None
+        self._overflow_cleanup: asyncio.Task[None] | None = None
+        self.local_slots = self.slots.copy()
+        if settings.overflow:
+            for i in range(settings.overflow.max_machines):
+                index = len(self.slots)
+                root = settings.data_dir / "slots" / f"overflow-{i}"
+                slot = Slot(f"overflow-{i}", "overflow://unavailable",
+                            root / "cache", root / "workspaces", root / "tmp", slot_index=index)
+                self.slots.append(SlotState(slot=slot))
         self._slots_by_id: dict[str, SlotState] = {
             st.slot.slot_id: st for st in self.slots
         }
@@ -333,14 +350,29 @@ class RunnerWorker:
         return self.slots[0].slot
 
     def healthy_slot_ids(self) -> list[str]:
-        return [st.slot.slot_id for st in self.slots if st.healthy]
+        return [st.slot.slot_id for st in self.local_slots if st.healthy]
 
     def available_healthy_slot_ids(self) -> list[str]:
         return [
             st.slot.slot_id
-            for st in self.slots
+            for st in self.local_slots
             if st.healthy and st.task is None and st.active_run_id is None and not st.pruning
         ]
+
+    def _idle_overflow_slots(self) -> tuple[int, str]:
+        """How many idle slots can accept work and what limits the rest."""
+        cfg = self.settings.overflow
+        if not cfg or not self.pool:
+            return 0, "Overflow is disabled"
+        if self.settings.job_allowed_networks:
+            return 0, "Server-wide private networks keep runs local"
+        with self.db.connection() as conn:
+            capacity = overflow.available(conn, cfg, datetime.now(UTC))
+        # Even a one-second run needs time for setup and cleanup.
+        by_time = capacity.seconds / overflow.lifetime(1)
+        if by_time < capacity.machines:
+            return max(0, int(by_time)), "Too little time left in the monthly overflow budget"
+        return capacity.machines, "Waiting for a reserved overflow machine to be released"
 
     def slot_statuses(self) -> list[dict[str, Any]]:
         """What each slot is doing right now, for the admin pages.
@@ -349,6 +381,7 @@ class RunnerWorker:
         or ``ready``. ``run_id`` is set for a busy slot, ``detail`` explains the state.
         """
         worker_running = self._worker_task is not None and not self._worker_task.done()
+        remote_ready, remote_limit = self._idle_overflow_slots() if worker_running else (0, "")
         statuses: list[dict[str, Any]] = []
         for st in self.slots:
             run_id: str | None = None
@@ -363,8 +396,12 @@ class RunnerWorker:
                 run_id = st.active_run_id
             elif st.pruning:
                 state, detail = "cleaning", "Removing old images"
+            elif st.slot.remote and remote_ready == 0:
+                state, detail = "unavailable", remote_limit
             else:
                 state, detail = "ready", "Waiting for a run"
+                if st.slot.remote:
+                    remote_ready -= 1
             statuses.append(
                 {"slot_id": st.slot.slot_id, "state": state, "detail": detail, "run_id": run_id}
             )
@@ -390,14 +427,36 @@ class RunnerWorker:
         """Claim the next run for a free slot, unless drain mode is on."""
         if self.queue_control is not None and self.queue_control.draining:
             return None
+        if avail_ids:
+            local = self.db.claim_next_run(
+                healthy_slots=avail_ids,
+                ram_budget_mb=self.settings.ram_budget_mb,
+                cpu_budget=self.settings.cpu_budget,
+                default_run_ram_mb=self.settings.default_run_ram_mb,
+                default_run_cpus=self.settings.default_run_cpus,
+                max_skip_wait_seconds=self.settings.max_skip_wait_seconds,
+                live_available_ram_mb=self.get_live_available_ram_mb(),
+                allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
+            )
+            if local:
+                return local
+        # A local slot can be idle but blocked by the Docker lock or host budget.
+        if not self.pool or not self.settings.overflow or self.settings.job_allowed_networks:
+            return None
+        free = [
+            st.slot.slot_id for st in self.slots
+            if st.slot.remote and st.healthy and not st.task and not st.active_run_id
+        ]
+        if not free:
+            return None
         return self.db.claim_next_run(
-            healthy_slots=avail_ids,
-            ram_budget_mb=self.settings.ram_budget_mb,
-            cpu_budget=self.settings.cpu_budget,
+            healthy_slots=free,
+            remote=self.settings.overflow,
+            ram_budget_mb=None,
+            cpu_budget=None,
             default_run_ram_mb=self.settings.default_run_ram_mb,
             default_run_cpus=self.settings.default_run_cpus,
             max_skip_wait_seconds=self.settings.max_skip_wait_seconds,
-            live_available_ram_mb=self.get_live_available_ram_mb(),
             allow_dind_jobs_enabled=self.settings.allow_dind_jobs,
         )
 
@@ -466,6 +525,8 @@ class RunnerWorker:
     async def _cleanup_and_reset_slot(self, slot_state: SlotState) -> bool:
         """Clean containers and reset cgroup limits for one slot. Returns True if healthy."""
         slot = slot_state.slot
+        if slot.remote:
+            return True  # Disposable machines are cleaned up by the provider pool.
         containers_ok = await self._cleanup_slot_daemon_containers(
             slot=slot, ignore_errors=False
         )
@@ -503,6 +564,24 @@ class RunnerWorker:
                 st.unhealthy_reason = None
                 st.stuck_run_id = None
 
+    def _clear_retired_overflow_slots(self) -> None:
+        # A crash can leave a bundle with job secrets behind, even if the
+        # operator disables overflow or reduces the slot count before restart.
+        slots = self.settings.data_dir / "slots"
+        if slots.is_symlink() or not slots.is_dir():
+            return
+        for slot in slots.glob("overflow-*"):
+            if (
+                slot.name in self._slots_by_id
+                or not re.fullmatch(r"overflow-[0-9]+", slot.name)
+                or slot.is_symlink()
+                or not slot.is_dir()
+            ):
+                continue
+            for root in (slot / "workspaces", slot / "tmp"):
+                if not root.is_symlink() and root.is_dir():
+                    self._clear_directory_children(root)
+
     async def start(self) -> None:
         recovered = self.db.recover_interrupted_runs()
         if recovered:
@@ -517,6 +596,7 @@ class RunnerWorker:
                 reserved_by_slot[str(sid)] = str(r["run_id"])
 
         await asyncio.to_thread(self.dep_cache.start, self._repo_cache_keys())
+        await asyncio.to_thread(self._clear_retired_overflow_slots)
 
         for st in self.slots:
             st.slot.ensure_dirs()
@@ -537,6 +617,12 @@ class RunnerWorker:
                     st.slot.slot_id,
                 )
 
+        if self.settings.overflow:
+            if self.pool is None:
+                from act_ci.daytona_provider import DaytonaProvider
+
+                self.pool = overflow.Pool(self.db, DaytonaProvider(self.settings.overflow))
+            self._overflow_cleanup = asyncio.create_task(self.pool.cleanup_loop())
         self._stop_event.clear()
         self._wake_event.set()
         self._worker_task = asyncio.create_task(self._worker_loop(), name="act-ci-scheduler")
@@ -559,6 +645,7 @@ class RunnerWorker:
         self._wake_event.set()
 
         for task in (
+            self._overflow_cleanup,
             self._worker_task,
             self._prune_task,
             self._cache_clean_task,
@@ -575,11 +662,24 @@ class RunnerWorker:
             # perform clean container teardown before force-cancelling.
             _, pending = await asyncio.wait(slot_tasks, timeout=3.0)
             for task in pending:
+                # A remote run may already have its exit code. The provider
+                # deletion has its own timeout, so let it finish recording it.
+                if self.pool and any(
+                    st.task is task and st.active_run_id in self.pool.cleaning for st in self.slots
+                ):
+                    continue
                 task.cancel()
             for task in slot_tasks:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
 
+        if self.pool:
+            try:
+                await self.pool.close()
+            except Exception:  # noqa: BLE001 - shutdown must still clean up local resources
+                logger.warning("Overflow provider could not close cleanly")
+            finally:
+                self.pool = None
         for task in list(self._callback_tasks):
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -661,8 +761,6 @@ class RunnerWorker:
                 claimed_any = False
                 while not self._stop_event.is_set():
                     avail_ids = self.available_healthy_slot_ids()
-                    if not avail_ids:
-                        break
                     run_row = self._claim_next(avail_ids)
                     if run_row is None:
                         break
@@ -715,7 +813,7 @@ class RunnerWorker:
                 await asyncio.sleep(self.settings.prune_interval_seconds)
             except asyncio.CancelledError:
                 break
-            for st in self.slots:
+            for st in self.local_slots:
                 if (
                     st.active_run_id is None
                     and st.task is None
@@ -945,7 +1043,7 @@ class RunnerWorker:
 
     def cache_problem(self) -> str | None:
         """Why jobs can't reach the cache, or None. Reads files, so call it from a thread."""
-        for slot_state in self.slots:
+        for slot_state in self.local_slots:
             problem = self._cache_problem_for(slot_state)
             if problem is not None:
                 return problem
@@ -1200,6 +1298,23 @@ class RunnerWorker:
             if assigned_id not in self._slots_by_id:
                 raise RuntimeError(f"Unknown assigned slot: {assigned_id!r}")
             slot_state = self._slots_by_id[assigned_id]
+        try:
+            await self._run_workflow(run_row, slot_state, defer_callback=defer_callback)
+        finally:
+            # A claim reserves machine time even before looking up credentials,
+            # opening the workspace or requesting a machine. Cover early failures too.
+            if slot_state.slot.remote:
+                try:
+                    overflow.refund_unused(self.db, run_id)
+                except sqlite3.Error:
+                    logger.warning("Overflow refund for %s deferred to cleanup", run_id)
+                    if self.pool:
+                        self.pool.request_cleanup()
+
+    async def _run_workflow(
+        self, run_row: dict[str, Any], slot_state: SlotState, *, defer_callback: bool
+    ) -> None:
+        run_id = run_row["id"]
         slot = slot_state.slot
 
         queue_seconds = compute_duration_seconds(
@@ -1287,7 +1402,8 @@ class RunnerWorker:
         untrusted = bool(pr_commit and pr_commit["is_fork"])
         if untrusted:
             credential, credential_type, secrets_dict = "", "none", {}
-            repo_row = {**repo_row, "allow_dind": 0}
+            repo_row = repo_row.copy()
+            repo_row["allow_dind"] = 0
         default_branch_only = default_branch_only_keys(repo_row) & secrets_dict.keys()
         changed = bool(run_row.get("has_overlay") or run_row.get("has_replacement_workflow"))
 
@@ -1305,9 +1421,26 @@ class RunnerWorker:
         build_oom_kills = 0
         used_cgroup_v2 = False
         cleanup_ok = True
+        requeue_local = False
+        remote_started = False
+        # A local retry can replace a remote checkout with another SHA of
+        # exactly the same length. Don't reuse its live-log cursor.
+        checkout_step = "overflow-checkout" if slot.remote else "checkout"
         act_finished = False  # only save cache entries if act ended by itself
         ctl = slot.cgroup_ctl if self.settings.budgets_enabled else None
         image_watcher: ImageUseWatcher | None = None
+        deferred_sha: str | None = None
+
+        def record_deferred_commit() -> None:
+            nonlocal deferred_sha
+            if deferred_sha is not None:
+                self.db.set_run_commit_sha(run_id, deferred_sha)
+                deferred_sha = None
+
+        def before_remote_start() -> None:
+            nonlocal remote_started
+            record_deferred_commit()
+            remote_started = True  # Never requeue if act could have started.
 
         try:
             # Never let this run use the previous run's refs or cache.
@@ -1321,14 +1454,24 @@ class RunnerWorker:
             run_tmp_dir.mkdir(parents=True, mode=0o700)
 
             # Never start on a slot that could still hold another run's files.
-            if not await self._cleanup_slot_daemon_containers(slot=slot, ignore_errors=False):
+            if not slot.remote and not await self._cleanup_slot_daemon_containers(slot=slot, ignore_errors=False):
                 raise RuntimeError(
                     "The slot's Docker could not be cleaned, so the run was not started"
                 )
             # Jobs can reach only the private networks this run is allowed: see job_network.py.
             # Fork pull request code gets no exceptions at all, not even the server's (ACT-3).
             allowed_networks = [] if untrusted else self._job_allowed_networks(repo_row)
-            has_firewall = await apply_allowed_networks(slot.docker_host, allowed_networks)
+            # The checkout includes .git/config. Only transfer credential-free origins.
+            origin = urlparse(repo_row["git_url"]) if slot.remote else None
+            if slot.remote and (
+                (origin and (origin.password or origin.query or origin.fragment
+                             or (origin.username and origin.scheme != "ssh")))
+                or untrusted or allowed_networks or not repo_row.get("allow_overflow")
+                or runner_build.builds_runner_image(repo_row)
+                or timeout_seconds > run_row["overflow_timeout_seconds"]
+            ):
+                raise overflow.LocalOnly
+            has_firewall = not slot.remote and await apply_allowed_networks(slot.docker_host, allowed_networks)
             if untrusted and not has_firewall:
                 raise RuntimeError(
                     "Not running this fork pull request: the slot's Docker sidecar has no job "
@@ -1351,13 +1494,17 @@ class RunnerWorker:
             # Step 1: Clone & checkout exact commit
             self._append_system_step(
                 run_id,
-                step_id="checkout",
+                step_id=checkout_step,
                 step_name="Clone repository",
                 status="running",
                 text=f"Cloning {masker.mask(repo_row['git_url'])} at ref '{masker.mask(run_row['requested_ref'])}'...\n",
             )
+            # A remote attempt may have already resolved a branch and posted a
+            # pending status. Local fallback must test that exact revision.
+            pinned = run_row.get("commit_sha") if not run_row.get("push_branch") else None
             commit_sha = await self._clone_and_checkout(
                 run_id=run_id,
+                pinned_commit=pinned,
                 git_url=repo_row["git_url"],
                 requested_ref=run_row["requested_ref"],
                 credential_type=credential_type,
@@ -1371,14 +1518,37 @@ class RunnerWorker:
                 fork_check_repo_id=None if pr_commit is not None else int(repo_row["id"]),
                 push_branch=run_row.get("push_branch"),
             )
+            if pinned and commit_sha != pinned:
+                raise _CloneFailed(1, "The checked out commit changed after overflow setup")
             if run_row.get("push_branch") and commit_sha != run_row["requested_ref"]:
                 raise _CloneFailed(1, "The checked out commit does not match the pushed commit")
-            self.db.set_run_commit_sha(run_id, commit_sha)
+            # A checkout used only to check eligibility must not pin a local
+            # branch run to an old head and cost it its protected secrets.
+            run_secrets = choose_run_secrets(
+                secrets_dict,
+                default_branch_only,
+                remote_refs=slot_state.remote_refs,
+                commit_sha=commit_sha,
+                changed=changed,
+            )
+            if slot.remote and default_branch_only.intersection(run_secrets.given):
+                raise overflow.LocalOnly
+            known_fork = pr_commit is None and github_store.is_fork_head_sha(
+                self.db, int(repo_row["id"]), commit_sha
+            )
             if (
-                pr_commit is None
-                and github_store.is_fork_head_sha(self.db, int(repo_row["id"]), commit_sha)
-                and not is_branch_head(slot_state.remote_refs, commit_sha)
+                slot.remote
+                and known_fork
+                and not run_row.get("push_branch")
+                and not run_row.get("rerun_of_run_id")
             ):
+                # After a fast-forward merge, trust still depends on the current
+                # branch tip. A local retry must resolve the ref again. Don't post
+                # a pending status for this SHA until remote setup has succeeded.
+                deferred_sha = commit_sha
+            else:
+                self.db.set_run_commit_sha(run_id, commit_sha)
+            if known_fork and not is_branch_head(slot_state.remote_refs, commit_sha):
                 # Asked for by hand (for example with a pull request ref): it isn't linked to
                 # an approved commit, so it would run fork code with secrets (ACT-3). Once the
                 # pull request is merged (fast-forward), the commit is the head of a branch of
@@ -1413,7 +1583,7 @@ class RunnerWorker:
                 }), encoding="utf-8")
             self._append_system_step(
                 run_id,
-                step_id="checkout",
+                step_id=checkout_step,
                 step_name="Clone repository",
                 status="passed",
                 exit_code=0,
@@ -1425,17 +1595,10 @@ class RunnerWorker:
                     else ""
                 ),
             )
-            run_secrets = choose_run_secrets(
-                secrets_dict,
-                default_branch_only,
-                remote_refs=slot_state.remote_refs,
-                commit_sha=commit_sha,
-                changed=changed,
-            )
             if run_secrets.withheld:
                 self._append_system_step(
                     run_id,
-                    step_id="secrets",
+                    step_id="overflow-secrets" if slot.remote else "secrets",
                     step_name="Secrets",
                     status="passed",
                     exit_code=0,
@@ -1468,91 +1631,10 @@ class RunnerWorker:
                 except DockerAccessRefused as exc:
                     raise _WorkflowRefused(str(exc)) from None
 
-            # Whole-run cgroup v2 limits inside the sidecar, set before the runner image build so
-            # the build runs within them and counts in the run's peak RAM, CPU time and OOM kills.
-            if ctl is not None:
-                await ctl.reset()
-                await ctl.configure(ram_mb=req_ram_mb, cpus=req_cpus)
-
-            # Build the repository's own runner image if it asks for one (ACT-41).
-            try:
-                built_image = await self._runner_image_for_run(
-                    run_id=run_id,
-                    repo_row=repo_row,
-                    slot_state=slot_state,
-                    workspace_dir=workspace_dir,
-                    run_tmp_dir=run_tmp_dir,
-                    masker=masker,
-                    deadline=deadline,
-                    untrusted=untrusted,
-                    ram_mb=req_ram_mb,
-                    cpus=req_cpus,
-                )
-            finally:
-                if ctl is not None and runner_build.builds_runner_image(repo_row):
-                    # Read now too, in case the run stops here (a build that fails the run).
-                    build_stats = await self._read_cgroup_stats(ctl, run_id, slot)
-                    if build_stats is not None:
-                        cgroup_peak_ram = build_stats.memory_peak_bytes
-                        cgroup_cpu_seconds = build_stats.cpu_seconds
-                        build_oom_kills = build_stats.oom_kill_count
-                        used_cgroup_v2 = True
-            if built_image:
-                repo_row = {**repo_row, "default_image": built_image}
-
-            # Reuse a recent identical pass if the repository allows it (raises _ResultReused).
-            reuse_args: dict[str, Any] = dict(
-                run_row=run_row,
-                repo_row=repo_row,
-                slot=slot,
-                commit_sha=commit_sha,
-                secrets_dict=run_secrets.given,  # what it really gets (ACT-32)
-                workflow_arg=workflow_arg,
-                ram_mb=req_ram_mb,
-                cpus=req_cpus,
-                job_firewall=has_firewall,
-                allowed_networks=allowed_networks,
-                pr_commit=pr_commit,
-                untrusted=untrusted,
-                cache_plan=self._cache_plan(run_row, commit_sha, slot_state, untrusted),
-            )
-            store_key_after_pass = await self._check_for_reusable_result(
-                workspace_dir=workspace_dir, **reuse_args
-            )
-
-            if not untrusted:  # fork pull request code never reads or saves the cache (ACT-3)
-                slot_state.cache = await self._open_run_cache(
-                    run_row=run_row, repo_row=repo_row, commit_sha=commit_sha, slot_state=slot_state
-                )
-            slot_state.artifact_url = await self._artifact_proxy_url(
-                run_id, slot_state, untrusted=untrusted
-            )
-            if slot_state.cache is not None and has_firewall:
-                await self._let_jobs_reach_the_cache(slot_state, allowed_networks)
-            elif slot_state.artifact_url is not None and has_firewall:
-                await self._let_jobs_reach_artifacts(slot_state, allowed_networks)
-            if slot_state.cache is not None:
-                # Hide the token everywhere, including in job and step names.
-                masker = SecretMasker(
-                    [*mask_values, slot_state.cache.run.token]
-                )
-
-            # Step 3: Run nektos/act against the slot's Docker daemon while sampling sidecar stats
-            sampler_stop = asyncio.Event()
-            sampler_task: asyncio.Task[SampledRunMetrics] | None = None
-            sampler: DockerStatsSampler | None = None
-            if self.settings.metrics_sample_interval_seconds > 0:
-                sampler = self._create_stats_sampler(run_id, queue_seconds, slot=slot)
-                sampler_task = asyncio.create_task(
-                    sampler.run_until_stopped(sampler_stop),
-                    name=f"act-ci-metrics-{run_id}",
-                )
-            image_watcher = ImageUseWatcher(slot.docker_host, since=time.time())
-            image_watch_task = asyncio.create_task(
-                image_watcher.watch(), name=f"act-ci-images-{run_id}"
-            )
-            try:
+            if slot.remote:
+                store_key_after_pass = False
                 act_rc = await self._invoke_act(
+                    on_remote_start=before_remote_start,
                     run_id=run_id,
                     repo_row=repo_row,
                     run_row=run_row,
@@ -1567,37 +1649,138 @@ class RunnerWorker:
                     act_cwd=act_cwd,
                     untrusted=untrusted,
                 )
-            finally:
-                # What it has seen so far stays in image_watcher.refs.
-                image_watch_task.cancel()
-                sampler_stop.set()
-                if sampler_task is not None:
-                    try:
-                        await asyncio.wait_for(sampler_task, timeout=2.5)
-                    except asyncio.TimeoutError:
-                        sampler_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await sampler_task
-                    except asyncio.CancelledError:
-                        sampler_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await sampler_task
-                        raise
-                if sampler is not None:
-                    sampled_metrics = sampler.metrics
+            else:
+                # Whole-run cgroup v2 limits inside the sidecar, set before the runner image build so
+                # the build runs within them and counts in the run's peak RAM, CPU time and OOM kills.
                 if ctl is not None:
-                    cg_stats = await self._read_cgroup_stats(ctl, run_id, slot)
-                    if cg_stats is not None:
-                        # The cgroup wasn't reset after the build, so these include it.
-                        cgroup_peak_ram = cg_stats.memory_peak_bytes
-                        cgroup_cpu_seconds = cg_stats.cpu_seconds
-                        # A build killed for memory already said so in its own step (and in
-                        # fallback mode the jobs ran with the default image): only OOM kills
-                        # after it fail the run here.
-                        cgroup_oom_killed = cg_stats.oom_kill_count > build_oom_kills
-                        used_cgroup_v2 = True
+                    await ctl.reset()
+                    await ctl.configure(ram_mb=req_ram_mb, cpus=req_cpus)
 
-            if self._is_cancelled(run_id, slot_state):
+                # Build the repository's own runner image if it asks for one (ACT-41).
+                try:
+                    built_image = await self._runner_image_for_run(
+                        run_id=run_id,
+                        repo_row=repo_row,
+                        slot_state=slot_state,
+                        workspace_dir=workspace_dir,
+                        run_tmp_dir=run_tmp_dir,
+                        masker=masker,
+                        deadline=deadline,
+                        untrusted=untrusted,
+                        ram_mb=req_ram_mb,
+                        cpus=req_cpus,
+                    )
+                finally:
+                    if ctl is not None and runner_build.builds_runner_image(repo_row):
+                        # Read now too, in case the run stops here (a build that fails the run).
+                        build_stats = await self._read_cgroup_stats(ctl, run_id, slot)
+                        if build_stats is not None:
+                            cgroup_peak_ram = build_stats.memory_peak_bytes
+                            cgroup_cpu_seconds = build_stats.cpu_seconds
+                            build_oom_kills = build_stats.oom_kill_count
+                            used_cgroup_v2 = True
+                if built_image:
+                    repo_row = {**repo_row, "default_image": built_image}
+
+                # Reuse a recent identical pass if the repository allows it (raises _ResultReused).
+                reuse_args: dict[str, Any] = dict(
+                    run_row=run_row,
+                    repo_row=repo_row,
+                    slot=slot,
+                    commit_sha=commit_sha,
+                    secrets_dict=run_secrets.given,  # what it really gets (ACT-32)
+                    workflow_arg=workflow_arg,
+                    ram_mb=req_ram_mb,
+                    cpus=req_cpus,
+                    job_firewall=has_firewall,
+                    allowed_networks=allowed_networks,
+                    pr_commit=pr_commit,
+                    untrusted=untrusted,
+                    cache_plan=self._cache_plan(run_row, commit_sha, slot_state, untrusted),
+                )
+                store_key_after_pass = await self._check_for_reusable_result(
+                    workspace_dir=workspace_dir, **reuse_args
+                )
+
+                if not untrusted:  # fork pull request code never reads or saves the cache (ACT-3)
+                    slot_state.cache = await self._open_run_cache(
+                        run_row=run_row, repo_row=repo_row, commit_sha=commit_sha, slot_state=slot_state
+                    )
+                slot_state.artifact_url = await self._artifact_proxy_url(
+                    run_id, slot_state, untrusted=untrusted
+                )
+                if slot_state.cache is not None and has_firewall:
+                    await self._let_jobs_reach_the_cache(slot_state, allowed_networks)
+                elif slot_state.artifact_url is not None and has_firewall:
+                    await self._let_jobs_reach_artifacts(slot_state, allowed_networks)
+                if slot_state.cache is not None:
+                    # Hide the token everywhere, including in job and step names.
+                    masker = SecretMasker(
+                        [*mask_values, slot_state.cache.run.token]
+                    )
+
+                # Step 3: Run nektos/act against the slot's Docker daemon while sampling sidecar stats
+                sampler_stop = asyncio.Event()
+                sampler_task: asyncio.Task[SampledRunMetrics] | None = None
+                sampler: DockerStatsSampler | None = None
+                if self.settings.metrics_sample_interval_seconds > 0:
+                    sampler = self._create_stats_sampler(run_id, queue_seconds, slot=slot)
+                    sampler_task = asyncio.create_task(
+                        sampler.run_until_stopped(sampler_stop),
+                        name=f"act-ci-metrics-{run_id}",
+                    )
+                image_watcher = ImageUseWatcher(slot.docker_host, since=time.time())
+                image_watch_task = asyncio.create_task(
+                    image_watcher.watch(), name=f"act-ci-images-{run_id}"
+                )
+                try:
+                    act_rc = await self._invoke_act(
+                        run_id=run_id,
+                        repo_row=repo_row,
+                        run_row=run_row,
+                        secrets_dict=run_secrets.given,
+                        workspace_dir=workspace_dir,
+                        run_tmp_dir=run_tmp_dir,
+                        workflow_arg=workflow_arg,
+                        masker=masker,
+                        deadline=deadline,
+                        slot_state=slot_state,
+                        event_path=event_path,
+                        act_cwd=act_cwd,
+                        untrusted=untrusted,
+                    )
+                finally:
+                    # What it has seen so far stays in image_watcher.refs.
+                    image_watch_task.cancel()
+                    sampler_stop.set()
+                    if sampler_task is not None:
+                        try:
+                            await asyncio.wait_for(sampler_task, timeout=2.5)
+                        except asyncio.TimeoutError:
+                            sampler_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await sampler_task
+                        except asyncio.CancelledError:
+                            sampler_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await sampler_task
+                            raise
+                    if sampler is not None:
+                        sampled_metrics = sampler.metrics
+                    if ctl is not None:
+                        cg_stats = await self._read_cgroup_stats(ctl, run_id, slot)
+                        if cg_stats is not None:
+                            # The cgroup wasn't reset after the build, so these include it.
+                            cgroup_peak_ram = cg_stats.memory_peak_bytes
+                            cgroup_cpu_seconds = cg_stats.cpu_seconds
+                            # A build killed for memory already said so in its own step (and in
+                            # fallback mode the jobs ran with the default image): only OOM kills
+                            # after it fail the run here.
+                            cgroup_oom_killed = cg_stats.oom_kill_count > build_oom_kills
+                            used_cgroup_v2 = True
+
+            # A remote exit is checked when observed, before machine teardown.
+            if not slot.remote and self._is_cancelled(run_id, slot_state):
                 raise _RunCancelled()
 
             if cgroup_oom_killed:
@@ -1629,6 +1812,8 @@ class RunnerWorker:
                 if late_key:
                     self.db.set_run_reuse_key(run_id, late_key)
 
+        except overflow.LocalOnly:
+            requeue_local = True
         except _ResultReused as reused:
             final_status = "passed"
             final_exit_code = 0
@@ -1656,9 +1841,9 @@ class RunnerWorker:
             final_status = "cancelled"
             final_exit_code = -1
             fresh_row = self.db.get_run(run_id)
-            replaced_by = (
-                fresh_row.get("replaced_by_run_id") if fresh_row else None
-            )
+            if fresh_row is None:
+                return
+            replaced_by = fresh_row.get("replaced_by_run_id")
             if replaced_by:
                 final_error = f"Replaced by {replaced_by}"
                 cancel_text = f"Replaced by {replaced_by}; stopping containers.\n"
@@ -1718,24 +1903,30 @@ class RunnerWorker:
             final_error = masker.mask(str(exc))
             self._append_system_step(
                 run_id,
-                step_id="checkout",
+                step_id=checkout_step,
                 step_name="Clone repository",
                 status="failed",
                 exit_code=exc.exit_code,
                 text=masker.mask(f"{exc}\n"),
             )
         except Exception as exc:
-            final_status = "failed"
-            final_exit_code = 1
-            final_error = masker.mask(str(exc))
-            self._append_system_step(
-                run_id,
-                step_id="lifecycle",
-                step_name="Runner error",
-                status="failed",
-                exit_code=1,
-                text=masker.mask(f"Runner error: {exc}\n"),
-            )
+            if slot.remote and not remote_started and isinstance(exc, sqlite3.Error):
+                logger.warning("Database unavailable during overflow setup for %s", run_id)
+                requeue_local = True
+            else:
+                if slot.remote and self.db.get_run(run_id) is None:
+                    return
+                final_status = "failed"
+                final_exit_code = 1
+                final_error = masker.mask(str(exc))
+                self._append_system_step(
+                    run_id,
+                    step_id="lifecycle",
+                    step_name="Runner error",
+                    status="failed",
+                    exit_code=1,
+                    text=masker.mask(f"Runner error: {exc}\n"),
+                )
         finally:
             # Always clean temporary credentials/secrets, workspace, slot containers, and reset cgroups!
             # act has stopped by now, so its uploads are complete: keep them first (ACT-36).
@@ -1760,18 +1951,51 @@ class RunnerWorker:
                 finally:
                     cleanup_ok = await self._cleanup_and_reset_slot(slot_state)
 
+            # Quarantine the slot even when repository deletion removed the run.
+            if not cleanup_ok:
+                slot_state.healthy = False
+                slot_state.unhealthy_reason = (
+                    f"Cleanup failed after {run_id}; holding reservation until slot recovers"
+                )
+                slot_state.stuck_run_id = run_id
+                logger.error(
+                    "Cleanup failed for %s on %s; keeping reservation active and marking slot unhealthy",
+                    run_id,
+                    slot.slot_id,
+                )
+
+        if requeue_local:
+            try:
+                requeued = self.db.requeue_overflow(run_id)
+            except sqlite3.Error:
+                # Retry once. The transaction checks cancellation and ownership
+                # of the active overflow reservation again on each attempt.
+                logger.warning("Retrying local fallback for %s after a database error", run_id)
+                await asyncio.sleep(0.1)
+                requeued = self.db.requeue_overflow(run_id)
+            if requeued:
+                self._wake_event.set()
+                return
+            # A cancellation during checkout teardown must finish now,
+            # even if no local slots are available to process the queue.
+            current = self.db.get_run(run_id)
+            if not current:
+                return
+            final_status = "cancelled"
+            final_exit_code = -1
+            final_error = current.get("error_message") or "Run cancelled"
+        # A terminal error before act starts still belongs to the checked-out SHA.
+        record_deferred_commit()
         finished_row = self.db.finish_run(
             run_id,
             status=final_status,
             exit_code=final_exit_code,
             error_message=masker.mask(final_error) if final_error else None,
         )
-        run_seconds = (
-            compute_duration_seconds(
-                finished_row.get("started_at"), finished_row.get("finished_at")
-            )
-            if finished_row
-            else None
+        if finished_row is None:
+            return
+        run_seconds = compute_duration_seconds(
+            finished_row.get("started_at"), finished_row.get("finished_at")
         )
         self.db.upsert_run_resources(
             run_id,
@@ -1794,21 +2018,8 @@ class RunnerWorker:
             oom_killed=cgroup_oom_killed or sampled_metrics.oom_killed,
         )
 
-        # Hold the slot and reservation until cleanup succeeds; if cleanup failed, keep
-        # the reservation active and take the slot out of rotation until it recovers.
         if cleanup_ok:
             self.db.release_run_reservation(run_id)
-        else:
-            slot_state.healthy = False
-            slot_state.unhealthy_reason = (
-                f"Cleanup failed after {run_id}; holding reservation until slot recovers"
-            )
-            slot_state.stuck_run_id = run_id
-            logger.error(
-                "Cleanup failed for %s on %s; keeping reservation active and marking slot unhealthy",
-                run_id,
-                slot.slot_id,
-            )
 
         if defer_callback:
             self.schedule_callback(
@@ -1864,15 +2075,27 @@ class RunnerWorker:
         return event_path, act_cwd
 
     def _is_cancelled(
-        self, run_id: str, slot_state: SlotState | None = None
+        self, run_id: str, slot_state: SlotState | None = None, *, polling: bool = False
     ) -> bool:
         if slot_state is not None and slot_state.cancel_event.is_set():
             return True
         for st in self.slots:
             if st.active_run_id == run_id and st.cancel_event.is_set():
                 return True
-        fresh = self.db.get_run(run_id)
-        return bool(fresh and fresh.get("cancel_requested"))
+        try:
+            fresh = self.db.get_run(run_id)
+        except sqlite3.Error:
+            # A missed poll shouldn't kill a running job. Preflight checks,
+            # including every check before uploading or starting, stay strict.
+            if not polling or slot_state is None or not slot_state.slot.remote:
+                raise
+            logger.debug("Could not poll cancellation for %s", run_id)
+            return False
+        if fresh is None:
+            # Deleting a repository removes its runs. Don't keep paying for
+            # a machine whose run can no longer be polled or cancelled.
+            return bool(slot_state and slot_state.slot.remote)
+        return bool(fresh.get("cancel_requested"))
 
     def _append_system_step(
         self,
@@ -1913,7 +2136,10 @@ class RunnerWorker:
         read_remote_refs: bool = False,
         fork_check_repo_id: int | None = None,
         push_branch: str | None = None,
+        pinned_commit: str | None = None,
     ) -> str:
+        original_ref = requested_ref
+        requested_ref = pinned_commit or requested_ref
         git_env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": str(run_tmp_dir),
@@ -2074,9 +2300,9 @@ class RunnerWorker:
         # Attach a local branch so nektos/act can always resolve GITHUB_REF (even when
         # requested_ref was a raw commit SHA rather than a branch/tag name).
         branch_name = push_branch or (
-            requested_ref
-            if re.match(r"^[A-Za-z0-9._-]+$", requested_ref)
-            and requested_ref not in ("HEAD", commit_sha)  # Git doesn't allow a branch named HEAD
+            original_ref
+            if re.match(r"^[A-Za-z0-9._-]+$", original_ref)
+            and original_ref not in ("HEAD", commit_sha)  # Git doesn't allow a branch named HEAD
             else "act-ci"
         )
         await self._exec_git(
@@ -2136,7 +2362,7 @@ class RunnerWorker:
         comm_task = asyncio.create_task(proc.communicate())
         try:
             while not comm_task.done():
-                if self._is_cancelled(run_id, slot_state):
+                if self._is_cancelled(run_id, slot_state, polling=True):
                     await self._terminate_process_group(proc)
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(comm_task, timeout=1.0)
@@ -2292,7 +2518,13 @@ class RunnerWorker:
         """Build nektos/act v0.2.98 invocation using verified flags only (copy mode, JSON output)."""
         target_slot = slot or self.slot
         daemon_sock = target_slot.docker_host if allow_dind else "-"
-        cmd: list[str] = [self.settings.act_binary]
+        root = overflow.ROOT
+        if target_slot.remote:
+            daemon_sock = "unix:///var/run/docker.sock" if allow_dind else "-"
+            workspace_dir = root / "work"
+            secret_file = root / "input"
+            event_path = root / "event.json" if event_path else None
+        cmd: list[str] = [str(root / "act") if target_slot.remote else self.settings.act_binary]
         if event_name:
             cmd.append(event_name)
         cmd.extend(
@@ -2306,7 +2538,7 @@ class RunnerWorker:
                 str(max(1, self.settings.concurrent_jobs)),
                 "--no-cache-server",  # Konro runs its own: see cache_server.py
                 "--action-cache-path",
-                str(target_slot.cache_dir / "actions"),
+                str((root / "cache" if target_slot.remote else target_slot.cache_dir) / "actions"),
                 "--container-daemon-socket",
                 daemon_sock,
                 "--secret-file",
@@ -2367,6 +2599,7 @@ class RunnerWorker:
         event_path: Path | None = None,
         act_cwd: Path | None = None,
         untrusted: bool = False,
+        on_remote_start: Callable[[], None] | None = None,
     ) -> int:
         target_state = slot_state or self.slots[0]
         target_slot = target_state.slot
@@ -2388,7 +2621,12 @@ class RunnerWorker:
         artifact_dir: Path | None = None
         artifact_addr: str | None = None
         runtime_url: str | None = None
-        if enable_art:
+        if enable_art and target_slot.remote:
+            # One machine per run. Jobs can exchange files through the
+            # machine's loopback interface, but none are copied to Konro.
+            artifact_dir = overflow.ROOT / "artifacts"
+            artifact_addr = "127.0.0.1"
+        elif enable_art:
             artifact_dir = run_tmp_dir / "artifacts"
             artifact_dir.mkdir(parents=True, exist_ok=True)
             artifact_addr = self._detect_local_container_ip() if allow_dind else None
@@ -2417,32 +2655,24 @@ class RunnerWorker:
             cache_url=target_state.cache.url if target_state.cache is not None else None,
         )
 
-        act_home = run_tmp_dir / "act-home"
-        act_home.mkdir(parents=True, exist_ok=True)
-        env = {
-            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-            "HOME": str(act_home),
-            "XDG_CACHE_HOME": str(target_slot.cache_dir),
-            "XDG_CONFIG_HOME": str(act_home / ".config"),
-            "DOCKER_HOST": target_slot.docker_host,
-            "LC_ALL": "C.UTF-8",
-        }
-        if not allow_dind:
-            env["ACT_CONTAINER_DAEMON_SOCKET"] = "-"
-        if runtime_url is not None:
-            env["ACTIONS_RUNTIME_URL"] = runtime_url  # act gives jobs this, and RESULTS_URL
+        incomplete_log = False
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(act_cwd or workspace_dir),
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,
-        )
+        def _write_log(save: Callable[..., None], **entry: Any) -> None:
+            nonlocal incomplete_log
+            try:
+                save(run_id, **entry)
+            except sqlite3.Error as exc:
+                if not target_slot.remote:
+                    raise
+                # Keep draining the stream to get the exit code. This also covers
+                # timer-driven flushes, which run outside the consumer task.
+                if not incomplete_log:
+                    logger.warning(
+                        "Could not save overflow log locally for %s (%s)", run_id, type(exc).__name__
+                    )
+                incomplete_log = True
 
-        async def _stream_stdout() -> None:
-            assert proc.stdout is not None
+        async def _stream_stdout(stdout: asyncio.StreamReader | overflow.RemoteOutput) -> None:
             loop = asyncio.get_running_loop()
             pending_key: tuple[str, str, str] | None = None
             pending_meta: dict[str, Any] = {}
@@ -2464,8 +2694,8 @@ class RunnerWorker:
                     pending_key = None
                     pending_chunks = []
                     return
-                self.db.upsert_step_log(
-                    run_id,
+                _write_log(
+                    self.db.upsert_step_log,
                     job_id=pending_meta["job_id"],
                     job_name=pending_meta["job_name"],
                     step_id=pending_meta["step_id"],
@@ -2487,7 +2717,7 @@ class RunnerWorker:
 
             try:
                 while True:
-                    raw_line = await proc.stdout.readline()
+                    raw_line = await stdout.readline()
                     if not raw_line:
                         break
                     decoded = raw_line.decode("utf-8", errors="replace")
@@ -2507,8 +2737,8 @@ class RunnerWorker:
                                     pending_chunks = []
                                 else:
                                     _flush_pending()
-                                self.db.upsert_step_log(
-                                    run_id,
+                                _write_log(
+                                    self.db.upsert_step_log,
                                     job_id=mapped["job_id"],
                                     job_name=job_name_m,
                                     step_id=mapped["step_id"],
@@ -2576,7 +2806,125 @@ class RunnerWorker:
                 _cancel_flush_timer()
                 _flush_pending()
 
-        reader_task = asyncio.create_task(_stream_stdout())
+        if target_slot.remote:
+            assert self.pool is not None
+            if act_cwd is not None and act_cwd != workspace_dir:
+                raise overflow.LocalOnly
+
+            def remaining_time(*, polling: bool = False) -> float:
+                if self._is_cancelled(run_id, target_state, polling=polling):
+                    raise _RunCancelled()
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise _RunTimedOut()
+                return remaining
+
+            remaining_time()
+            bundle = run_tmp_dir / "bundle.tar.gz"
+            stop_packing = threading.Event()
+            packing = asyncio.create_task(
+                asyncio.to_thread(
+                    overflow.pack, bundle, self.settings.act_binary, workspace_dir,
+                    secret_file, event_path, stop=stop_packing,
+                )
+            )
+            try:
+                while not packing.done():
+                    await asyncio.wait([packing], timeout=min(remaining_time(polling=True), 0.25))
+                packing.result()
+            except (OSError, tarfile.TarError):
+                remaining_time()  # A simultaneous timeout or cancellation wins over requeue.
+                logger.warning("Cannot prepare the overflow bundle for %s, waiting for a local slot", run_id)
+                raise overflow.LocalOnly from None
+            finally:
+                stop_packing.set()
+                await overflow.join_cleanup(packing)
+
+            def can_upload() -> bool:
+                latest = self.db.get_repo_by_id(run_row["repo_id"])
+                return bool(
+                    latest and latest["updated_at"] == repo_row["updated_at"]
+                    and latest["allow_overflow"] and not self._job_allowed_networks(latest)
+                    and asyncio.get_running_loop().time() < deadline
+                    and not self._is_cancelled(run_id, target_state)
+                )
+
+            interrupted: _RunCancelled | _RunTimedOut | None = None
+
+            async def consume(output: overflow.RemoteOutput) -> None:
+                nonlocal interrupted
+                _write_log(
+                    self._append_system_step,
+                    step_id="overflow",
+                    step_name="Overflow machine",
+                    status="passed",
+                    exit_code=0,
+                    text="Using a temporary machine. Dependency cache and artifact "
+                    "retention are unavailable for this run.\n",
+                )
+                await _stream_stdout(output)
+                # A cancel arriving after this point must not discard the
+                # workflow result while the machine is being deleted.
+                if self._is_cancelled(run_id, target_state, polling=True):
+                    interrupted = _RunCancelled()
+                elif asyncio.get_running_loop().time() >= deadline:
+                    interrupted = _RunTimedOut()
+                if incomplete_log:
+                    _write_log(
+                        self._append_system_step,
+                        step_id="overflow",
+                        step_name="Overflow machine (incomplete log)",
+                        status="passed",
+                        exit_code=0,
+                        text="Konro could not save part of the run log locally.\n",
+                    )
+
+            remaining_time()
+            job = asyncio.create_task(
+                self.pool.run(run_id, deadline, bundle, cmd, consume, can_upload, on_remote_start)
+            )
+            try:
+                while not job.done() and run_id not in self.pool.cleaning:
+                    await asyncio.wait([job], timeout=min(remaining_time(polling=True), 0.25))
+                result = await job
+                if interrupted:
+                    raise interrupted
+                return result
+            except overflow.LocalOnly:
+                # Setup can finish between two polls, including during cancellation.
+                remaining_time(polling=True)
+                raise
+            finally:
+                if not job.done():
+                    job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
+
+        act_home = run_tmp_dir / "act-home"
+        act_home.mkdir(parents=True, exist_ok=True)
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": str(act_home),
+            "XDG_CACHE_HOME": str(target_slot.cache_dir),
+            "XDG_CONFIG_HOME": str(act_home / ".config"),
+            "DOCKER_HOST": target_slot.docker_host,
+            "LC_ALL": "C.UTF-8",
+        }
+        if not allow_dind:
+            env["ACT_CONTAINER_DAEMON_SOCKET"] = "-"
+        if runtime_url is not None:
+            env["ACTIONS_RUNTIME_URL"] = runtime_url  # act gives jobs this, and RESULTS_URL
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(act_cwd or workspace_dir),
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+        assert proc.stdout is not None
+        reader_task = asyncio.create_task(_stream_stdout(proc.stdout))
         timed_out = False
         cancelled = False
         uploads_stopped: list[str] = []
@@ -2850,12 +3198,11 @@ class RunnerWorker:
             with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)
             return
-        for dirpath, _, filenames in os.walk(path):
+        # Only parent directories need to be writable to unlink files. Changing
+        # file permissions would also follow symlinks out of the checkout.
+        for dirpath, _, _ in os.walk(path):
             with contextlib.suppress(OSError):
                 os.chmod(dirpath, stat.S_IRWXU)
-            for fn in filenames:
-                with contextlib.suppress(OSError):
-                    os.chmod(os.path.join(dirpath, fn), stat.S_IRWXU)
         shutil.rmtree(path, ignore_errors=True)
 
     @classmethod

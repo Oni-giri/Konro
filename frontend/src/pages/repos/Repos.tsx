@@ -724,6 +724,14 @@ function RepoForm({
             </div>
           </div>
 
+          <div className="om-panel">
+            <Switch
+              checked={form.allow_overflow}
+              onChange={(v) => set("allow_overflow", v)}
+              title="Allow runs on rented machines"
+              description="When local slots are busy, Konro can send the checkout and regular workflow secrets to the configured provider. Rented machines have no dependency cache and discard artifacts after the run. Fork pull requests and runs with protected secrets, private networks or custom runner builds stay local."
+            />
+          </div>
           {allowDind ? (
             <div className="om-panel">
               <Switch

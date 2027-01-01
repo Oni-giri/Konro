@@ -21,6 +21,7 @@ export interface RepoFormState {
   queue_priority: string;
   cancel_outdated_branches: boolean;
   default_branch: string;
+  allow_overflow: boolean;
   allow_dind: boolean;
   replace_secrets: boolean;
 }
@@ -44,6 +45,7 @@ export function initialRepoForm(data: Pick<Repos, "defaults">, repo: Repo | null
     queue_priority: String(repo?.queue_priority ?? 0),
     cancel_outdated_branches: repo?.cancel_outdated_branches ?? false,
     default_branch: repo?.default_branch ?? "",
+    allow_overflow: repo?.allow_overflow ?? false,
     allow_dind: repo?.allow_dind ?? false,
     replace_secrets: false,
   };
@@ -113,6 +115,7 @@ export function repoFormBody(
     cancel_outdated_branches: form.cancel_outdated_branches,
     default_branch: form.default_branch.trim() || null,
     job_allowed_networks: splitNetworks(form.job_allowed_networks),
+    allow_overflow: form.allow_overflow,
     runner_build: form.runner_build,
   };
   if (repo === null) {
@@ -136,6 +139,7 @@ export function repoFormBody(
     ["cancel_outdated_branches", "cancel_outdated_branches"],
     ["default_branch", "default_branch"],
     ["job_allowed_networks", "job_allowed_networks"],
+    ["allow_overflow", "allow_overflow"],
     ["runner_build", "runner_build"],
   ] as const;
   for (const [key, field] of plain) if (changed(key)) update[field] = common[field];

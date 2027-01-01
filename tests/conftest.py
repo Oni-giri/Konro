@@ -16,6 +16,7 @@ from act_ci.config import Settings
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption("--daytona-live", action="store_true", help="Run the paid Daytona smoke test")
     # Here, not in tests/browser/conftest.py: pytest reads options only from conftests it loads at
     # startup, which that one isn't when pytest runs on tests/ (the default).
     parser.addoption("--browser-name", action="append", default=[], metavar="NAME",
@@ -61,6 +62,9 @@ def keep_tests_away_from_the_users_containers(
 
     Tests marked ``docker`` use the real command, but only with KONRO_TEST_DOCKER_HOST or its legacy alias.
     """
+    for name in list(os.environ):
+        if name.startswith(("KONRO_OVERFLOW_", "ACT_CI_OVERFLOW_")):
+            monkeypatch.delenv(name)
     for name in CONTAINER_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     if request.node.get_closest_marker("docker") is None:

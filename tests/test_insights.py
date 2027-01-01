@@ -206,6 +206,18 @@ def test_accepting_a_suggestion_is_manual_and_keeps_the_cpu_limit(tmp_path: Path
 # ---- Impact ----
 
 
+def test_impact_counts_rented_runs_in_waits_but_not_local_capacity(tmp_path: Path) -> None:
+    app, _, _ = _app(tmp_path, slots=2)
+    _run(app, run_s=300)
+    remote = _run(app, wait_s=10, run_s=100)
+    app.state.db.upsert_run_resources(remote, slot_id="overflow-0")
+    result = insights.impact_summary(
+        app.state.db, app.state.service.settings, days=7, slot_count=2, now=NOW
+    )
+    assert result["waits"]["runs"] == 2
+    assert result["full_capacity_seconds"] == 0
+
+
 def test_impact_wait_times_capacity_and_replaced_runs(tmp_path: Path) -> None:
     app, _, _ = _app(tmp_path, slots=1)
     base = NOW - timedelta(hours=5)

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
+from act_ci import overflow
 from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
 
 logger = logging.getLogger("act_ci.db")
@@ -68,7 +69,8 @@ CREATE TABLE IF NOT EXISTS repos (
     queue_priority INTEGER NOT NULL DEFAULT 0,
     cancel_outdated_branches INTEGER NOT NULL DEFAULT 0 CHECK (cancel_outdated_branches IN (0, 1)),
     default_branch TEXT NOT NULL DEFAULT '',
-    runner_build TEXT NOT NULL DEFAULT 'off' CHECK (runner_build IN ('off', 'fallback', 'fail'))
+    runner_build TEXT NOT NULL DEFAULT 'off' CHECK (runner_build IN ('off', 'fallback', 'fail')),
+    allow_overflow INTEGER NOT NULL DEFAULT 0 CHECK (allow_overflow IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS global_settings (
@@ -533,7 +535,7 @@ class Database:
         with self._write_lock:
             conn = self._connect()
             try:
-                conn.executescript(SCHEMA_SQL)
+                conn.executescript(SCHEMA_SQL + overflow.SCHEMA)
                 now = utc_now_iso()
                 cur1 = conn.execute(
                     "SELECT 1 FROM schema_migrations WHERE version = 1"
@@ -1078,6 +1080,13 @@ class Database:
                         conn.execute("ROLLBACK;")
                         raise
                 self._migrate_github_options(conn, now)
+                if not conn.execute("SELECT 1 FROM schema_migrations WHERE version = 24").fetchone():
+                    with conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        if "allow_overflow" not in {r[1] for r in conn.execute("PRAGMA table_info(repos)")}:
+                            conn.execute("ALTER TABLE repos ADD COLUMN allow_overflow INTEGER NOT NULL "
+                                         "DEFAULT 0 CHECK (allow_overflow IN (0, 1))")
+                        conn.execute("INSERT INTO schema_migrations VALUES (24, ?)", (now,))
             finally:
                 conn.close()
 
@@ -1355,6 +1364,7 @@ class Database:
         encrypted_secrets: str,
         secret_keys_json: str,
         allow_dind: bool = False,
+        allow_overflow: bool = False,
         default_ram_mb: int | None = None,
         default_cpus: float | None = None,
         default_branch_secret_keys: list[str] | None = None,
@@ -1365,11 +1375,11 @@ class Database:
                 """
                 INSERT INTO repos (
                     name, git_url, credential_type, encrypted_credential,
-                    default_image, timeout_seconds, allow_dind,
+                    default_image, timeout_seconds, allow_dind, allow_overflow,
                     default_ram_mb, default_cpus,
                     encrypted_secrets, secret_keys_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     name,
@@ -1379,6 +1389,7 @@ class Database:
                     default_image,
                     timeout_seconds,
                     1 if allow_dind else 0,
+                    1 if allow_overflow else 0,
                     default_ram_mb,
                     default_cpus,
                     encrypted_secrets,
@@ -1410,6 +1421,7 @@ class Database:
         encrypted_secrets: str,
         secret_keys_json: str,
         allow_dind: bool = False,
+        allow_overflow: bool = False,
         default_ram_mb: int | None = None,
         default_cpus: float | None = None,
         default_branch_secret_keys: list[str] | None = None,
@@ -1426,6 +1438,7 @@ class Database:
                     default_image = ?,
                     timeout_seconds = ?,
                     allow_dind = ?,
+                    allow_overflow = ?,
                     default_ram_mb = ?,
                     default_cpus = ?,
                     encrypted_secrets = ?,
@@ -1441,6 +1454,7 @@ class Database:
                     default_image,
                     timeout_seconds,
                     1 if allow_dind else 0,
+                    1 if allow_overflow else 0,
                     default_ram_mb,
                     default_cpus,
                     encrypted_secrets,
@@ -1939,11 +1953,12 @@ class Database:
         live_available_ram_mb: int | None = None,
         allow_dind_jobs_enabled: bool = False,
         now_dt: datetime | None = None,
+        remote: overflow.Overflow | None = None,
     ) -> dict[str, Any] | None:
         """Atomically pick the next runnable queued run and reserve its slot & budget."""
         now_obj = self._normalize_utc_dt(now_dt)
         now = now_obj.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        budgets_enabled = ram_budget_mb is not None and cpu_budget is not None
+        budgets_enabled = remote is None and ram_budget_mb is not None and cpu_budget is not None
         healthy_list = list(healthy_slots)
         if not healthy_list:
             return None
@@ -1962,6 +1977,14 @@ class Database:
             if not free_slots:
                 return None
 
+            # Each remote Docker daemon has an independent budget and exclusive lock.
+            active_rows = [] if remote else [
+                r for r in active_rows if not str(r["slot_id"]).startswith("overflow-")
+            ]
+            if remote:
+                capacity = overflow.available(conn, remote, now_obj)
+                if not capacity.fits(1):
+                    return None
             # A Docker-enabled run holds the entire server until its cleanup finishes.
             if any(bool(r["allow_dind"]) for r in active_rows):
                 return None
@@ -2027,6 +2050,22 @@ class Database:
                     # and don't save space for it.
                     continue
 
+                if remote:
+                    created = self._parse_iso_dt(row["created_at"])
+                    if not created or (now_obj - created).total_seconds() < remote.after_seconds:
+                        continue
+                    repo = conn.execute(
+                        """SELECT timeout_seconds FROM repos WHERE id = ? AND allow_overflow
+                           AND job_allowed_networks = '' AND runner_build = 'off'
+                           AND NOT EXISTS (SELECT 1 FROM overflow_leases WHERE run_id = ?)
+                           AND NOT EXISTS (SELECT 1 FROM github_pr_commits WHERE run_id = ? AND is_fork)""",
+                        (row["repo_id"], run_id, run_id),
+                    ).fetchone()
+                    if not repo:
+                        continue
+                    if not capacity.fits(repo["timeout_seconds"]):
+                        continue
+
                 req_ram = (
                     int(row["rr_ram_mb"])
                     if row["rr_ram_mb"] is not None
@@ -2062,6 +2101,13 @@ class Database:
                 if budgets_enabled and live_available_ram_mb is not None:
                     fits_live_ram = req_ram <= live_available_ram_mb
 
+                # Resource resolution already includes the server defaults
+                # when budgets are enabled. A NULL request has no lower bound.
+                if remote and (
+                    (row["rr_ram_mb"] is not None and req_ram > remote.ram_mb)
+                    or (row["rr_cpus"] is not None and req_cpu > remote.cpus)
+                ):
+                    continue
                 if fits_dind and fits_budget and fits_live_ram:
                     chosen_slot = free_slots[0]
                     cur = conn.execute(
@@ -2102,12 +2148,16 @@ class Database:
                             now,
                         ),
                     )
+                    if remote:
+                        overflow.reserve(conn, run_id, now_obj, repo["timeout_seconds"])
                     updated = conn.execute(
                         "SELECT * FROM runs WHERE id = ?", (run_id,)
                     ).fetchone()
                     if updated:
                         result = dict(updated)
                         result["assigned_slot"] = chosen_slot
+                        if remote:
+                            result["overflow_timeout_seconds"] = repo["timeout_seconds"]
                         result["requested_ram_mb"] = req_ram if budgets_enabled else row["rr_ram_mb"]
                         result["requested_cpus"] = req_cpu if budgets_enabled else row["rr_cpus"]
                         result["allow_dind"] = 1 if run_is_dind else 0
@@ -2132,6 +2182,28 @@ class Database:
                         return None
 
             return None
+
+    def requeue_overflow(self, run_id: str) -> bool:
+        """Requeue before execution, keeping the commit and age. False if cancellation won."""
+        with self.connection(write=True) as conn:
+            cur = conn.execute(
+                """UPDATE runs SET status = 'queued', started_at = NULL
+                   WHERE id = ? AND status = 'running' AND cancel_requested = 0 AND EXISTS (
+                       SELECT 1 FROM run_resources WHERE run_id = runs.id
+                       AND slot_id LIKE 'overflow-%' AND reservation_active = 1)""",
+                (run_id,),
+            )
+            if cur.rowcount != 1:
+                return False
+            conn.execute(
+                """UPDATE run_resources SET reservation_active = 0, slot_id = NULL,
+                   queue_seconds = NULL, updated_at = ? WHERE run_id = ?""",
+                (utc_now_iso(), run_id),
+            )
+            # No job started. Avoid showing two checkout commits or stale step states.
+            conn.execute("DELETE FROM run_steps WHERE run_id = ?", (run_id,))
+            conn.execute("DELETE FROM run_log_sizes WHERE run_id = ?", (run_id,))
+            return True
 
     def release_run_reservation(self, run_id: str) -> None:
         """Release a run's slot & resource reservation after cleanup succeeds."""
@@ -2216,7 +2288,7 @@ class Database:
                        rr.allow_dind, COALESCE(r.is_private, 0) AS is_private
                 FROM run_resources rr
                 LEFT JOIN runs r ON r.id = rr.run_id
-                WHERE rr.reservation_active = 1
+                WHERE rr.reservation_active = 1 AND coalesce(rr.slot_id, '') NOT LIKE 'overflow-%'
                 """
             ).fetchall()
             queued_rows = conn.execute(
@@ -2652,10 +2724,18 @@ class Database:
             ).fetchone()
             return dict(row)
 
+    _RESOURCES = """
+        SELECT rr.*, ol.machine AS overflow_machine,
+               ol.requested IS NOT NULL AND ol.finished IS NULL AS overflow_usage_pending,
+               CASE WHEN ol.machine IS NOT NULL AND ol.finished IS NOT NULL
+                    THEN max(0, ol.finished - ol.requested) / 60 END AS overflow_minutes
+        FROM run_resources rr LEFT JOIN overflow_leases ol ON ol.run_id = rr.run_id
+    """
+
     def get_run_resources(self, run_id: str) -> dict[str, Any] | None:
         with self.connection(write=False) as conn:
             row = conn.execute(
-                "SELECT * FROM run_resources WHERE run_id = ?", (run_id,)
+                self._RESOURCES + " WHERE rr.run_id = ?", (run_id,)
             ).fetchone()
             return dict(row) if row else None
 
@@ -2665,7 +2745,7 @@ class Database:
         placeholders = ", ".join("?" for _ in run_ids)
         with self.connection(write=False) as conn:
             rows = conn.execute(
-                f"SELECT * FROM run_resources WHERE run_id IN ({placeholders})",
+                self._RESOURCES + f" WHERE rr.run_id IN ({placeholders})",
                 run_ids,
             ).fetchall()
         return {r["run_id"]: dict(r) for r in rows}
@@ -3224,6 +3304,8 @@ class Database:
               AND r.job_filter IS ? AND r.skip_reuse = ?
               -- Push runs carry a signed event and branch context that manual runs don't.
               AND r.push_branch = ''
+              -- Local fallback is pinned to the earlier checkout, not the next branch head.
+              AND r.commit_sha IS NULL
               -- Pull request runs (ACT-2) follow their own rules, and a fork's need approval.
               AND NOT EXISTS (SELECT 1 FROM github_pr_commits g WHERE g.run_id = r.id)
             ORDER BY r.created_at ASC, r.rowid ASC

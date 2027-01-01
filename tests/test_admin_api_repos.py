@@ -148,6 +148,15 @@ def test_repos_lists_everything_the_page_shows_and_no_secret_values(api: Api) ->
     assert [s.state for s in data.slots] == ["off"] * len(data.slots) and data.slots
 
 
+def test_overflow_requires_explicit_opt_in(api: Api) -> None:
+    repo = _create(api)
+    assert repo["allow_overflow"] is False
+    url = f"/repos/{repo['id']}"
+    assert api.send("PUT", url, {"allow_overflow": True}).json()["allow_overflow"]
+    assert api.send("PUT", url, {"timeout_seconds": 200}).json()["allow_overflow"]
+    assert not api.send("PUT", url, {"allow_overflow": False}).json()["allow_overflow"]
+
+
 def test_repo_rows_list_secret_names_only(api: Api) -> None:
     _create(api, secrets_text="A=1")
     row = api.row("app")

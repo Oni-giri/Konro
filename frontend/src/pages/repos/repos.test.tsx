@@ -43,6 +43,7 @@ const REPO: Repo = {
   has_credential: true,
   default_image: "ghcr.io/catthehacker/ubuntu:act-latest",
   timeout_seconds: 1800,
+  allow_overflow: false,
   allow_dind: false,
   reuse_max_age_hours: 0,
   max_active_runs: null,
@@ -293,6 +294,14 @@ describe("helpers", () => {
 
 describe("the repository form's body", () => {
   const data = repos();
+  it("leaves overflow off unless explicitly enabled", () => {
+    const base = initialRepoForm(data, REPO);
+    expect(initialRepoForm(data, null).allow_overflow).toBe(false);
+    expect(repoFormBody({ ...base, allow_overflow: true }, base, REPO, false)).toEqual({
+      body: { allow_overflow: true },
+    });
+  });
+
   it("adds with every field and the server's defaults", () => {
     const form = { ...initialRepoForm(data, null), name: "new", git_url: "https://x/y.git", secrets_text: "A=1" };
     expect(form.default_image).toBe(data.defaults.default_image);

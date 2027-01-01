@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 from typing import Any
 
@@ -442,7 +443,9 @@ def test_deeply_nested_json_does_not_crash() -> None:
     deep = b"[" * 100_000 + b"]" * 100_000
     assert summarize_report("results.json", b'{"suites": ' + deep + b"}") is None
     nested: dict[str, Any] = {"title": "leaf", "specs": []}
-    for _ in range(500):
+    # Python 3.11's JSON encoder uses two recursion levels per suite. Both
+    # depths exceed MAX_PLAYWRIGHT_DEPTH while still making a readable report.
+    for _ in range(500 if sys.version_info >= (3, 12) else 250):
         nested = {"title": "s", "suites": [nested]}
     summary = summarize_report("results.json", json.dumps({"suites": [nested]}).encode())
     assert summary is not None and summary.failed == []

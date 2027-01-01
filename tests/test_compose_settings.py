@@ -553,6 +553,16 @@ def test_the_documented_defaults_are_the_codes(monkeypatch):
             continue
         documented = documented_defaults(cell)[CODE]
         bare = name.removeprefix("KONRO_")
+        if bare.startswith("OVERFLOW_"):
+            assert plain.overflow is None
+            if documented is not None:
+                with monkeypatch.context() as env:
+                    env.setenv("KONRO_OVERFLOW_PROVIDER", "daytona")
+                    env.setenv("KONRO_OVERFLOW_API_KEY", "example")
+                    defaults = load_settings().overflow
+                    env.setenv(name, documented)
+                    assert load_settings().overflow == defaults
+            continue
         if documented is None:
             field = bare.lower() + ("_env" if bare in SECRETS else "")
             value = artifact_server_requested() if bare == "ARTIFACT_SERVER" else getattr(plain, field)

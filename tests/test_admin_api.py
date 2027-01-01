@@ -126,7 +126,11 @@ def test_signed_out_gets_json_401_even_for_get(test_settings: Settings) -> None:
     token = client.get("/admin/api/session").json()["csrf_token"]
     wrong = client.post(f"/admin/api/runs/{run_id}", headers={"X-CSRF-Token": token})
     assert wrong.status_code == 405 and wrong.json()["code"] == "method_not_allowed"
-    assert wrong.headers["allow"] == "GET"
+    # FastAPI versions that serve HEAD automatically also advertise it in Allow.
+    head = client.head(f"/admin/api/runs/{run_id}")
+    assert head.status_code in {200, 405}
+    expected = {"GET", "HEAD"} if head.status_code == 200 else {"GET"}
+    assert {method.strip() for method in wrong.headers["allow"].split(",")} == expected
     for url in (f"/admin/api/runs/{run_id}/", "/admin/api/"):
         slash = client.get(url)
         assert (slash.status_code, slash.json()) == (
@@ -252,7 +256,9 @@ def test_every_html_page_refuses_frames(client: TestClient, test_settings: Setti
         assert _has_frame_headers(missing), url
     assert client.get("/healthz").headers["content-type"] == "application/json"
 
-    unbuilt = TestClient(create_app(test_settings)).get("/runs")
+    without_build = create_app(test_settings)
+    without_build.state.spa.dist_dir = test_settings.data_dir / "missing-web-build"
+    unbuilt = TestClient(without_build).get("/runs")
     assert unbuilt.status_code == 503 and unbuilt.headers["content-type"].startswith("text/html")
     assert _has_frame_headers(unbuilt)
 

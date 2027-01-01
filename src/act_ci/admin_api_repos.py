@@ -122,6 +122,7 @@ def repo_view(row: dict[str, Any], settings: Settings, index: int) -> AdminRepo:
         has_credential=bool(row["encrypted_credential"]),
         default_image=row["default_image"],
         timeout_seconds=int(row["timeout_seconds"]),
+        allow_overflow=bool(row.get("allow_overflow")),
         allow_dind=bool(settings.allow_dind_jobs and row.get("allow_dind")),
         reuse_max_age_hours=int(row.get("reuse_max_age_hours") or 0),
         max_active_runs=row.get("max_active_runs"),
@@ -310,6 +311,7 @@ async def admin_create_repo(body: RepoCreate, request: Request) -> AdminRepo:
         timeout_seconds=(
             DEFAULT_TIMEOUT_SECONDS if body.timeout_seconds is None else body.timeout_seconds
         ),
+        allow_overflow=body.allow_overflow,
         allow_dind=body.allow_dind,
         secrets_dict=secrets,
         reuse_max_age_hours=body.reuse_max_age_hours or 0,
@@ -389,6 +391,7 @@ async def admin_update_repo(repo_id: int, body: RepoUpdate, request: Request) ->
         keep_existing_credential=True,
         default_image=(body.default_image or "") if "default_image" in given else existing["default_image"],
         timeout_seconds=pick("timeout_seconds"),
+        allow_overflow=body.allow_overflow if "allow_overflow" in given else None,
         allow_dind=body.allow_dind if "allow_dind" in given else None,
         secrets_updates=secrets,
         replace_secrets=body.replace_secrets,

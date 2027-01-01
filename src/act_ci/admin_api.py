@@ -27,12 +27,12 @@ import dataclasses
 import json
 import logging
 import re
+import sys
 import types
 from collections import abc
 from typing import (
     Annotated,
     Any,
-    TypeAliasType,
     Union,
     get_args,
     get_origin,
@@ -75,6 +75,11 @@ from act_ci.log_cursors import CURSOR_CHARS
 from act_ci.log_reads import json_response
 from act_ci.models import ApiError
 from act_ci.security import CsrfSigner
+
+if sys.version_info >= (3, 12):
+    from typing import TypeAliasType
+else:
+    from typing_extensions import TypeAliasType
 
 logger = logging.getLogger(__name__)
 

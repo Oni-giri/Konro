@@ -3663,6 +3663,10 @@
             "type": "integer",
             "title": "Timeout Seconds"
           },
+          "allow_overflow": {
+            "type": "boolean",
+            "title": "Allow Overflow"
+          },
           "allow_dind": {
             "type": "boolean",
             "title": "Allow Dind",
@@ -3765,6 +3769,7 @@
           "has_credential",
           "default_image",
           "timeout_seconds",
+          "allow_overflow",
           "allow_dind",
           "reuse_max_age_hours",
           "max_active_runs",
@@ -5755,6 +5760,11 @@
             "title": "Timeout Seconds",
             "description": "Null: the server's default."
           },
+          "allow_overflow": {
+            "type": "boolean",
+            "title": "Allow Overflow",
+            "default": false
+          },
           "allow_dind": {
             "type": "boolean",
             "title": "Allow Dind",
@@ -5959,6 +5969,10 @@
           "timeout_seconds": {
             "type": "integer",
             "title": "Timeout Seconds"
+          },
+          "allow_overflow": {
+            "type": "boolean",
+            "title": "Allow Overflow"
           },
           "allow_dind": {
             "type": "boolean",
@@ -6380,6 +6394,34 @@
       },
       "RunResourceMetricsView": {
         "properties": {
+          "overflow_machine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overflow Machine"
+          },
+          "overflow_minutes": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overflow Minutes"
+          },
+          "overflow_usage_pending": {
+            "type": "boolean",
+            "title": "Overflow Usage Pending",
+            "description": "A rental request is still open, even if the machine ID is unknown.",
+            "default": false
+          },
           "slot_id": {
             "anyOf": [
               {

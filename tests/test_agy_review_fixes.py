@@ -215,6 +215,7 @@ def test_bzip2_entries_arent_unpacked(monkeypatch: pytest.MonkeyPatch) -> None:
     assert peak < 1024 * 1024, f"peak {peak // 1024} KB"
 
 
+@pytest.mark.filterwarnings("ignore:Overlapped entries:UserWarning")
 def test_entries_that_fail_their_checksum_still_use_the_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -235,9 +236,10 @@ def test_entries_that_fail_their_checksum_still_use_the_budget(
         return real_crc32(chunk, value)
 
     monkeypatch.setattr(artifact_reports.zipfile, "crc32", counting_crc32)
-    with pytest.warns(UserWarning):  # zipfile warns about overlapping entries
-        assert _reports(data) == []
-    assert unpacked <= total + limit, unpacked
+    # Some zipfile versions also warn about the overlaps. Verify the actual
+    # unpacking work, including at least one full entry with a bad checksum.
+    assert _reports(data) == []
+    assert limit <= unpacked <= total + limit, unpacked
 
 
 def test_deflated_and_stored_reports_are_still_read() -> None:

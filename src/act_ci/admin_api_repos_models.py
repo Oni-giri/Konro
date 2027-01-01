@@ -54,6 +54,7 @@ class AdminRepo(BaseModel):
     )
     default_image: str
     timeout_seconds: int
+    allow_overflow: bool
     allow_dind: bool = Field(description="Docker inside jobs: only true when the server allows it.")
     reuse_max_age_hours: int
     max_active_runs: int | None
@@ -127,6 +128,7 @@ class RepoCreate(_Strict):
         default=None, max_length=MAX_IMAGE_CHARS, description="Blank or null: the server's default."
     )
     timeout_seconds: int | None = Field(default=None, description="Null: the server's default.")
+    allow_overflow: bool = False
     allow_dind: bool = False
     secrets_text: str = Field(
         default="", max_length=MAX_SECRETS_TEXT_CHARS, description="KEY=VALUE lines (.env)."
@@ -157,6 +159,7 @@ class RepoUpdate(_Strict):
     git_url: str = Field(default=None, max_length=MAX_URL_CHARS)  # type: ignore[assignment]
     credential_type: CredentialType = None  # type: ignore[assignment]
     timeout_seconds: int = None  # type: ignore[assignment]
+    allow_overflow: bool = None  # type: ignore[assignment]
     allow_dind: bool = None  # type: ignore[assignment]
     cancel_outdated_branches: bool = None  # type: ignore[assignment]
     runner_build: RunnerBuildMode = None  # type: ignore[assignment]

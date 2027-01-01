@@ -1,5 +1,5 @@
-// Run details (ACT-47): header, cards, steps, Plain output and properties, with live updates (rule 1): run details every 1.5 s while the run
-// is active, then only the logs of the steps shown that may have changed.
+// Refresh run details every 1.5 s while active, then every 15 s if a rental is still open.
+// Only fetch the logs of visible steps that may have changed.
 
 import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { useParams } from "react-router";

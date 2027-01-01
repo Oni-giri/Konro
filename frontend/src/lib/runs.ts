@@ -224,12 +224,17 @@ export function useClearLogs() {
 export const RUN_POLL_MS = 1_500;
 
 export function runQuery(runId: string) {
-  const base = polling(getQuery("/admin/api/runs/{run_id}", { run_id: runId }), RUN_POLL_MS);
+  const base = polling(getQuery("/admin/api/runs/{run_id}", { run_id: runId }), (details) =>
+    details && !isActive(details.run.status) ? 15_000 : RUN_POLL_MS,
+  );
   return queryOptions({
     ...base,
-    // Polled only while the run is active; a finished run doesn't change.
-    refetchInterval: (query: Query<RunDetails, Error, RunDetails, readonly unknown[]>) =>
-      query.state.data && !isActive(query.state.data.run.status) ? false : base.refetchInterval(query),
+    // Machine cleanup can finish later. Poll slowly until usage settles.
+    refetchInterval: (query: Query<RunDetails, Error, RunDetails, readonly unknown[]>) => {
+      const run = query.state.data?.run;
+      if (run && !isActive(run.status) && !run.resources?.overflow_usage_pending) return false;
+      return base.refetchInterval(query);
+    },
   });
 }
 

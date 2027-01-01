@@ -44,7 +44,7 @@ describe("Re-run commit", () => {
   });
   it("sends RAM or CPU only when that limit came from the request", () => {
     const resources = (ram: string, cpu: string) => ({
-      sample_count: 0, measurement_source: "x", sampled: true, oom_killed: false,
+      sample_count: 0, measurement_source: "x", sampled: true, oom_killed: false, overflow_usage_pending: false,
       requested_ram_mb: 512, requested_cpus: 1.5, ram_limit_source: ram, cpu_limit_source: cpu,
     });
     expect(rerunCommitBody(run({ resources: resources("request", "repo") } as Partial<Run>))).toMatchObject({ ram_mb: 512 });
