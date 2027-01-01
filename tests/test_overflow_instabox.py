@@ -75,6 +75,7 @@ class Cloud:
         self.deletion = None
         self.uploaded = None
         self.commands = []
+        self.socket_info = "991:660\n"
         self.outputs = [b"test", 1]
         self.on_create = None
         self.on_delete = None
@@ -180,7 +181,10 @@ class Cloud:
                 if override is not None:
                     return override
             output = ""
-            if ib._START_JOB in args:
+            if args[:4] == ["sudo", "-n", "sh", "-ec"] and "docker info" in args[4]:
+                assert "stat -Lc '%g:%a' /var/run/docker.sock" in args[4]
+                output = self.socket_info
+            elif ib._START_JOB in args:
                 if self.lose_job:
                     raise httpx.ReadTimeout("Lost execution")
                 output = "823\n"
@@ -266,6 +270,65 @@ async def test_free_only_lifetime_vault_and_stream(ready_provider, cloud, tmp_pa
     assert "env" in starts[0] and "-i" in starts[0] and KEY not in str(cloud.commands)
     await ready_provider.delete(BOX)
     assert cloud.box is None and cloud.deletion
+
+
+@pytest.mark.parametrize(
+    "info, socket, extra",
+    [
+        ("991:660\n", "unix:///var/run/docker.sock", " --group-add=991"),
+        ("1777:660", "unix:///var/run/docker.sock", " --group-add=1777"),
+        ("2147483647:660", "unix:///var/run/docker.sock", " --group-add=2147483647"),
+        ("991:660\n", "-", ""),
+        ("0:660\n", "unix:///var/run/docker.sock", ""),
+        ("991:666\n", "unix:///var/run/docker.sock", ""),
+        ("991:600\n", "unix:///var/run/docker.sock", ""),
+    ],
+)
+async def test_guest_socket_group_only_for_docker_enabled_jobs(
+    ready_provider, cloud, info, socket, extra
+):
+    cloud.socket_info = info
+    machine = await ready_provider.create(LABELS, lambda: 1800)
+    await machine.wait_ready()
+    options = "-v /tmp:/tmp --network=host"
+    argv = ["act", "--container-daemon-socket", socket]
+    if socket == "-":
+        argv.extend(["--container-options-policy", "restrict"])
+    else:
+        argv.extend(["--container-options", options])
+    argv.extend(["-W", "workflow with spaces.yml"])
+    original = argv.copy()
+    cloud.outputs = [0]
+    assert [v async for v in machine.execute(argv)] == [0]
+    (start,) = [cmd for cmd in cloud.commands if ib._START_JOB in cmd]
+    assert argv == original
+    assert start[-len(argv) :] == [arg + extra if arg == options else arg for arg in original]
+
+
+@pytest.mark.parametrize(
+    "info", ["", "999:660 --privileged", "0:888", "2147483648:660", "4294967295:660"]
+)
+async def test_invalid_socket_info_stops_before_checkout(ready_provider, cloud, info):
+    cloud.socket_info = info
+    machine = await ready_provider.create(LABELS, lambda: 1800)
+    with pytest.raises(BootFailed):
+        await machine.wait_ready()
+    assert cloud.uploaded is None
+
+
+async def test_bad_socket_info_requeues_locally_and_deletes_machine(
+    test_settings, tmp_path, cloud, ready_provider
+):
+    state, providers = _make_multi_setup(test_settings, tmp_path, mixed())
+    state.worker.pool.providers["free"] = ready_provider
+    cloud.socket_info = "999:660 --privileged"
+    run = _enqueue(state)
+    claim = state.worker._claim_next([])
+    assert claim is not None and claim["overflow_profile_id"] == "free"
+    await state.worker.execute_claimed_run(claim)
+    assert state.db.get_run(run)["status"] == "queued"
+    assert cloud.box is None and cloud.deletion is not None
+    assert cloud.uploaded is None and providers["backup"].create_calls == 0
 
 
 @pytest.mark.parametrize("arch", ["aarch64", "arm64"])
@@ -770,6 +833,8 @@ async def test_single_mode_worker_claims_runs_and_settles_as_instabox(
     assert claim is not None and claim["overflow_profile_id"] == "instabox"
     await state.worker.execute_claimed_run(claim)
     assert state.db.get_run(run)["status"] == "passed" and cloud.box is None
+    (start,) = [cmd for cmd in cloud.commands if ib._START_JOB in cmd]
+    assert start[start.index("--container-options") + 1].endswith(" --group-add=991")
     with state.db.connection() as conn:
         summary = get_run_lease_summary(conn, run)
         assert (
@@ -781,6 +846,23 @@ async def test_single_mode_worker_claims_runs_and_settles_as_instabox(
             summary.estimated_usd_micros == 0 and not summary.cost_unknown and summary.minutes == 2
         )
         assert budget_snapshot(conn, cfg, clock.dt).usd.total == 0
+
+
+async def test_worker_without_job_docker_never_grants_guest_group(
+    test_settings, tmp_path, cloud, ready_provider
+):
+    state, _ = _make_multi_setup(test_settings, tmp_path, mixed())
+    state.worker.pool.providers["free"] = ready_provider
+    with state.db.connection(write=True) as conn:
+        conn.execute("UPDATE repos SET allow_dind = 0 WHERE name = 'demo'")
+    cloud.outputs = [0]
+    run = _enqueue(state)
+    await state.worker.execute_claimed_run(state.worker._claim_next([]))
+    assert state.db.get_run(run)["status"] == "passed"
+    (start,) = [cmd for cmd in cloud.commands if ib._START_JOB in cmd]
+    assert start[start.index("--container-daemon-socket") + 1] == "-"
+    assert start[start.index("--container-options-policy") + 1] == "restrict"
+    assert "--container-options" not in start and "--group-add" not in str(start)
 
 
 @pytest.mark.parametrize("deadline", [0, 59, 86401])

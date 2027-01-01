@@ -355,6 +355,7 @@ class InstaBoxMachine:
         self._org_id = org_id
         self._labels = labels
         self._act_archive = act_archive
+        self._docker_gid: int | None = None
 
     async def _exec(self, argv: list[str], *, timeout: int = _EXEC_TIMEOUT_SECONDS) -> str:
         # The default template logs in as an unprivileged user with sudo.
@@ -437,15 +438,23 @@ class InstaBoxMachine:
         ):
             raise BootFailed(self.id)
         # The guest agent can become ready a few seconds before dockerd.
-        await self._exec(
+        socket_info = await self._exec(
             [
                 "sh",
                 "-ec",
                 'test "$(uname -m)" = x86_64 && test -x /usr/bin/python3 || exit 1; '
                 "n=0; until docker info >/dev/null 2>&1; do "
-                'n=$((n+1)); test "$n" -lt 16 || exit 1; sleep 1; done',
+                'n=$((n+1)); test "$n" -lt 16 || exit 1; sleep 1; done; '
+                "test -S /var/run/docker.sock; stat -Lc '%g:%a' /var/run/docker.sock",
             ]
         )
+        match = re.fullmatch(r"([0-9]{1,10}):([0-7]{3,4})\n?", socket_info)
+        if not match or int(match[1]) > 2**31 - 1:
+            raise BootFailed(self.id)
+        gid, mode = int(match[1]), int(match[2], 8)
+        # A non-root runner may have a different docker group from the VM.
+        # Never grant group 0 or change the socket permissions.
+        self._docker_gid = gid if gid and mode & 0o020 and not mode & 0o002 else None
         # Stage this public binary before the worker's final permission
         # check so an opt-out during its upload stops the checkout transfer.
         if self._act_archive:
@@ -487,6 +496,12 @@ class InstaBoxMachine:
         )
 
     async def execute(self, argv: list[str]) -> AsyncGenerator[bytes | int, None]:
+        if self._docker_gid is not None and "--container-daemon-socket" in argv:
+            socket_arg = argv.index("--container-daemon-socket") + 1
+            if argv[socket_arg] == "unix:///var/run/docker.sock":
+                options = argv.index("--container-options", socket_arg + 1) + 1
+                argv = argv.copy()
+                argv[options] += f" --group-add={self._docker_gid}"
         python = ["/usr/bin/python3", "-I", "-S", "-c"]
         pid_output = await self._exec([*python, _START_JOB, str(ROOT), *act_argv(argv)])
         try:

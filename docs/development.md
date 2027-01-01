@@ -136,7 +136,7 @@ Use an empty, card-verified [InstaBox Free workspace](configuration.md#instabox-
 pytest -q -s tests/test_overflow_live.py::test_live_instabox --instabox-live
 ```
 
-The test uses one start from the Free quota and runs the same synthetic Docker and Compose workflow described below. It checks that Konro confirms deletion and records a settled $0 estimate. Without the explicit switch it skips even when the key is available. The switch leaves the separate paid Daytona test disabled.
+The test uses one start from the Free quota and runs the synthetic Docker and Compose workflow described below. It verifies that the job runs as a non-root user in `ghcr.io/catthehacker/ubuntu:runner-24.04` and can use the guest Docker socket. It also checks that Konro confirms deletion and records a settled $0 estimate. Without the explicit switch it skips even when the key is available. The switch leaves the separate paid Daytona test disabled.
 
 ### Optional live Daytona test
 
