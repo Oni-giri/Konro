@@ -28,6 +28,7 @@ from act_ci.app import create_app
 from act_ci.config import Settings
 from act_ci.mcp_server import MCP_TOOLS_SPEC
 from act_ci.models import TriggerRunRequest
+from act_ci.overflow_config import Overflow, OverflowProfile
 from act_ci.security import ADMIN_SESSION_COOKIE_NAME, CSRF_COOKIE_NAME
 from act_ci.spa import SPA_PAGE_PATTERNS
 from act_ci.ui_routes import ADMIN_PRINCIPAL, STATIC_DIR
@@ -271,12 +272,13 @@ def _seed(app) -> dict[str, str]:
     db.finish_run(run.id, status="failed", exit_code=1, error_message="act exited with code 1")
     token, _ = svc.create_token(name="spare", role="viewer")
     return {"run_id": run.id, "repo_id": str(repo["id"]), "repo": "alpha", "token_id": str(token["id"]),
-            "asset_path": "konro-mark.svg"}
+            "profile_id": "primary", "asset_path": "konro-mark.svg"}
 
 
 # Path parameters that name nothing, for the "not found" answers.
 MISSING = {"run_id": "run_missing", "repo_id": "999999", "repo": "no-such-repo", "token_id": "999999",
-           "schedule_id": "999999", "commit_id": "999999", "file_id": "999999", "asset_path": "no-such.svg"}
+           "schedule_id": "999999", "commit_id": "999999", "file_id": "999999",
+           "profile_id": "no-such-profile", "asset_path": "no-such.svg"}
 
 
 def _fill(path: str, values: dict[str, str]) -> str:
@@ -347,6 +349,28 @@ def test_every_route_answers_in_konros_name(test_settings: Settings, tmp_path: P
         scan(admin.get("/ui-assets/app/" + ENTRY))
         scan(admin.head("/"))
     assert answered == set(routes)
+    # Also scan overflow admin routes with a configured profile so 200 and 404 responses are checked.
+    overflow_cfg = Overflow.from_profiles(
+        (OverflowProfile(id="primary", api_key="brand-test-key", repos=("*",)),)
+    )
+    overflow_app = create_app(
+        dataclasses.replace(test_settings, admin_password_env=PASSWORD, overflow=overflow_cfg)
+    )
+    with TestClient(overflow_app, follow_redirects=False) as overflow_admin:
+        overflow_admin.post("/login", data={"password": PASSWORD, "csrf_token": csrf(overflow_admin)})
+        ov_headers = {
+            "Origin": ORIGIN,
+            "X-CSRF-Token": overflow_admin.get("/admin/api/session").json()["csrf_token"],
+        }
+        for method, url, payload, expected in (
+            ("GET", "/admin/api/overflow", None, 200),
+            ("PUT", "/admin/api/overflow/pause", {"paused": True}, 200),
+            ("PUT", "/admin/api/overflow/profiles/primary/pause", {"paused": True}, 200),
+            ("PUT", "/admin/api/overflow/profiles/no-such-profile/pause", {"paused": True}, 404),
+        ):
+            resp = overflow_admin.request(method, url, json=payload, headers=ov_headers)
+            assert resp.status_code == expected, (method, url, resp.status_code, resp.text)
+            scan(resp)
     with TestClient(create_app(test_settings), base_url="http://konro.example", client=("10.9.1.7", 1)) as outsider:
         # Refused, so the scan covers the refusal messages.
         for url, status in (("/runs", 403), ("/admin/api/session", 403), ("/api/v1/runs", 401)):
