@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router";
@@ -582,6 +582,73 @@ describe("focus after an action", () => {
     expect(active()).toBe(btn);
     expect(isOff(btn)).toBe(false);
     expect(el.querySelector('[role="alert"]')?.textContent).toContain("Token name taken");
+  });
+
+  it("shows confirmed queue limits before the list refreshes and preserves newer typing", async () => {
+    const save = gate();
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") return json({ tokens: [TOKEN_ROW], limits: LIMITS });
+      if (method === "PUT" && url === "/admin/api/tokens/7/queue") return save.promise as unknown as Response;
+      return json({}, 404);
+    });
+    const { client, el } = await mount("/tokens", TokensPage);
+    const priority = field(el, 'table input[name="queue_priority"]');
+    const max = field(el, 'table input[name="max_active_runs"]');
+    act(() => {
+      type(priority, "5");
+      type(max, "3");
+    });
+    const button = byText(el, "Save queue limits for ci-bot");
+    await press(button);
+    expect(isOff(button)).toBe(true);
+    act(() => type(max, "4"));
+    const callbacks: (() => void)[] = [];
+    notifyManager.setScheduler((fn) => callbacks.push(fn));
+    try {
+      await act(async () => save.open(json({ ...TOKEN_ROW, queue_priority: 5, max_active_runs: 3 })));
+      await flush();
+      expect(callbacks.length).toBeGreaterThan(0);
+      expect(isOff(button)).toBe(false);
+      expect([priority.value, max.value]).toEqual(["5", "4"]);
+    } finally {
+      notifyManager.setScheduler(defaultScheduler);
+      await act(async () => callbacks.forEach((fn) => fn()));
+    }
+    await serverSays(client, tokensQuery.queryKey, {
+      tokens: [{ ...TOKEN_ROW, queue_priority: 7, max_active_runs: null }],
+      limits: LIMITS,
+    });
+    expect([priority.value, max.value]).toEqual(["7", "4"]);
+  });
+
+  it("ignores an older list response that returns after a queue save", async () => {
+    const stale = gate();
+    let reads = 0;
+    const list = (priority: number) => json({ tokens: [{ ...TOKEN_ROW, queue_priority: priority }], limits: LIMITS });
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") {
+        reads += 1;
+        if (reads === 2) return stale.promise as unknown as Response;
+        return list(reads === 1 ? 1 : 5);
+      }
+      if (method === "PUT" && url === "/admin/api/tokens/7/queue") return json({ ...TOKEN_ROW, queue_priority: 5 });
+      return json({}, 404);
+    });
+    const { client, el } = await mount("/tokens", TokensPage);
+    const priority = field(el, 'table input[name="queue_priority"]');
+    const pending = client.refetchQueries({ queryKey: tokensQuery.queryKey });
+    await flush();
+    expect(reads).toBe(2);
+    act(() => type(priority, "5"));
+    await submit(priority.closest("form"));
+    expect(priority.value).toBe("5");
+    await act(async () => {
+      stale.open(list(1));
+      await pending;
+    });
+    await flush();
+    expect(priority.value).toBe("5");
+    expect(reads).toBe(3);
   });
 
   it("Save queue limits keeps the focus while saving and after", async () => {
