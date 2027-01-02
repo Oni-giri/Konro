@@ -45,7 +45,7 @@ def _read(root: Path, relative: str, limit: int) -> str:
                 raise SelectionRefused(f"Refusing a symbolic link in {relative}.")
         if not path.is_file() or path.stat().st_size > limit:
             raise SelectionRefused(f"{relative} must be a regular file of at most {limit} bytes.")
-        return path.read_text(encoding="utf-8")
+        return path.read_bytes().decode("utf-8")
     except (OSError, UnicodeError):
         raise SelectionRefused(f"Could not read {relative} at the checked-out revision.") from None
 
@@ -54,7 +54,12 @@ def _check_options(root: Path) -> None:
     path = root / ".actrc"
     if not path.exists() and not path.is_symlink():
         return
-    for raw in _read(root, ".actrc", MAX_ACTRC_BYTES).splitlines():
+    # Match the runner's LF/CRLF records, without Python's extra Unicode
+    # separators or universal-newline conversion.
+    for raw in _read(root, ".actrc", MAX_ACTRC_BYTES).split("\n"):
+        raw = raw.removesuffix("\r")
+        if not raw.isprintable():
+            raise SelectionRefused("Remove control characters from .actrc.")
         # Keep common platform and logging settings. Unknown flags may change
         # the selected job, event, checkout, or replace execution with --list.
         line = raw.strip()

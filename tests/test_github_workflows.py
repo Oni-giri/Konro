@@ -102,6 +102,7 @@ def test_require_matching_event_and_branch_and_local_calls(tmp_path):
 @pytest.mark.parametrize("rc", [
     "-W .github/workflows", "--workflows=other", "-C .", "-j lint", "--matrix os:mac",
     "--dryrun", "-l", "--detect-event", "-vW foo", "-P ubuntu-latest=x -W foo", "--eventpath x",
+    "-P ubuntu-latest=image\x1c# comment", "-v\u2028# comment", "-v\r# comment",
 ])
 def test_path_cannot_be_overridden_by_repository(tmp_path, rc):
     init_local_git_fixture(tmp_path, {**workflows(tmp_path / "out"), ".actrc": rc})
