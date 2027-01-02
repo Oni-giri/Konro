@@ -723,6 +723,70 @@ describe("focus after an action", () => {
     expect(isOff(btn)).toBe(false);
   });
 
+  it("shows a confirmed revocation before the token list delivers its update", async () => {
+    const post = gate();
+    const revoked = { ...TOKEN_ROW, revoked_at: "2026-12-10T01:00:00Z" };
+    let done = false;
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") return json({ tokens: [done ? revoked : TOKEN_ROW], limits: LIMITS });
+      if (method === "POST" && url === "/admin/api/tokens/7/revoke") return post.promise as unknown as Response;
+      return json({}, 404);
+    });
+    const { el, client } = await mount("/tokens", TokensPage);
+    await press(byText(el, "ci-bot: Hold to revoke"));
+    await press(byText(document.body, "Revoke"));
+    const status = () => el.querySelector('td[data-label="Status"]')?.textContent;
+    expect(status()).toBe("Active");
+    const callbacks: (() => void)[] = [];
+    notifyManager.setScheduler((fn) => callbacks.push(fn));
+    try {
+      done = true;
+      await act(async () => post.open(json(revoked)));
+      await flush();
+      expect(callbacks.length).toBeGreaterThan(0);
+      expect(toastItems().some((t) => t.message === "Token ci-bot revoked")).toBe(true);
+      expect(status()).toBe("Revoked");
+      expect(el.querySelector("tbody form, tbody button.om-hold")).toBeNull();
+      await frame();
+      expect(active()?.textContent).toBe("Revoked");
+    } finally {
+      notifyManager.setScheduler(defaultScheduler);
+      await act(async () => callbacks.forEach((fn) => fn()));
+    }
+    expect(status()).toBe("Revoked");
+    await serverSays(client, tokensQuery.queryKey, {
+      tokens: [{ ...TOKEN_ROW, token_prefix: "other", created_at: "2026-12-20T01:00:00Z" }], limits: LIMITS,
+    });
+    expect(status()).toBe("Active");
+  });
+
+  it("a late queue save cannot make a revoked token active again", async () => {
+    const save = gate();
+    const revoked = { ...TOKEN_ROW, revoked_at: "2026-12-10T01:00:00Z", queue_priority: 4 };
+    let done = false;
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") return json({ tokens: [done ? revoked : TOKEN_ROW], limits: LIMITS });
+      if (method === "PUT" && url === "/admin/api/tokens/7/queue") return save.promise as unknown as Response;
+      if (method === "POST" && url === "/admin/api/tokens/7/revoke") {
+        done = true;
+        return json(revoked);
+      }
+      return json({}, 404);
+    });
+    const { el, client } = await mount("/tokens", TokensPage);
+    act(() => type(field(el, 'table input[name="queue_priority"]'), "4"));
+    await press(byText(el, "Save queue limits for ci-bot"));
+    await press(byText(el, "ci-bot: Hold to revoke"));
+    await press(byText(document.body, "Revoke"));
+    await flush();
+    expect(el.querySelector('td[data-label="Status"]')?.textContent).toBe("Revoked");
+    await act(async () => save.open(json({ ...TOKEN_ROW, queue_priority: 4 })));
+    await flush();
+    expect(client.getQueryData(tokensQuery.queryKey)?.tokens[0]?.revoked_at).toBe(revoked.revoked_at);
+    expect(el.querySelector('td[data-label="Status"]')?.textContent).toBe("Revoked");
+    expect(el.querySelector("tbody form, tbody button.om-hold")).toBeNull();
+  });
+
   it("Hold to revoke names its token, keeps the focus while revoking, then hands it to the row's new status", async () => {
     const g = gate();
     let revoked = false;
