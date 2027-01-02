@@ -12,7 +12,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from act_ci import github_merge, graph_store, group_store, installation, overflow_budget, overflow_config, timing_store
+from act_ci import (
+    bindings,
+    github_merge,
+    graph_store,
+    group_store,
+    infisical,
+    installation,
+    overflow_budget,
+    overflow_config,
+    timing_store,
+)
+from act_ci.models import ApiError, ValidationApiError
 from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
 
 logger = logging.getLogger("act_ci.db")
@@ -1119,6 +1130,7 @@ class Database:
                 group_store.migrate(conn, now)
                 graph_store.migrate(conn, now)
                 timing_store.migrate(conn, now)
+                bindings.migrate(conn, now)
             finally:
                 conn.close()
 
@@ -1228,11 +1240,12 @@ class Database:
     def get_global_git_credential(self) -> dict[str, Any]:
         with self.connection(write=False) as conn:
             row = conn.execute(
-                "SELECT git_credential_type, encrypted_git_credential, updated_at FROM global_settings WHERE id = 1"
+                "SELECT git_credential_type, encrypted_git_credential, git_credential_alias, updated_at FROM global_settings WHERE id = 1"
             ).fetchone()
             if not row:
                 return {
                     "git_credential_type": "none",
+                    "git_credential_alias": "",
                     "encrypted_git_credential": "",
                     "updated_at": utc_now_iso(),
                 }
@@ -1243,11 +1256,17 @@ class Database:
         *,
         git_credential_type: str,
         encrypted_git_credential: str,
+        expected_updated_at: str | None = None,
     ) -> dict[str, Any]:
         if git_credential_type not in VALID_GLOBAL_CREDENTIAL_TYPES:
             raise ValueError(f"Invalid global git_credential_type: {git_credential_type}")
         now = utc_now_iso()
         with self.connection(write=True) as conn:
+            current = conn.execute("SELECT * FROM global_settings WHERE id=1").fetchone()
+            if current and current["git_credential_alias"]:
+                raise ValidationApiError("Change this Git connection in Infisical bindings.")
+            if expected_updated_at and (not current or current["updated_at"] != expected_updated_at):
+                raise ApiError(409, bindings.CHANGED)
             conn.execute(
                 """
                 INSERT INTO global_settings (id, git_credential_type, encrypted_git_credential, updated_at)
@@ -1260,7 +1279,7 @@ class Database:
                 (git_credential_type, encrypted_git_credential, now),
             )
             row = conn.execute(
-                "SELECT git_credential_type, encrypted_git_credential, updated_at FROM global_settings WHERE id = 1"
+                "SELECT git_credential_type, encrypted_git_credential, git_credential_alias, updated_at FROM global_settings WHERE id = 1"
             ).fetchone()
             return dict(row)
 
@@ -1400,9 +1419,13 @@ class Database:
         default_ram_mb: int | None = None,
         default_cpus: float | None = None,
         default_branch_secret_keys: list[str] | None = None,
+        binding_config: infisical.Config | None = None,
+        binding_admin: bool = True,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         with self.connection(write=True) as conn:
+            if credential_type == "global":
+                bindings.guard_shared(conn, binding_config, name, git_url, admin=binding_admin)
             cur = conn.execute(
                 """
                 INSERT INTO repos (
@@ -1457,9 +1480,22 @@ class Database:
         default_ram_mb: int | None = None,
         default_cpus: float | None = None,
         default_branch_secret_keys: list[str] | None = None,
+        binding_config: infisical.Config | None = None,
+        expected_updated_at: str | None = None,
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
         with self.connection(write=True) as conn:
+            current = conn.execute("SELECT * FROM repos WHERE id=?", (repo_id,)).fetchone()
+            if not current:
+                return None
+            if expected_updated_at and current["updated_at"] != expected_updated_at:
+                raise ApiError(409, bindings.CHANGED)
+            if default_branch_secret_keys is not None:
+                default_branch_secret_keys = bindings.local_marks(dict(current), default_branch_secret_keys)
+            if credential_type == "global" and (
+                current["credential_type"] != "global" or (name, git_url) != (current["name"], current["git_url"])
+            ):
+                bindings.guard_shared(conn, binding_config, name, git_url, admin=True)
             cur = conn.execute(
                 """
                 UPDATE repos
@@ -1529,6 +1565,10 @@ class Database:
     def set_repo_default_branch_secret_keys(self, repo_id: int, keys: list[str]) -> bool:
         """Store which of a repository's secrets only default branch runs get."""
         with self.connection(write=True) as conn:
+            current = conn.execute("SELECT * FROM repos WHERE id=?", (repo_id,)).fetchone()
+            if not current:
+                return False
+            keys = bindings.local_marks(dict(current), keys)
             cur = conn.execute(
                 "UPDATE repos SET default_branch_secret_keys_json = ?, updated_at = ? "
                 "WHERE id = ?",

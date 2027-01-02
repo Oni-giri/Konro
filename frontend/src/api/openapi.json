@@ -1077,6 +1077,110 @@
         }
       }
     },
+    "/admin/api/credential-bindings": {
+      "put": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Change Binding",
+        "description": "Replace or remove one credential source, without fetching a value.",
+        "operationId": "admin_change_binding",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRepos"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/credential-bindings/check": {
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Check Binding",
+        "description": "Check one saved alias without persisting the result or returning any secret data.",
+        "operationId": "admin_check_binding",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingCheck"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindingResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/api/git-credential": {
       "put": {
         "tags": [
@@ -4939,6 +5043,13 @@
             "type": "array",
             "title": "Repos"
           },
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/BindingView"
+            },
+            "type": "array",
+            "title": "Bindings"
+          },
           "git_connection": {
             "$ref": "#/components/schemas/GitConnection"
           },
@@ -6461,6 +6572,227 @@
         "additionalProperties": false,
         "type": "object",
         "title": "AlertUpdate"
+      },
+      "BindingChange": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "git",
+              "shared_git",
+              "workflow"
+            ],
+            "title": "Kind"
+          },
+          "repo_id": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Repo Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Name"
+          },
+          "credential_type": {
+            "type": "string",
+            "enum": [
+              "",
+              "token",
+              "deploy_key"
+            ],
+            "title": "Credential Type"
+          },
+          "current_alias": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Current Alias"
+          },
+          "updated_at": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Updated At"
+          },
+          "alias": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Alias"
+          },
+          "replace_local": {
+            "type": "boolean",
+            "title": "Replace Local",
+            "default": false
+          },
+          "local_value": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 65536
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Local Value"
+          },
+          "default_branch_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Branch Only"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "repo_id",
+          "name",
+          "credential_type",
+          "current_alias",
+          "updated_at",
+          "alias"
+        ],
+        "title": "BindingChange",
+        "description": "Choose one allowed alias. Empty alias removes it or switches back to local storage."
+      },
+      "BindingCheck": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "git",
+              "shared_git",
+              "workflow"
+            ],
+            "title": "Kind"
+          },
+          "repo_id": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Repo Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Name"
+          },
+          "credential_type": {
+            "type": "string",
+            "enum": [
+              "",
+              "token",
+              "deploy_key"
+            ],
+            "title": "Credential Type"
+          },
+          "current_alias": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Current Alias"
+          },
+          "updated_at": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "repo_id",
+          "name",
+          "credential_type",
+          "current_alias",
+          "updated_at"
+        ],
+        "title": "BindingCheck",
+        "description": "Match the exact saved destination and version before contacting Infisical."
+      },
+      "BindingResult": {
+        "properties": {
+          "verified": {
+            "type": "boolean",
+            "title": "Verified"
+          }
+        },
+        "type": "object",
+        "required": [
+          "verified"
+        ],
+        "title": "BindingResult"
+      },
+      "BindingView": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "git",
+              "shared_git",
+              "workflow"
+            ],
+            "title": "Kind"
+          },
+          "repo_id": {
+            "type": "integer",
+            "title": "Repo Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "credential_type": {
+            "type": "string",
+            "enum": [
+              "",
+              "token",
+              "deploy_key"
+            ],
+            "title": "Credential Type"
+          },
+          "alias": {
+            "type": "string",
+            "title": "Alias"
+          },
+          "local": {
+            "type": "boolean",
+            "title": "Local"
+          },
+          "default_branch_only": {
+            "type": "boolean",
+            "title": "Default Branch Only"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Options"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "repo_id",
+          "name",
+          "credential_type",
+          "alias",
+          "local",
+          "default_branch_only",
+          "options",
+          "updated_at"
+        ],
+        "title": "BindingView"
       },
       "CacheCleared": {
         "properties": {
