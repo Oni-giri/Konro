@@ -62,12 +62,22 @@ if '-W' in args and '--artifact-server-path' in args:
         action = step.get('uses', '')
         if not action.startswith('actions/'):
             continue
-        name = step['with']['name']
+        name = step['with']['name'].replace('${{ matrix.group }}', data.get('group', ''))
         path = pathlib.Path(flag('--artifact-server-path')) / '1' / name / (name + '.zip')
         if 'upload-artifact' in action and not (root / "missing").exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(path, 'w') as archive:
-                archive.writestr('index.html', 'one build')
+                if name.startswith('timings-'):
+                    ids = json.loads(spec['env']['KONRO_TEST_IDS'])
+                    if (root / (key + '.omit')).exists():
+                        ids.pop()
+                    if (root / (key + '.extra')).exists():
+                        ids.append('private-extra')
+                    time.sleep(.025)
+                    report = dict(version=1, tests=[dict(id=i, ms=1) for i in ids])
+                    archive.writestr('konro-timings.json', json.dumps(report))
+                else:
+                    archive.writestr('index.html', 'one build')
         if 'download-artifact' in action:
             with zipfile.ZipFile(path) as archive:
                 assert archive.read('index.html') == b'one build'

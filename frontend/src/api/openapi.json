@@ -5005,6 +5005,16 @@
       },
       "AdminRun": {
         "properties": {
+          "timing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunTimingView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "dependency_jobs": {
             "anyOf": [
               {
@@ -6757,6 +6767,16 @@
       },
       "GroupPolicy": {
         "properties": {
+          "timing": {
+            "type": "string",
+            "enum": [
+              "off",
+              "order",
+              "balance"
+            ],
+            "title": "Timing",
+            "default": "off"
+          },
           "dependencies": {
             "type": "boolean",
             "title": "Dependencies",
@@ -8406,6 +8426,162 @@
           "timed_out"
         ],
         "title": "RunTabCounts"
+      },
+      "RunTimingView": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "delegated_job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delegated Job"
+          },
+          "workers": {
+            "type": "integer",
+            "title": "Workers"
+          },
+          "forecast_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forecast Ms"
+          },
+          "actual_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Ms"
+          },
+          "predicted_job_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predicted Job Ms"
+          },
+          "actual_job_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Job Ms"
+          },
+          "together_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Together Ms"
+          },
+          "worker_ms": {
+            "type": "integer",
+            "title": "Worker Ms"
+          },
+          "reported_test_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Test Ms"
+          },
+          "reported_tests": {
+            "type": "integer",
+            "title": "Reported Tests"
+          },
+          "setup_ms": {
+            "type": "integer",
+            "title": "Setup Ms"
+          },
+          "provisioning_ms": {
+            "type": "integer",
+            "title": "Provisioning Ms"
+          },
+          "transfer_ms": {
+            "type": "integer",
+            "title": "Transfer Ms"
+          },
+          "peak_worker_ram_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Worker Ram Bytes"
+          },
+          "estimated_usd_micros": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Usd Micros"
+          },
+          "cost_pending": {
+            "type": "boolean",
+            "title": "Cost Pending"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "delegated_job",
+          "workers",
+          "forecast_ms",
+          "actual_ms",
+          "predicted_job_ms",
+          "actual_job_ms",
+          "together_ms",
+          "worker_ms",
+          "reported_test_ms",
+          "reported_tests",
+          "setup_ms",
+          "provisioning_ms",
+          "transfer_ms",
+          "peak_worker_ram_bytes",
+          "estimated_usd_micros",
+          "cost_pending"
+        ],
+        "title": "RunTimingView"
       },
       "RunnerSlot": {
         "properties": {

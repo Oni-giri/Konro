@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from act_ci import group_store
+from act_ci.env import PROTECTED
 from act_ci.models import TriggerRunRequest
 from act_ci.overflow import Overflow, Pool
 from act_ci.ui_routes import ADMIN_PRINCIPAL as ADMIN
@@ -49,14 +50,16 @@ sys.exit(int(failed))
     return path
 
 
-def setup(tmp_path, monkeypatch, *, slots=2, parallel=4, rentals=0, overflow=None, workflow=WORKFLOW, ref=None):
+def setup(tmp_path, monkeypatch, *, slots=2, parallel=4, rentals=0, overflow=None, workflow=WORKFLOW, ref=None,
+          files=None):
     source = tmp_path / "repo"
-    commit = init_local_git_fixture(source, {PATH: workflow})
+    commit = init_local_git_fixture(source, {PATH: workflow, **(files or {})})
     app = make_app(
         tmp_path, FakeGitHub(), docker_hosts=tuple(f"unix:///tmp/fake-{i}.sock" for i in range(slots)),
         ram_budget_mb=slots * 1024, cpu_budget=float(slots), default_run_ram_mb=1024, default_run_cpus=1.0,
         check_live_host_ram=False, act_binary=str(scripted_act(tmp_path)), overflow=overflow,
         artifacts_max_mb=50, artifacts_run_max_mb=10, artifacts_days=7,
+        overridden=frozenset(PROTECTED),  # This fixture supplies explicit per-run and provider limits.
     )
     state = app.state
     repo = state.service.create_repo_admin(name="app", git_url="https://github.com/example/app.git")

@@ -193,9 +193,10 @@ def _publish(
     conn: sqlite3.Connection, graph: sqlite3.Row, record: sqlite3.Row, node: Node, context: Context,
     position: int, now: str, available: int,
 ) -> int:
+    from act_ci import timing_store
     from act_ci.group_store import insert_group
 
-    all_groups = node.expand(context.outputs)
+    all_groups = timing_store.members(conn, graph["parent"], node.job, node.expand(context.outputs))
     if record["frozen"] and all_groups != tuple(Group(**g) for g in json.loads(record["frozen"])):
         raise WorkflowRefused("The splitter changed its output on replay. Start a new run.")
     parent = graph["parent"]

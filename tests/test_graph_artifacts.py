@@ -62,10 +62,15 @@ def archive(data=b"one build"):
 
 async def test_one_build_three_browsers_and_one_retained_file(tmp_path, monkeypatch):
     state, parent = prepare(tmp_path, monkeypatch, text=WORKFLOW)
+    assert state.worker.artifacts.run_summary(parent) is None
     await run_all(state)
     assert state.db.get_run(parent)["status"] == "passed", state.db.list_run_steps(parent)
     assert calls(tmp_path) == ["frontend", "browserchromium", "browserfirefox", "browserwebkit"]
     kept, = state.worker.artifacts.list_files(parent)
+    summary = state.worker.artifacts.run_summary(parent)
+    assert summary["run_id"] == parent and summary["file_count"] == 1
+    assert summary["total_bytes"] == kept.size_bytes
+    assert state.worker.artifacts.run_summary("unknown") is None
     assert kept.artifact == "Group 1 · attempt 1 · frontend-dist"
     with state.worker.artifacts.open_file(kept) as file, zipfile.ZipFile(file) as payload:
         assert payload.read("index.html") == b"one build"

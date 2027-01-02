@@ -253,7 +253,28 @@ class RunGroupView(BaseModel):
     error_message: str | None
 
 
+class RunTimingView(BaseModel):
+    mode: str
+    delegated_job: str | None
+    workers: int
+    forecast_ms: int | None
+    actual_ms: int | None
+    predicted_job_ms: int | None
+    actual_job_ms: int | None
+    together_ms: int | None
+    worker_ms: int
+    reported_test_ms: int | None
+    reported_tests: int
+    setup_ms: int
+    provisioning_ms: int
+    transfer_ms: int
+    peak_worker_ram_bytes: int | None
+    estimated_usd_micros: int | None
+    cost_pending: bool
+
+
 class RunPublicView(BaseModel):
+    timing: RunTimingView | None = None
     dependency_jobs: list[DependencyJobView] | None = None
     groups: list[RunGroupView] | None = None
     pull_request: PullRequestRevision | None = None

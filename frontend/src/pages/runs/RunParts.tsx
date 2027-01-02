@@ -438,6 +438,32 @@ export function ArtifactsCard({ report, isPrivate }: { report: RunReport | undef
 
 // ---- Steps ----
 
+function GroupTimings({ timing: t }: { timing: NonNullable<Run["timing"]> }) {
+  const ms = (value: number | null) => value === null ? "—" : formatSeconds(value / 1000);
+  const cost = t.estimated_usd_micros;
+  return (
+    <div className="om-card-b act-stack">
+      <strong>Elapsed from enqueue · Forecast {ms(t.forecast_ms)} · Actual {ms(t.actual_ms)}</strong>
+      {t.delegated_job && t.predicted_job_ms !== null ? (
+        <span>
+          {t.delegated_job} · Together estimate {ms(t.together_ms)} · Planned {ms(t.predicted_job_ms)}
+          {" · "}Actual {ms(t.actual_job_ms)}
+        </span>
+      ) : null}
+      {t.reported_tests ? (
+        <span>{t.reported_tests} reported tests · Summed test time {ms(t.reported_test_ms)}</span>
+      ) : null}
+      <span className="om-hint">
+        {t.workers} potential slots · Finished worker time {ms(t.worker_ms)} · Setup {ms(t.setup_ms)}
+        {" · "}Provisioning {ms(t.provisioning_ms)} · Transfer {ms(t.transfer_ms)}
+        {" · "}Peak per worker {t.peak_worker_ram_bytes === null ? "—" : formatBytes(t.peak_worker_ram_bytes)}
+        {" · "}Estimated rentals {cost === null ? "unknown" : `$${(cost / 1e6).toFixed(6)}`}
+        {t.cost_pending ? " (pending)" : ""}
+      </span>
+    </div>
+  );
+}
+
 export function GroupsCard({ run }: { run: Run }) {
   if (!run.groups?.length) return null;
   const completed = run.groups.filter((g) => !isActive(g.status)).length;
@@ -447,6 +473,7 @@ export function GroupsCard({ run }: { run: Run }) {
         <h2 className="om-card-t" id="test-groups-title">Test groups</h2>
         <span className="om-hint">{completed} of {run.groups.length} finished</span>
       </div>
+      {run.timing ? <GroupTimings timing={run.timing} /> : null}
       {run.dependency_jobs?.length ? (
         <ul className="om-card-b act-group-list" aria-label="Job dependencies">
           {run.dependency_jobs.map((job, i) => (

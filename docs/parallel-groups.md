@@ -105,3 +105,118 @@ Enable [artifact retention](storage.md#run-artifacts) on the server. Have the pr
 Each consumer receives only its declared downloads. The provider connection carries files to or from a temporary machine before deletion. Konro verifies transfer digests and repacks regular files into a fresh ZIP without extracting paths on the server. Transfers are limited to 16 declarations per job, 32 MiB of ZIP data, 64 MiB uncompressed and 4,096 entries per archive. Lower configured limits still apply. Keep enough total retention space for the whole run. A missing, expired, evicted or altered file fails the consumer before its steps run. A graph with default-branch-only secrets stays local.
 
 A partial retry repeats only the selected rows locally with their recorded direct inputs and indices. It fails if the repository authorization, revision or required files have changed. A complete repeat runs prerequisites again and checks the splitter against the frozen rows. Start a new run to accept new membership.
+
+## Use past timings
+
+The **Use past timings** setting defaults to **Off**. Choose **Start the longest project groups first** to keep every group intact and use recent local durations to order ready siblings. The scheduler only rearranges turns that belong to the same parent. A large suite cannot take a turn away from another repository this way.
+
+### Delegate one job to Konro
+
+Choose **Schedule dependent jobs and share declared artifacts** and **Balance a project test inventory**. Enable artifact retention. Keep the numbered matrix in `.github/workflows/tests.yml` as an upper bound. Use a single static `group` axis starting at zero. The job must be required and unconditional apart from the normal success condition.
+
+```yaml
+on: [push, pull_request]
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [0, 1]
+    steps:
+      - uses: actions/checkout@v7
+      - run: python -m pip install pytest
+      - run: python ci/run-group.py
+        env:
+          GROUP: ${{ matrix.group }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: timings-${{ matrix.group }}
+          path: konro-timings.json
+          if-no-files-found: error
+```
+
+Commit the inventory as `.github/konro/tests.yml.json`. Its name is the workflow filename plus `.json`. Omitting the inventory keeps the project's original groups. Invalid inventory data stops the run before dispatch.
+
+```json
+{
+  "version": 1,
+  "job": "tests",
+  "runtime": "py312",
+  "setup_ms": 3000,
+  "tests": [
+    {"id": "tests/test_store.py", "together": "db", "exclusive": ["shared-db"], "estimate_ms": 18000},
+    {"id": "tests/test_index.py", "together": "db", "estimate_ms": 12000},
+    {"id": "tests/test_api.py", "memory_mb": 768, "estimate_ms": 30000}
+  ]
+}
+```
+
+Each ID represents one runnable unit, such as a file or an individual test. Use 1–512 unique IDs, each at most 192 characters. Begin IDs with a letter, digit or underscore. The remaining characters can also include `_.:/@+,[]=-`. Avoid `..`. Runtime, optional `browser`, set and resource names use simple alphanumeric labels with optional dots, dashes and underscores after the first character. Change the labels when the environment changes.
+
+Konro keeps linked `together` sets and shared `exclusive` resources in the same group, including transitive links. Each group runs its units serially. Up to eight named resources per ID are allowed. An exclusive resource is also locked against other delegated groups in the repository while the group is running. A memory request must fit the workflow's per-worker allocation. It cannot raise the allocation.
+
+Konro supplies a JSON array in `KONRO_TEST_IDS` and the number of selected groups in `KONRO_GROUP_COUNT`. Leave both names free. The matrix index and `strategy.job-total` still refer to the declared matrix. Keep an explicit fallback for other runners. For this three-file example, `ci/run-group.py` could contain the following.
+
+```python
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+fallback = [
+    ["tests/test_store.py", "tests/test_index.py"],
+    ["tests/test_api.py"],
+]
+if "KONRO_TEST_IDS" in os.environ:
+    ids = json.loads(os.environ["KONRO_TEST_IDS"])
+else:
+    ids = fallback[int(os.environ["GROUP"])]
+
+results = []
+for test_id in ids:
+    start = time.monotonic_ns()
+    subprocess.run([sys.executable, "-m", "pytest", "-q", "--", test_id], check=True)
+    elapsed = max(1, (time.monotonic_ns() - start) // 1_000_000)
+    results.append({"id": test_id, "ms": elapsed})
+Path("konro-timings.json").write_text(json.dumps({"version": 1, "tests": results}))
+```
+
+Pass IDs as data. Avoid shell evaluation. For suites sharing a process or expensive fixtures, use one ID per indivisible unit and have your own test runner write the report. Keep the fallback and inventory in sync. Ensure your runner returns a failure if tests fail or the intended tests never run.
+
+The declared artifact must contain only `konro-timings.json` at its root. Both the inventory and the individual report are bounded at 128 KiB. Report one positive integer duration in milliseconds per assigned ID, at most 24 hours. Missing, duplicate or extra IDs fail the group even if its script exits successfully. A retry uses its original assignments. Durations that cannot fit the observed execution time are excluded from learning. A project controls both the tests and the report, so these checks cannot prove a dishonest script ran its tests. Keep private information out of file names, test IDs, reports and workflow output. The timing summary and public status omit individual IDs. Authorized artifact readers can see the reports.
+
+### Interpret the estimates
+
+Only successful full runs from signed default-branch GitHub push deliveries train the schedule. Both the parent and child must pass. PRs, retries, arbitrary refs and in-repository runner image builds cannot train it. Each estimate uses the median of up to nine successful measurements from the last 30 days. History is scoped by repository, workflow path and content, job or group, test, runner image and resources, machine class, runtime and browser where applicable. Changing inventory membership alone preserves usable measurements.
+
+Konro starts with the longest indivisible sets, choosing the eligible slot with the earliest estimated finish. A new unit uses its estimate when present, otherwise the available median with a one-second floor, or one second with no history. The initial setup estimate defaults to three seconds. Compare a single group with wider plans, charging additional setup for every extra worker in the decision. A short suite can stay together. The planner considers CPU, RAM, slot limits, Docker locks, eligible provider profiles and rental delay. Actual admission still checks the live queue, hardware, budgets and privileges. Other work can delay a group or change where it runs.
+
+**Run details → Test groups** and the `timing` object in the run API separate waiting time from resource usage.
+
+- **Forecast** assumes a quiet server and includes queue and planning time so far. It is absent for partial runs, retries, dynamic or conditional graphs and unknown durations. **Actual** spans enqueue to the terminal result.
+- **Together**, **Planned** and the job's **Actual** compare the delegated job alone. The actual interval starts when that job becomes eligible.
+- **Finished worker time** sums finished attempts, including overlapping ones. Setup measures time before the runner starts. Provisioning and transfers are separate diagnostics that can overlap other intervals. Peak RAM is the highest sampled value for one worker. Rental estimates can remain pending or unknown.
+
+### Reproduce a local comparison
+
+From a development checkout with the test dependencies installed, run `PYTHONPATH=src:. python scripts/benchmark_groups.py --trials 20`. It uses Git, SQLite and the scheduler, with a synthetic local runner and no paid machines. Each trial starts cold. Six units take 600, 400, 600, 400, 200 and 200 ms in the long suite or 5 ms each in the short suite. Each group adds 120 ms of simulated setup plus process and file overhead. The fixed plan stripes those units across four groups. The delegated plan can choose fewer. These measurements describe this fixture only.
+
+| Suite | Plan | Slots | Groups | Median elapsed (ms) | p95 elapsed (ms) | Median worker time (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Long | Fixed | 1 | 4 | 3506.5 | 3562 | 3429 |
+| Long | Delegated | 1 | 1 | 2743 | 2763 | 2655 |
+| Long | Fixed | 2 | 4 | 1762 | 1802 | 3375 |
+| Long | Delegated | 2 | 2 | 1568 | 1602 | 2946 |
+| Long | Fixed | 4 | 4 | 1182.5 | 1204 | 3743.5 |
+| Long | Delegated | 4 | 4 | 1026.5 | 1035 | 3765 |
+| Short | Fixed | 1 | 4 | 1011 | 1029 | 936.5 |
+| Short | Delegated | 1 | 1 | 332.5 | 362 | 265 |
+| Short | Fixed | 2 | 4 | 617 | 644 | 1068 |
+| Short | Delegated | 2 | 1 | 320 | 327 | 257 |
+| Short | Fixed | 4 | 4 | 437 | 449 | 1413 |
+| Short | Delegated | 4 | 1 | 323.5 | 331 | 260 |
+
+All 240 trials cost $0 in rentals. Four slots shortened elapsed time on the long suite while increasing total worker time relative to one slot. The short suite finished sooner in a single group even with four slots available.

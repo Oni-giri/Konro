@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
-from act_ci import graph_store
+from act_ci import graph_store, group_timings, timing_store
 from act_ci.group_plan import MAX_GROUPS, MAX_PARALLEL, VERSION, Group, Plan
 from act_ci.workflow_yaml import WorkflowRefused
 
@@ -58,7 +58,9 @@ def migrate(conn: sqlite3.Connection, now: str) -> None:
         conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES(29,?)", (now,))
 
 
-def set_policy(db: Database, repo_id: int, path: str, parallel: int, rentals: int, dependencies: bool = False) -> None:
+def set_policy(
+    db: Database, repo_id: int, path: str, parallel: int, rentals: int, dependencies: bool = False, timing: str = "off",
+) -> None:
     from act_ci.db import utc_now_iso
     from act_ci.github_workflows import clean_selection
     from act_ci.models import ValidationApiError
@@ -67,16 +69,21 @@ def set_policy(db: Database, repo_id: int, path: str, parallel: int, rentals: in
     if not selected:
         raise ValidationApiError("Choose one workflow file.")
     path = selected
+    if timing not in ("off", "order", "balance"):
+        raise ValidationApiError("Choose off, order or balance for past timings.")
+    if timing == "balance" and not dependencies:
+        raise ValidationApiError("Enable dependency scheduling to delegate test grouping.")
     if not 0 <= parallel <= MAX_PARALLEL or not 0 <= rentals <= MAX_GROUPS or (not parallel and rentals):
         raise ValidationApiError("Check the maximum active groups and total rental starts.")
     with db.connection(write=True) as conn:
         if parallel:
             conn.execute(
-                """INSERT INTO group_policies VALUES(?,?,?,?,?,?)
+                """INSERT INTO group_policies(repo_id,workflow_path,parallel,rentals,updated_at,dependencies,timing)
+                   VALUES(?,?,?,?,?,?,?)
                    ON CONFLICT(repo_id,workflow_path) DO UPDATE SET
                    parallel=excluded.parallel,rentals=excluded.rentals,updated_at=excluded.updated_at,
-                   dependencies=excluded.dependencies""",
-                (repo_id, path, parallel, rentals, utc_now_iso(), int(dependencies)),
+                   dependencies=excluded.dependencies,timing=excluded.timing""",
+                (repo_id, path, parallel, rentals, utc_now_iso(), int(dependencies), timing),
             )
         else:
             conn.execute("DELETE FROM group_policies WHERE repo_id=? AND workflow_path=?", (repo_id, path))
@@ -85,7 +92,7 @@ def set_policy(db: Database, repo_id: int, path: str, parallel: int, rentals: in
 def policies(db: Database, repo_id: int) -> list[dict[str, Any]]:
     with db.connection() as conn:
         return [dict(row, dependencies=bool(row["dependencies"])) for row in conn.execute(
-            "SELECT workflow_path, parallel, rentals, dependencies FROM group_policies WHERE repo_id=? ORDER BY workflow_path",
+            "SELECT workflow_path, parallel, rentals, dependencies, timing FROM group_policies WHERE repo_id=? ORDER BY workflow_path",
             (repo_id,),
         )]
 
@@ -120,6 +127,8 @@ def _iso(dt: datetime) -> str:
 def freeze(
     db: Database, run_id: str, plan: Plan, repo: dict[str, Any], timeout: int,
     *, pr_origin: str | None, branch: str,
+    capacity: timing_store.Capacity | None = None, inventory: group_timings.Inventory | None = None,
+    checked_balance: bool = False,
 ) -> int:
     """Publish every child at once, after checkout and before any act invocation."""
     with db.connection(write=True) as conn:
@@ -160,6 +169,13 @@ def freeze(
             (run_id, VERSION, plan.digest, deadline, repo["updated_at"], branch, policy["parallel"], policy["rentals"]),
         )
         conn.execute("UPDATE runs SET skip_reuse=1 WHERE id=?", (run_id,))
+        if policy["timing"] == "balance" and not (checked_balance or inventory):
+            raise WorkflowRefused("The timing policy changed during checkout.")
+        timing_store.freeze(conn, run, plan, policy, repo, retry, capacity, inventory)
+        if policy["timing"] != "off":
+            from act_ci.db import utc_now_iso
+
+            timing_store.forecast(conn, run, plan, utc_now_iso())
         if plan.graph:
             from act_ci.branch_secrets import default_branch_only_keys
 
@@ -200,6 +216,7 @@ def insert_group(
         (execution, run_id, position, attempt, group.job, json.dumps(asdict(group)),
          group.parallel, ready_at),
     )
+    timing_store.register(conn, run_id, execution, group, ready_at)
     return execution
 
 
@@ -225,11 +242,12 @@ def may_claim(conn: sqlite3.Connection, row: sqlite3.Row, now: str, *, remote: b
              JOIN group_policies cfg ON cfg.repo_id=r.repo_id AND cfg.workflow_path=r.workflow_path
              LEFT JOIN run_resources rr ON rr.run_id=p.run_id
              LEFT JOIN graph_runs g ON g.parent=p.run_id
-            WHERE a.execution_id=? AND p.deadline>? AND p.version=?
+             LEFT JOIN timing_plans tp ON tp.parent=p.run_id
+            WHERE (tp.job IS NULL OR tp.job='' OR cfg.timing='balance') AND a.execution_id=? AND p.deadline>? AND p.version=?
               AND r.status='running' AND r.cancel_requested=0 AND COALESCE(rr.reservation_active,0)=0""",
         (row["id"], now, VERSION),
     ).fetchone()
-    if not policy or policy["ready_at"] > now:
+    if not policy or policy["ready_at"] > now or timing_store.locked(conn, row["id"]):
         return False
     if policy["local_only"] is not None and (not policy["dependencies"] or (remote and policy["local_only"])):
         return False
@@ -295,7 +313,9 @@ def authorized(conn: sqlite3.Connection, run_id: str, now: str, remote: bool) ->
            JOIN group_policies cfg ON cfg.repo_id=parent.repo_id AND cfg.workflow_path=parent.workflow_path
            JOIN repos rp ON rp.id=parent.repo_id
            LEFT JOIN graph_runs g ON g.parent=p.run_id
-           WHERE (g.parent IS NULL OR cfg.dependencies=1) AND a.execution_id=? AND p.version=? AND p.deadline>? AND p.repo_version=rp.updated_at
+           LEFT JOIN timing_plans tp ON tp.parent=p.run_id
+           WHERE (tp.job IS NULL OR tp.job='' OR cfg.timing='balance')
+             AND (g.parent IS NULL OR cfg.dependencies=1) AND a.execution_id=? AND p.version=? AND p.deadline>? AND p.repo_version=rp.updated_at
              AND parent.status='running' AND parent.cancel_requested=0
              AND child.status='running' AND child.cancel_requested=0 AND child.commit_sha=parent.commit_sha""",
         (run_id, VERSION, now),
@@ -334,9 +354,11 @@ def reconcile(db: Database, now: str | None = None) -> list[dict[str, Any]]:
     with db.connection(write=True) as conn:
         parents = conn.execute(
             """SELECT r.id, r.cancel_requested, p.deadline, p.timed_out, p.version, cfg.parallel,
-                      p.repo_version=rp.updated_at AS current_repo, g.parent AS graph, cfg.dependencies
+                      p.repo_version=rp.updated_at AS current_repo, g.parent AS graph, cfg.dependencies,
+                      tp.job AS delegated, cfg.timing
                FROM runs r JOIN group_plans p ON p.run_id=r.id JOIN repos rp ON rp.id=r.repo_id
                LEFT JOIN graph_runs g ON g.parent=p.run_id
+               LEFT JOIN timing_plans tp ON tp.parent=p.run_id
                LEFT JOIN group_policies cfg ON cfg.repo_id=r.repo_id AND cfg.workflow_path=r.workflow_path
                WHERE r.status='running'"""
         ).fetchall()
@@ -357,6 +379,7 @@ def reconcile(db: Database, now: str | None = None) -> list[dict[str, Any]]:
             disabled = active and (
                 not row["parallel"] or row["version"] != VERSION or not row["current_repo"]
                 or (row["graph"] and not row["dependencies"])
+                or (row["delegated"] and row["timing"] != "balance")
             )
             nodes = []
             if row["cancel_requested"] or expired or disabled:

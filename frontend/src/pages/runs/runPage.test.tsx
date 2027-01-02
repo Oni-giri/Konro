@@ -258,6 +258,40 @@ describe("Run details: hostile text", () => {
 });
 
 describe("Run details: resources", () => {
+  it.each([false, true])("shows the group forecast, elapsed time, cost and coverage (pending %s)", async (pending) => {
+    server({
+      details: {
+        run: run({
+          groups: [{
+            position: 1, attempt: 1, job: "tests", index: 0, total: 4, axis: "group", value: "0",
+            matrix: { group: "0" }, status: "passed", slot: "local", artifacts: 1, error_message: null,
+            queued_at: "2026-12-10T11:59:50Z", started_at: "2026-12-10T11:59:51Z",
+            finished_at: "2026-12-10T11:59:59Z", queue_seconds: 1, setup_seconds: 2,
+            execution_seconds: 6, peak_ram_bytes: 128 * MB,
+          }],
+          dependency_jobs: [{ job: "tests", needs: ["build"], state: "passed", reason: null }],
+          timing: {
+            mode: "balance", delegated_job: "tests", workers: 4, forecast_ms: pending ? null : 8500,
+            actual_ms: 9000, together_ms: 10500, predicted_job_ms: 7000, actual_job_ms: 8000, worker_ms: 8000,
+            reported_test_ms: 5100, reported_tests: 3, setup_ms: 2000, provisioning_ms: 0, transfer_ms: 0,
+            peak_worker_ram_bytes: 128 * MB, estimated_usd_micros: pending ? null : 0, cost_pending: pending,
+          },
+        }),
+        jobs: [], replacement_workflow: null, masker_tag: "m",
+      },
+    });
+    await render("/runs/run_a");
+    const content = document.querySelector('[aria-labelledby="test-groups-title"]')?.textContent;
+    expect(content).toContain(pending ? "Forecast — · Actual 9.0 s" : "Forecast 8.5 s · Actual 9.0 s");
+    expect(content).toContain("Together estimate 10.5 s · Planned 7.0 s · Actual 8.0 s");
+    expect(content).toContain("3 reported tests · Summed test time 5.1 s");
+    expect(content).toContain("4 potential slots · Finished worker time 8.0 s");
+    expect(content).toContain("Peak per worker 128.0 MB");
+    expect(content).toContain(pending ? "Estimated rentals unknown (pending)" : "Estimated rentals $0.000000");
+    expect(content).toContain("Group 1 · tests · group = 0");
+    expect(content).toContain("Needs build");
+  });
+
   it("a sampled run: pending slot, queue wait, limits and their sources, sampled peak, OOM note and per-container peaks", async () => {
     server({
       details: {

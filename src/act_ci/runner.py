@@ -40,7 +40,8 @@ from act_ci.artifacts import (
 from act_ci.cache_proxy import ARTIFACTS as ARTIFACT_PROXY
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
 from act_ci import (
-    github_store, graph_artifacts, graph_store, group_graph, group_plan, group_store, overflow, overflow_budget, overflow_config,
+    github_store, graph_artifacts, graph_store, group_graph, group_plan, group_store, group_timings,
+    overflow, overflow_budget, overflow_config, timing_store,
 )
 from act_ci.workflow_yaml import WorkflowRefused
 from act_ci.git_refs import is_branch_head
@@ -1463,6 +1464,8 @@ class RunnerWorker:
                 deferred_sha = None
 
         planned = False
+        selection: group_timings.Selection | None = None
+        test_times: dict[str, int] | None = None
         execution: group_store.Execution | None = None
 
         def before_remote_start() -> None:
@@ -1475,6 +1478,7 @@ class RunnerWorker:
         try:
             execution = group_store.execution(self.db, run_row)
             if execution:
+                run_row["_metrics"] = {}
                 if self._is_cancelled(run_id, slot_state):
                     raise _RunCancelled()
                 remaining = (execution.deadline - _utc_now()).total_seconds()
@@ -1734,9 +1738,12 @@ class RunnerWorker:
                 if execution:
                     if plan.graph:
                         context = graph_store.context(self.db, run_row)
+                        selection = await asyncio.to_thread(
+                            timing_store.selection, self.db, run_row, execution.group, workspace_dir,
+                        )
                         await asyncio.to_thread(
                             group_graph.project, workspace_dir, workflow_arg, plan,
-                            execution.group, execution.digest, context,
+                            execution.group, execution.digest, context, selection=selection,
                         )
                         run_row["_capture"] = group_graph.Capture(context.node)
                         if (context.node.downloads or context.node.uploads) and not self.artifacts.enabled:
@@ -1768,6 +1775,12 @@ class RunnerWorker:
                     raise _WorkflowRefused(str(exc)) from None
 
             if should_plan:
+                balance = timing_store.delegated(self.db, run_row)
+                inventory = None
+                if balance:
+                    inventory = await asyncio.to_thread(group_timings.checkout, workspace_dir, workflow_arg)
+                    if inventory and not plan.graph:
+                        raise WorkflowRefused(plan.reason or "The delegated workflow cannot be scheduled.")
                 if any(node.uploads or node.downloads for node in plan.graph) and not self.artifacts.enabled:
                     raise WorkflowRefused("Enable artifact retention before distributing jobs that exchange files.")
                 if plan.groups or run_row.get("job_filter"):
@@ -1776,6 +1789,11 @@ class RunnerWorker:
                     count = group_store.freeze(
                         self.db, run_id, plan, repo_row, timeout_seconds,
                         pr_origin=pr_commit["run_id"] if pr_commit else None, branch=branch,
+                        inventory=inventory, checked_balance=balance,
+                        capacity=timing_store.capacity(
+                            self.settings, repo_row, sum(s.healthy for s in self.local_slots), req_ram_mb, req_cpus,
+                            external=bool(self.pool and not allowed_networks and not default_branch_only_keys(repo_row)),
+                        ),
                     )
                     if not count:
                         raise _RunCancelled()
@@ -1954,6 +1972,10 @@ class RunnerWorker:
                     files = await asyncio.to_thread(
                         graph_artifacts.verify_uploads, run_tmp_dir, run_row["_uploads"], self.artifacts.run_max_bytes,
                     )
+                    if selection and execution:
+                        test_times = await asyncio.to_thread(
+                            group_timings.checked_report, run_tmp_dir, execution.group.index, selection,
+                        )
                     if values or files:
                         try:
                             graph_store.record_outputs(self.db, run_row, values, files, remote=slot.remote)
@@ -1980,6 +2002,8 @@ class RunnerWorker:
                     text=f"Run terminated by cgroup v2 OOM killer after exceeding {req_ram_mb} MB RAM limit.\n",
                 )
             elif act_rc == 0:
+                if execution:
+                    timing_store.observe(self.db, run_row, test_times, remote=slot.remote)
                 act_finished = True
                 final_status = "passed"
                 final_exit_code = 0
@@ -3190,6 +3214,7 @@ class RunnerWorker:
                     can_upload,
                     on_remote_start,
                     collect=collect if run_row.get("_uploads") else None,
+                    metrics=run_row.get("_metrics"),
                     profile_id=run_row.get("overflow_profile_id"),
                     config=lambda: self.settings.overflow,
                     timeout_seconds=run_row.get("overflow_timeout_seconds"),
@@ -3219,6 +3244,8 @@ class RunnerWorker:
                 if not job.done():
                     job.cancel()
                 await asyncio.gather(job, return_exceptions=True)
+                if run_row.get("_metrics"):
+                    timing_store.record_transfer(self.db, run_id, run_row["_metrics"])
 
         act_home = run_tmp_dir / "act-home"
         act_home.mkdir(parents=True, exist_ok=True)
