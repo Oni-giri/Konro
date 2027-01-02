@@ -77,6 +77,8 @@ def test_the_routes_are_the_planned_ones() -> None:
         ("POST", "/admin/api/github/commits/1/approve"),
         ("GET", "/admin/api/impact"),
         ("PUT", "/admin/api/impact/settings"),
+        ("GET", "/admin/api/defaults"),
+        ("PUT", "/admin/api/defaults"),
         ("GET", "/admin/api/overflow"),
         ("PUT", "/admin/api/overflow/pause"),
         ("PUT", "/admin/api/overflow/profiles/primary/pause"),
@@ -125,7 +127,7 @@ def test_changes_need_the_csrf_token_and_this_site(api: TestClient) -> None:
 def _all_gets(api: TestClient) -> str:
     """Every GET response of /admin/api, as one text."""
     urls = ["/admin/api/session", "/admin/api/shell", "/admin/api/tokens", "/admin/api/activity",
-            "/admin/api/backup", "/admin/api/github", "/admin/api/impact", "/admin/api/overflow"]
+            "/admin/api/backup", "/admin/api/github", "/admin/api/impact", "/admin/api/overflow", "/admin/api/defaults"]
     texts = []
     for url in urls:
         resp = api.get(url)
@@ -617,3 +619,26 @@ def test_api_error_details_are_plain_text(api: TestClient) -> None:
     assert resp.json() == {"detail": "Token name must be 1–128 characters", "code": "invalid_request"}
     assert re.match(r"^application/json", resp.headers["content-type"])
     assert json.loads(resp.text)
+
+
+def test_defaults_preview_adoption_and_audit(api, app_instance):
+    from act_ci import installation
+
+    db = app_instance.state.db
+    cfg = app_instance.state.settings
+    with db.connection(write=True) as conn:
+        installation.change(conn, cfg, delay=120)
+    initial = db.count_audit_logs()
+    url = "/admin/api/defaults"
+    before = api.get(url).json()
+    assert db.count_audit_logs() == initial
+    assert before["rows"][0]["saved"] == 120
+    assert _send(api, "PUT", url, {"names": ["OVERFLOW_API_KEY"]}).status_code in (400, 422)
+    for _ in range(2):
+        resp = _send(api, "PUT", url, {"names": ["OVERFLOW_AFTER_SECONDS"]})
+        assert resp.status_code == 200
+        after = resp.json()
+        assert after["rows"][0]["saved"] == 0
+        assert after["rows"][1:] == before["rows"][1:]
+    assert db.count_audit_logs() == initial + 1
+    assert db.list_audit_logs()[0]["action"] == "defaults.adopt.OVERFLOW_AFTER_SECONDS"

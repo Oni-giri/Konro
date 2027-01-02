@@ -944,3 +944,22 @@ def test_non_ascii_signature_fields_are_refused_not_crashing(
         good_archive, bad_sum, manifest_changes={"database_sha256": "é" * 64}, fix_checksum=False
     )
     _assert_refused(bad_sum, target, "checksum")
+
+
+def test_restore_and_rollback_preserve_independent_default_baselines(tmp_path):
+    from act_ci import installation
+
+    source = tmp_path / "source"
+    target = _restore_dir(tmp_path)
+    for folder, seconds in [(source, 120), (target, 0)]:
+        cfg = _settings(folder)
+        db = Database(cfg.db_path)
+        with db.connection(write=True) as conn:
+            installation.change(conn, cfg, delay=seconds)
+    archive = _make_backup(source, tmp_path / "backups")
+    result = backup.restore_backup(archive, target, env_key=None)
+    for path, seconds in [(target / "act_ci.db", 120), (Path(result["previous_database"]), 0)]:
+        db = Database(path)
+        with db.connection() as conn:
+            _, saved = installation._read(conn)
+            assert saved[installation.DELAY] == (seconds, "operator")

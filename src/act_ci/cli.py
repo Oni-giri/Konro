@@ -25,6 +25,10 @@ def _allow_httpx_record(record: logging.LogRecord) -> bool:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["defaults"]:
+        from act_ci.installation import cli
+
+        raise SystemExit(cli(sys.argv[2:]))
     if len(sys.argv) > 1 and sys.argv[1] in ("backup", "restore", "-h", "--help", "--version"):
         from act_ci.backup import cli_main
 

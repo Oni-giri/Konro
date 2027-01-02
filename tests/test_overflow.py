@@ -1857,3 +1857,33 @@ async def test_remote_checkout_preserves_events_and_failed_job_filters(setup, ev
         assert provider.event["number"] == 123
     if event == "rerun":
         assert provider.argv[provider.argv.index("-j") + 1] == "checks"
+
+
+@pytest.mark.parametrize("delay", [120, 0])
+def test_installation_delay_drives_real_queue_with_busy_local_slot(
+    test_settings, tmp_path, monkeypatch, delay
+):
+    from act_ci import installation
+    from act_ci.db import Database
+
+    cfg = replace(test_settings, overridden=test_settings.overridden - {installation.DELAY})
+    db = Database(cfg.db_path)
+    with db.connection(write=True) as conn:
+        installation.change(conn, cfg, delay=delay)
+    state = _build_state(cfg, tmp_path)
+    w = state.worker
+    with db.connection() as conn:
+        row = next(r for r in installation.preview(conn, w.settings) if r["name"] == installation.DELAY)
+    assert row["effective"] == delay
+    start = freeze_db_clock(monkeypatch, datetime(2026, 6, 15, 12, 0, tzinfo=UTC))
+    local, waiting = enqueue(state), enqueue(state)
+    assert w._claim_next(["slot-0"])["id"] == local
+    remote = w._claim_next([])
+    if delay == 0:
+        assert (remote["id"], remote["assigned_slot"]) == (waiting, "overflow-0")
+    else:
+        assert remote is None
+        freeze_db_clock(monkeypatch, start + timedelta(seconds=30))
+        assert w._claim_next([]) is None
+        db.release_run_reservation(local)
+        assert w._claim_next(["slot-0"])["id"] == waiting

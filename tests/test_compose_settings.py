@@ -23,9 +23,11 @@ import yaml
 
 from act_ci.artifacts import artifact_server_requested
 from act_ci.config import load_settings
+from act_ci.env import PROTECTED
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE_FILES = ("docker-compose.yml", "docker-compose.vps.yml", "docker-compose.multi.yml")
+PROFILES = dict(zip(COMPOSE_FILES, ("single", "vps", "multi"), strict=True))
 
 # The one shape a pass-through may have: the key is the old name, and its value takes the new
 # name first, then the old one, then a plain default.
@@ -350,9 +352,16 @@ def test_every_web_variable_has_its_own_name_and_shape(compose_file):
     documented = {n.removeprefix("KONRO_") for n in documented_settings()}
     fixed = {n.removeprefix("KONRO_") for n in NOT_PASSED[compose_file]} | FIXED_UNDOCUMENTED.get(compose_file, set())
     secrets = {k: v for n in SECRETS for k, v in SECRET_SHAPE[compose_file](n).items()}
+    inputs = {"KONRO_DEPLOYMENT_PROFILE": PROFILES[compose_file]}
+    for name in PROTECTED:
+        inputs["KONRO_" + name] = "${KONRO_" + name + ":-}"
+        inputs["ACT_CI_INPUT_" + name] = "${ACT_CI_" + name + ":-}"
+    assert inputs.items() <= env.items()
     wrong = {}
     for key, value in env.items():
-        if key in secrets:
+        if key in inputs:
+            ok = value == inputs[key]
+        elif key in secrets:
             ok = value == secrets[key]
         elif not key.startswith("ACT_CI_") or (bare := key.removeprefix("ACT_CI_")) not in documented | set(NOT_DOCUMENTED):
             ok = False
@@ -372,8 +381,11 @@ def test_compose_defaults_match_the_code(compose_file, monkeypatch):
     # Without a .env, each pass-through must give what Konro would use with nothing set, and
     # each value the file sets itself must be exactly the one expected.
     plain, plain_artifact_server, composed = composed_settings(compose_file, monkeypatch)
-    expected = EXPECTED_COMPOSE_VALUES[compose_file]
-    fields = {f.name for f in dataclasses.fields(plain)}
+    expected = EXPECTED_COMPOSE_VALUES[compose_file] | {"deployment_profile": PROFILES[compose_file]}
+    assert dict(composed.loaded_limits) == {
+        **dict(plain.loaded_limits), "ALLOW_DIND_JOBS": composed.allow_dind_jobs,
+    }
+    fields = {f.name for f in dataclasses.fields(plain)} - {"loaded_limits"}
     assert set(expected) <= fields
     assert {f: getattr(composed, f) for f in expected} == expected
     differ = {f for f in fields - set(expected) if getattr(plain, f) != getattr(composed, f)}
@@ -570,7 +582,10 @@ def test_the_documented_defaults_are_the_codes(monkeypatch):
                 wrong[name] = (documented, value)
             continue
         monkeypatch.setenv(name, documented)
-        if load_settings() != plain or artifact_server_requested() != plain_artifact_server:
+        candidate = load_settings()
+        if bare in PROTECTED:
+            assert candidate.overridden == {bare}
+        if dataclasses.replace(candidate, overridden=plain.overridden) != plain or artifact_server_requested() != plain_artifact_server:
             wrong[name] = (documented, "differs from the code's default")
         monkeypatch.delenv(name)
     assert wrong == {}, "the table's Default column and the code disagree"
@@ -760,3 +775,25 @@ def test_docs_overflow_profile_example_loads_through_compose(compose_file, monke
     assert not cfg.effective_profiles[1].allows_repo("beta")
     for secret in keys.values():
         assert secret not in repr(cfg)
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_deployment_default_and_actual_inputs_are_distinct(compose_file, monkeypatch):
+    from act_ci.installation import DOCKER, DELAY
+
+    _apply_compose_env(compose_file, {}, monkeypatch)
+    cfg = load_settings()
+    assert cfg.deployment_profile == PROFILES[compose_file]
+    assert not cfg.overridden
+    assert cfg.allow_dind_jobs == (cfg.deployment_profile == "single")
+    inputs = {
+        "ACT_CI_OVERFLOW_PROVIDER": "daytona", "ACT_CI_OVERFLOW_API_KEY": "test-provider",
+        "KONRO_OVERFLOW_AFTER_SECONDS": "0", "ACT_CI_OVERFLOW_AFTER_SECONDS": "120",
+        "ACT_CI_ALLOW_DIND_JOBS": "0", "KONRO_CONCURRENT_JOBS": "1",
+        "KONRO_DEFAULT_RUN_CPUS": "  ", "ACT_CI_DEFAULT_RUN_CPUS": "1",
+    }
+    _apply_compose_env(compose_file, inputs, monkeypatch)
+    cfg = load_settings()
+    assert cfg.overridden == {DELAY, DOCKER, "CONCURRENT_JOBS", "DEFAULT_RUN_CPUS"}
+    assert cfg.overflow.after_seconds == 0
+    assert not cfg.allow_dind_jobs and cfg.default_run_cpus == 1

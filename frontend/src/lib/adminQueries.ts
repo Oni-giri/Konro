@@ -8,6 +8,7 @@ import type { ApiOk } from "./api";
 export const tokensQuery = getQuery("/admin/api/tokens");
 export const backupQuery = getQuery("/admin/api/backup");
 export const githubQuery = getQuery("/admin/api/github");
+export const defaultsQuery = getQuery("/admin/api/defaults");
 export const overflowQuery = getQuery("/admin/api/overflow");
 export const OVERFLOW_ACTIVE_POLL_MS = 15_000;
 export const OVERFLOW_IDLE_POLL_MS = 30_000;

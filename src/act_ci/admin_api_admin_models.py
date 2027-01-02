@@ -388,3 +388,22 @@ class AdminOverflowPause(_Body):
     """Explicit desired pause state for overflow rentals."""
 
     paused: StrictBool
+
+
+class InstallationDefault(BaseModel):
+    name: str
+    effective: int | float | bool | None
+    saved: int | float | None
+    origin: str
+    overridden: bool
+    proposed: int | float
+    impact: str
+
+
+class AdminDefaults(BaseModel):
+    rows: list[InstallationDefault]
+    overflow_pending: bool
+
+
+class AdoptDefaults(_Body):
+    names: list[str] = Field(min_length=1, max_length=7)

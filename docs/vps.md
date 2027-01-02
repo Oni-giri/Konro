@@ -326,7 +326,7 @@ docker compose -p act-ci exec -T web sh -ec '
 
 ### Before you update
 
-If you use [rented machines](queue.md#rented-machines), the default queue delay has changed from 120 seconds to zero. This can start paid machines sooner when local slots are busy. Set `KONRO_OVERFLOW_AFTER_SECONDS=120` before updating to keep the previous wait. Explicit delays still apply.
+Before upgrading a source build, [check the running revision and preserve its installation defaults](installation-defaults.md#before-moving-from-an-older-build). A server with an unknown previous overflow delay pauses new rentals until you choose. To keep the earlier two-minute wait, set `KONRO_OVERFLOW_AFTER_SECONDS=120`. To start immediately on overflow, use `0`. Use the matching Compose file. Review Docker access when the previous profile is unknown.
 
 1. **Check for active runs.** [Drain mode](queue.md#drain-before-a-restart) stops new runs from starting and tells you when it's safe to restart. Or check by hand:
    - Open **Runs** in the web UI and select **Running**, or query the API with an [API token](repositories.md#api-tokens) (operator or viewer) in `KONRO_TOKEN`, set as in the [REST API guide](api.md):
@@ -456,8 +456,8 @@ Konro was called Act-CI until 0.4.1. An existing installation keeps its names: t
    - **Once a Konro image is published**, Act-CI published-image installs can instead follow [Update the published image](#update-the-published-image): replace the Compose file, keeping your local changes, set the image, then check what runs.
 4. Reload any open admin tab: the pages change from the old server-rendered ones to Konro's.
 5. **To go back to Act-CI**, drain, then start your Act-CI install again:
-   - If it was built from source, follow [Roll back an update](#roll-back-an-update) with the tag or commit you noted. Its step 2 renames the `KONRO_*` settings in `.env` back to `ACT_CI_*` before Act-CI starts. From Act-CI 0.3.0 or older, its step 3 puts the backup from step 1 back.
-   - If it ran the published image and you moved to a source build, start it again from its own folder, which you left as it was. Its `.env` is the one Act-CI used, with the `ACT_CI_*` names it reads: a setting you changed or added since only in `~/konro-src/.env`, such as a new admin password, isn't in it, so copy it over under its `ACT_CI_*` name. It recreates `web` and the other services from Act-CI's Compose file and image, on the same volumes. From Act-CI 0.3.0 or older, put the backup from step 1 back first, before Act-CI starts on the upgraded database: stop Konro's `web` (**Built from source**, in `~/konro-src`: `docker compose -p act-ci stop web`), then, in your Act-CI folder, copy the backup in with the published-image command of step 3 of [Roll back an update](#roll-back-an-update). Then start Act-CI:
+   - If it was built from source, follow [Roll back an update](#roll-back-an-update) with the tag or commit you noted. Its step 2 renames the `KONRO_*` settings in `.env` back to `ACT_CI_*` before Act-CI starts. In step 3, put back the pre-upgrade backup you made in step 1 above.
+   - If it ran the published image and you moved to a source build, start it again from its own folder, which you left as it was. Its `.env` is the one Act-CI used, with the `ACT_CI_*` names it reads: a setting you changed or added since only in `~/konro-src/.env`, such as a new admin password, isn't in it, so copy it over under its `ACT_CI_*` name. It recreates `web` and the other services from Act-CI's Compose file and image, on the same volumes. Restore the pre-upgrade backup before starting any version of Act-CI. First, stop Konro's `web` (**Built from source**, in `~/konro-src`: `docker compose -p act-ci stop web`), then follow step 3 of [Roll back an update](#roll-back-an-update) from your Act-CI folder with the old image and your backup. Then start Act-CI:
 
      **Published image**, in your Act-CI folder:
      ```bash
@@ -466,7 +466,7 @@ Konro was called Act-CI until 0.4.1. An existing installation keeps its names: t
      curl -fsS http://127.0.0.1:8755/healthz
      ```
 
-   From Act-CI 0.4.0 or 0.4.1, no database restore is needed: their database schema is version 22, the same as Konro's, so Act-CI reads the database as Konro left it, with the runs made since. From Act-CI 0.3.0 or older, Konro upgraded the database when it first started, and that Act-CI wasn't made for the new schema (from 0.2.1 or older, every run's log would show empty), so you go back to the copy from step 1: runs made since are lost.
+   **Rollback discards runs and settings changed after the backup.** Konro migrates even a 0.4.1 database (schema 22). Keep the upgraded database separately before restoring, together with the version and key it uses. Never start the older server against the upgraded database.
 
 ## Roll back an update
 

@@ -14,6 +14,7 @@ import {
   OVERFLOW_ACTIVE_POLL_MS,
   OVERFLOW_IDLE_POLL_MS,
   activityQuery,
+  defaultsQuery,
   backupQuery,
   githubQuery,
   impactQuery,
@@ -423,4 +424,17 @@ export function useDraftSet(server: readonly number[]): DraftSet {
   );
   const settle = useCallback((sent: Edit) => setEdits((now) => (now === sent ? NONE : now)), []);
   return { has, dirty: edits.size > 0, set, chosen: (ids) => ids.filter(has), edit: edits, settle };
+}
+
+export function useDefaults() {
+  return useQuery(defaultsQuery);
+}
+
+export function useAdoptDefaults() {
+  return useAction(
+    (names: string[]) =>
+      apiRequest<ApiOk<"/admin/api/defaults", "put">>("/defaults", { method: "PUT", body: { names } }),
+    (rows, _v, client) => client.setQueryData(defaultsQuery.queryKey, rows),
+    [defaultsQuery.queryKey],
+  );
 }

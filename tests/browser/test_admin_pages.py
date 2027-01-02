@@ -724,3 +724,23 @@ def test_revoke_and_approve_by_keyboard_keep_the_focus_or_hand_it_to_the_heading
     assert commit_row.count() == 0
     assert page.evaluate("document.activeElement.textContent") == "Fork commits waiting for approval"
     watch.errors[:] = [e for e in watch.errors if "status of 4" not in e]
+
+
+def test_review_and_adopt_installation_defaults(admin_app: LiveApp, open_page: Any) -> None:
+    from act_ci import installation
+
+    state = admin_app.app.state
+    with state.db.connection(write=True) as conn:
+        installation.change(conn, state.settings, delay=120)
+    page, _ = _open(open_page, f"{admin_app.url}/impact", "Impact")
+    page.get_by_text("Review changes before adopting new defaults").click()
+    choice = page.get_by_role("checkbox", name="Adopt 0 for OVERFLOW_AFTER_SECONDS")
+    choice.wait_for()
+    button = page.get_by_role("button", name="Adopt selected defaults")
+    assert button.get_attribute("aria-disabled") == "true"
+    choice.check()
+    button.click()
+    page.get_by_text("Defaults saved. Restart Konro to apply them.").wait_for()
+    choice.wait_for(state="detached")
+    with state.db.connection() as conn:
+        assert installation._read(conn)[1][installation.DELAY][0] == 0

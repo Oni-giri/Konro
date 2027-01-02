@@ -3276,3 +3276,23 @@ def test_summarize_lease_finished_inferred_and_legacy_rows() -> None:
         {**base, "requested": None, "finished": ts, "finished_inferred": 1}, now=t0
     )
     assert released.state == "released" and released.finished_inferred is False
+
+
+def test_saved_delay_never_bypasses_repo_opt_in_pause_or_budget(tmp_path, test_settings):
+    from dataclasses import replace
+    from act_ci import installation
+
+    db = Database(tmp_path / "policy.db")
+    cfg = replace(test_settings, overflow=Overflow("dummy", after_seconds=120),
+                  overridden=test_settings.overridden - {installation.DELAY})
+    cfg = installation.initialize(db, cfg)
+    assert cfg.overflow.after_seconds == 0
+    now = datetime(2026, 1, 15, 12, tzinfo=UTC)
+    _enqueue_run(db, _make_repo(db, "private", allow_overflow=False), created_at=now)
+    assert _claim(db, cfg.overflow, now) is None
+    run = _enqueue_run(db, _make_repo(db, "demo"), created_at=now)
+    db.set_overflow_paused(paused=True)
+    assert _claim(db, cfg.overflow, now) is None
+    db.set_overflow_paused(paused=False)
+    assert _claim(db, replace(cfg.overflow, max_hours=0), now) is None
+    assert _claim(db, cfg.overflow, now)["id"] == run
