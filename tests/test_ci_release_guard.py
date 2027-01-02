@@ -342,7 +342,7 @@ def test_release_requires_registry_access_and_anonymous_verification():
     assert "(github.event_name == 'workflow_dispatch' && needs.publish-multiarch.result == 'skipped')" in verify_if
     assert "registry-access" in publish["needs"]
     assert jobs["registry-access"]["permissions"]["packages"] == "write"
-    assert jobs["registry-access"]["if"] == "github.event_name == 'push' || inputs.check_registry"
+    assert jobs["registry-access"]["if"] == "github.event_name == 'push' || inputs.check_registry || inputs.only_registry"
     assert publish["if"] == "github.event_name != 'workflow_dispatch'"
     meta = next(step for step in publish["steps"] if step.get("id") == "meta")
     assert meta["with"]["flavor"] == "latest=false"
@@ -398,3 +398,23 @@ def test_preflight_stops_before_writing_a_tag(monkeypatch, failure):
     assert "DELETE" not in methods
     if failure in ("private", "uninitialized"):
         assert "POST" not in methods
+
+
+def test_package_access_reports_both_outcomes_without_response_bodies(monkeypatch, capsys):
+    access = _load_script("ci_package_access")
+    for name in ("KONRO_IMAGE_REPO", "KONRO_COMPAT_IMAGE_REPO", "GH_TOKEN", "GITHUB_ACTOR"):
+        monkeypatch.setenv(name, name)
+    calls = []
+
+    def check(image, actor, password):
+        calls.append(image)
+        if image == "KONRO_IMAGE_REPO":
+            raise access.AccessFailure("Could not request Actions upload access (HTTP 403)")
+        raise ValueError("synthetic-confidential-response")
+
+    monkeypatch.setattr(access, "check", check)
+    assert access.main() == 1
+    assert calls == ["KONRO_IMAGE_REPO", "KONRO_COMPAT_IMAGE_REPO"]
+    output = capsys.readouterr().err
+    assert "HTTP 403" in output and "ValueError" in output
+    assert "synthetic-confidential-response" not in output

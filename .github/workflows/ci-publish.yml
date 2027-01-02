@@ -6,6 +6,11 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      only_registry:
+        description: "Run just the registry preflight and version check"
+        required: false
+        default: false
+        type: boolean
       check_registry:
         description: "Test public pulls and Actions write access without publishing"
         required: false
@@ -25,7 +30,7 @@ env:
   KONRO_COMPAT_IMAGE_REPO: ghcr.io/oni-giri/act-ci
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}${{ inputs.only_registry && '-access' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -70,7 +75,7 @@ jobs:
   level1-tests:
     name: "Level 1: Automated Unit & Security Matrix Tests"
     needs: release-guard
-    if: inputs.only_level4 != 'true'
+    if: inputs.only_level4 != 'true' && !inputs.only_registry
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -87,12 +92,12 @@ jobs:
   frontend:
     name: "Frontend"
     needs: release-guard
-    if: inputs.only_level4 != 'true'
+    if: inputs.only_level4 != 'true' && !inputs.only_registry
     uses: ./.github/workflows/frontend.yml
 
   level2-and-level3-tests:
     name: "Level 2 & 3: Real DinD Runner + Compose Stack Smoke Tests"
-    if: inputs.only_level4 != 'true'
+    if: inputs.only_level4 != 'true' && !inputs.only_registry
     runs-on: ubuntu-latest
     # frontend: the screenshot step serves the frontend job's build.
     needs: [level1-tests, frontend]
@@ -174,7 +179,7 @@ jobs:
 
   registry-access:
     name: Verify public GHCR packages and Actions upload access
-    if: github.event_name == 'push' || inputs.check_registry
+    if: github.event_name == 'push' || inputs.check_registry || inputs.only_registry
     needs: release-guard
     runs-on: ubuntu-latest
     permissions:
@@ -261,7 +266,7 @@ jobs:
   level4-umbrel-package-checks:
     name: "Level 4: Umbrel Package Static & Containerized umbrelOS Verification"
     runs-on: ubuntu-latest
-    if: always() && needs.release-guard.result == 'success' && (inputs.only_level4 == 'true' || (needs.level1-tests.result == 'success' && needs.frontend.result == 'success' && needs.level2-and-level3-tests.result == 'success' && (needs.publish-multiarch.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.publish-multiarch.result == 'skipped'))))
+    if: always() && !inputs.only_registry && needs.release-guard.result == 'success' && (inputs.only_level4 == 'true' || (needs.level1-tests.result == 'success' && needs.frontend.result == 'success' && needs.level2-and-level3-tests.result == 'success' && (needs.publish-multiarch.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.publish-multiarch.result == 'skipped'))))
     needs: [release-guard, level1-tests, frontend, level2-and-level3-tests, publish-multiarch]
     steps:
       - name: Check out Konro verification scripts
