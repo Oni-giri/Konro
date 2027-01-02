@@ -297,3 +297,14 @@ def test_password_login_and_old_tokens_work(tmp_path: Path, test_settings: Setti
         assert [t["name"] for t in failures["failed_tests"]] == ["test_login"]
         revoked = api.get("/api/v1/repos", headers={"Authorization": f"Bearer {REVOKED_TOKEN}"})
         assert revoked.status_code == 401
+
+
+def test_pre_overflow_backup_introduces_the_new_setting_without_enabling_a_provider(tmp_path, test_settings):
+    from act_ci import installation
+
+    app = _open(tmp_path, test_settings, overridden=frozenset())
+    assert app.state.settings.overflow is None
+    with app.state.db.connection() as conn:
+        kind, saved = installation._read(conn)
+        assert kind == "saved"
+        assert saved[installation.DELAY] == (0, "introduced-v1")

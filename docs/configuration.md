@@ -11,6 +11,8 @@ For a new installation, start with the [quickstart](../README.md#quickstart). Fo
 
 ## Setting values
 
+The table gives **new installation** defaults. Existing servers preserve selected [installation defaults](installation-defaults.md) when they upgrade. Use **Impact → Installation defaults** or `konro defaults preview` to see which settings are masked by an override.
+
 Set `KONRO_*` variables in the environment, or in a `.env` file beside your Compose file. The Compose files pass every setting in the [table below](#environment-variables) on to Konro, except the few they set themselves (listed under the table). Leave optional settings unset to use their defaults, and use `0` to turn off a numeric option that allows it.
 
 Konro accepts `KONRO_*` environment settings and the corresponding `ACT_CI_*` aliases. The application uses the first nonblank value in that order. Unset, empty and whitespace-only application values fall through to the other name or the default. Explicit values such as `0` still take precedence. For example, `KONRO_CACHE_MAX_MB=0` overrides `ACT_CI_CACHE_MAX_MB=5120`, while an empty `KONRO_ADMIN_PASSWORD` leaves a configured `ACT_CI_ADMIN_PASSWORD` in use. The aliases are there so existing installations keep working: you can rename their settings later, keeping passwords and keys identical. The release before Konro reads only the old names, so going back to it means renaming them back first, as [Roll back an update](vps.md#roll-back-an-update) step 2 shows.

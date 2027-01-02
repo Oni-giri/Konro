@@ -1,7 +1,7 @@
 // Impact: the period (in the address as ?days=), queue and capacity, the estimated GitHub cost
 // avoided, and the estimate's settings (rate and repositories).
 
-import { type FormEvent, type ReactNode } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { ActionButton } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
@@ -17,6 +17,8 @@ import {
   IMPACT_DEFAULT_DAYS,
   plural,
   useImpact,
+  useAdoptDefaults,
+  useDefaults,
   useOverflow,
   useSaveImpactSettings,
   type ImpactPage,
@@ -79,6 +81,7 @@ export function Component() {
           </div>
           <OverflowSection overflow={overflow} />
           <Settings data={data} days={data.days} />
+          <Defaults />
         </>
       ) : impact.isError ? (
         <PageError error={impact.error} onRetry={() => void impact.refetch()} retrying={impact.isFetching} />
@@ -302,5 +305,67 @@ function Settings({ data, days }: { data: ImpactPage; days: number }) {
         </div>
       </form>
     </section>
+  );
+}
+
+function Defaults() {
+  const [open, setOpen] = useState(false);
+  return (
+    <AdminCard title="Installation defaults">
+      <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+        <summary>Review changes before adopting new defaults</summary>
+        {open && <DefaultsPreview />}
+      </details>
+    </AdminCard>
+  );
+}
+
+function DefaultsPreview() {
+  const query = useDefaults();
+  const save = useAdoptDefaults();
+  const toast = useToast();
+  const [selected, setSelected] = useState<string[]>([]);
+  if (query.isError) return <PageError error={query.error} onRetry={() => void query.refetch()} retrying={query.isFetching} />;
+  if (!query.data) return <PageLoading />;
+  const names = query.data.rows.filter((row) => row.saved !== row.proposed && selected.includes(row.name)).map((row) => row.name);
+  return (
+    <>
+      <p>Changes take effect on restart. Environment overrides stay in effect until removed.</p>
+      {query.data.overflow_pending && (
+        <p role="status">{query.data.rows.some((row) => row.saved === null)
+          ? <>Rentals are paused. Choose the new delay below or stop Konro and run <code>konro defaults set-delay 120</code> to keep the two-minute wait.</>
+          : "The delay is saved. Restart Konro to resume rentals."}</p>
+      )}
+      <TableBox label="Installation defaults table">
+        <thead>
+          <tr><th>Setting</th><th>Running</th><th>Saved</th><th>New default</th><th>Effect</th></tr>
+        </thead>
+        <tbody>
+          {query.data.rows.map((row) => (
+            <tr key={row.name}>
+              <th scope="row"><code>{row.name}</code></th>
+              <td>{String(row.effective ?? "Inactive")}{row.overridden && " (override)"}</td>
+              <td>{row.saved ?? "Unknown"} ({row.origin})</td>
+              <td>{row.saved !== row.proposed ? (
+                <label>
+                  <input type="checkbox" checked={selected.includes(row.name)} disabled={save.pending}
+                    aria-label={`Adopt ${row.proposed} for ${row.name}`}
+                    onChange={(e) => setSelected(e.target.checked ? [...selected, row.name] : selected.filter((n) => n !== row.name))} />
+                  {" "}{row.proposed}
+                </label>
+              ) : row.proposed}</td>
+              <td>{row.impact}</td>
+            </tr>
+          ))}
+        </tbody>
+      </TableBox>
+      <ActionError error={save.error} />
+      <ActionButton type="button" off={!names.length || save.pending} onClick={() => void save.run(names, {
+        onSuccess: () => {
+          setSelected([]);
+          toast.success("Defaults saved. Restart Konro to apply them.");
+        },
+      })}>Adopt selected defaults</ActionButton>
+    </>
   );
 }

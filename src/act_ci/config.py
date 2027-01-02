@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from act_ci.admin_access import parse_login_proxies
-from act_ci.env import env_setting
+from act_ci.env import PROTECTED, deployment_profile, env_setting
 from act_ci.job_network import parse_networks
 from act_ci.overflow import Overflow
 
@@ -200,6 +200,13 @@ class Settings:
     # Runner images built from a repository (ACT-41): larger built images aren't used. 0: no limit.
     runner_build_max_mb: int = 8192
     overflow: Overflow | None = None
+    deployment_profile: str = "standalone"
+    # Directly constructed Settings are fully explicit (tests and embedders).
+    overridden: frozenset[str] = frozenset(PROTECTED)
+    overflow_pending: bool = False
+    # In-process callers sometimes use replace(load_settings(), ...) to
+    # customize individual limits. Remember just the parsed numeric inputs.
+    loaded_limits: tuple[tuple[str, int | float], ...] = ()
 
     def effective_docker_hosts(self) -> tuple[str, ...]:
         if self.docker_hosts:
@@ -277,8 +284,11 @@ def load_settings() -> Settings:
     ram_budget_mb = int(raw_ram_budget) if raw_ram_budget else None
     raw_cpu_budget = env_setting("CPU_BUDGET", "").strip()
     cpu_budget = float(raw_cpu_budget) if raw_cpu_budget else None
-    default_run_ram_mb = int(env_setting("DEFAULT_RUN_RAM_MB", str(DEFAULT_RUN_RAM_MB)))
-    default_run_cpus = float(env_setting("DEFAULT_RUN_CPUS", str(DEFAULT_RUN_CPUS)))
+    try:
+        default_run_ram_mb = int(env_setting("DEFAULT_RUN_RAM_MB", str(DEFAULT_RUN_RAM_MB)))
+        default_run_cpus = float(env_setting("DEFAULT_RUN_CPUS", str(DEFAULT_RUN_CPUS)))
+    except ValueError:
+        raise ValueError("Check KONRO_DEFAULT_RUN_RAM_MB and KONRO_DEFAULT_RUN_CPUS") from None
     max_skip_wait_seconds = int(
         env_setting("MAX_SKIP_WAIT_SECONDS", str(DEFAULT_MAX_SKIP_WAIT_SECONDS))
     )
@@ -298,8 +308,17 @@ def load_settings() -> Settings:
     prune_interval_seconds = int(env_setting("PRUNE_INTERVAL_SECONDS", str(6 * 3600)))
     prune_until = env_setting("PRUNE_UNTIL", "168h")
     enable_worker = env_setting("ENABLE_WORKER", "1").lower() in ("1", "true", "yes")
-    concurrent_jobs = max(1, int(env_setting("CONCURRENT_JOBS", "1")))
-    allow_dind_jobs = env_setting("ALLOW_DIND_JOBS", "0").lower() in ("1", "true", "yes")
+    try:
+        concurrent_jobs = int(env_setting("CONCURRENT_JOBS", "1"))
+    except ValueError:
+        raise ValueError("KONRO_CONCURRENT_JOBS must be an integer") from None
+    if concurrent_jobs < 1:
+        raise ValueError("KONRO_CONCURRENT_JOBS must be positive")
+    profile = deployment_profile()
+    raw_dind = env_setting("ALLOW_DIND_JOBS", "1" if profile == "single" else "0").strip().lower()
+    if raw_dind not in ("0", "false", "no", "1", "true", "yes"):
+        raise ValueError("KONRO_ALLOW_DIND_JOBS must be a boolean")
+    allow_dind_jobs = raw_dind in ("1", "true", "yes")
     raw_admin_pw = env_setting("ADMIN_PASSWORD", "").strip()
     admin_password_env = raw_admin_pw or None
     default_runner_image = (
@@ -339,6 +358,14 @@ def load_settings() -> Settings:
         port=port,
         docker_host=docker_host,
         overflow=Overflow.from_env(),
+        deployment_profile=profile,
+        overridden=frozenset(name for name in PROTECTED if env_setting(name) is not None),
+        loaded_limits=(
+            ("ALLOW_DIND_JOBS", allow_dind_jobs),
+            ("CONCURRENT_JOBS", concurrent_jobs),
+            ("DEFAULT_RUN_RAM_MB", default_run_ram_mb),
+            ("DEFAULT_RUN_CPUS", default_run_cpus),
+        ),
         act_binary=act_binary,
         git_binary=git_binary,
         docker_binary=docker_binary,

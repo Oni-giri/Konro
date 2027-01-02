@@ -21,7 +21,7 @@ from typing import Annotated, Any
 from fastapi import Path, Query, Request
 from starlette.concurrency import run_in_threadpool
 
-from act_ci import backup, insights, overflow_budget
+from act_ci import backup, insights, installation, overflow_budget
 from act_ci import github_store as store
 from act_ci.admin_api import new_admin_api_router
 from act_ci.admin_api_admin_models import (
@@ -32,6 +32,7 @@ from act_ci.admin_api_admin_models import (
     AdminApproved,
     AdminBackup,
     AdminCreatedToken,
+    AdminDefaults,
     AdminGitHub,
     AdminGitHubRepo,
     AdminGitHubRepoOptions,
@@ -54,6 +55,7 @@ from act_ci.admin_api_admin_models import (
     AdminToken,
     AdminTokenCreate,
     AdminTokens,
+    AdoptDefaults,
 )
 from act_ci.admin_views import BLOCKED_AUDIT_PREFIXES
 from act_ci.config import Settings
@@ -618,3 +620,29 @@ async def admin_set_overflow_profile_pause(
 ) -> AdminOverflowBudgets:
     """Pause or resume one configured overflow profile without changing limits or running jobs."""
     return await _apply_overflow_pause(request, paused=body.paused, profile_id=profile_id)
+
+
+@admin_pages_router.get("/defaults", response_model=AdminDefaults)
+def admin_defaults(request: Request) -> AdminDefaults:
+    """Inspect running settings and the defaults scheduled for the next start."""
+    service = _service(request)
+    with service.db.connection(snapshot=True) as conn:
+        return AdminDefaults(
+            rows=installation.preview(conn, service.settings),
+            overflow_pending=service.settings.overflow_pending,
+        )
+
+
+@admin_pages_router.put("/defaults", response_model=AdminDefaults)
+def adopt_defaults(body: AdoptDefaults, request: Request) -> AdminDefaults:
+    """Store only selected release defaults. Environment overrides still win."""
+    service = _service(request)
+    try:
+        with service.db.connection(write=True) as conn:
+            installation.change(conn, service.settings, adopt=tuple(body.names), web=True)
+            return AdminDefaults(
+                rows=installation.preview(conn, service.settings),
+                overflow_pending=service.settings.overflow_pending,
+            )
+    except (ValueError, RuntimeError) as exc:
+        raise ValidationApiError(str(exc)) from None

@@ -16,8 +16,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette._utils import get_route_path
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from act_ci import __version__
-from act_ci import admin_api
+from act_ci import __version__, admin_api, installation
 from act_ci.admin_access import AdminAccess
 from act_ci.admin_api_routers import ADMIN_API_ROUTERS
 from act_ci.admin_auth import AdminLoginRedirect
@@ -28,7 +27,6 @@ from act_ci.config import (
     Settings,
     load_settings,
     validate_published_host_auth,
-    validate_scheduler_settings,
 )
 from act_ci.db import Database
 from act_ci.failure_alerts import deliver_alerts
@@ -40,14 +38,16 @@ from act_ci.malloc_tuning import tune_malloc
 from act_ci.mcp_server import mcp_router
 from act_ci.models import ApiError, Principal
 from act_ci.queue_policy import QueueControl
-from act_ci.run_wait import install_release_signal_handlers, remove_release_signal_handlers
+from act_ci.run_wait import (
+    install_release_signal_handlers,
+    remove_release_signal_handlers,
+)
 from act_ci.runner import RunnerWorker
 from act_ci.schedules import ScheduleRunner
 from act_ci.security import AdminSessionSigner, CsrfSigner, LoginRateLimiter, SecretBox
 from act_ci.service import CiService
 from act_ci.spa import install_spa
 from act_ci.ui_routes import ui_router
-
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +97,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Before the request threads start: they read large logs (see malloc_tuning).
     tune_malloc()
     validate_published_host_auth(cfg)
-    validate_scheduler_settings(cfg)
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
     # Held while the app exists, so `act_ci restore` can tell Konro is running.
     data_dir_lock = hold_data_dir_lock(cfg.data_dir)
@@ -114,6 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else None
     )
     login_limiter = LoginRateLimiter()
+    cfg = installation.initialize(db, cfg)
     worker = RunnerWorker(db=db, secret_box=secret_box, settings=cfg)
     queue_control = QueueControl()
     worker.queue_control = queue_control

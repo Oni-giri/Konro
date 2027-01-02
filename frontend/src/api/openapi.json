@@ -2671,6 +2671,98 @@
           }
         }
       }
+    },
+    "/admin/api/defaults": {
+      "get": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Defaults",
+        "description": "Inspect running settings and the defaults scheduled for the next start.",
+        "operationId": "admin_defaults",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminDefaults"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Adopt Defaults",
+        "description": "Store only selected release defaults. Environment overrides still win.",
+        "operationId": "adopt_defaults",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdoptDefaults"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminDefaults"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2940,6 +3032,27 @@
           "value"
         ],
         "title": "AdminCreatedToken"
+      },
+      "AdminDefaults": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/InstallationDefault"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "overflow_pending": {
+            "type": "boolean",
+            "title": "Overflow Pending"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rows",
+          "overflow_pending"
+        ],
+        "title": "AdminDefaults"
       },
       "AdminDrainRequest": {
         "properties": {
@@ -5954,6 +6067,25 @@
         "title": "AdminTriggerRun",
         "description": "Run a workflow, as the Run workflow dialog and Re-run commit do. Blank text means unset."
       },
+      "AdoptDefaults": {
+        "properties": {
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 7,
+            "minItems": 1,
+            "title": "Names"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "names"
+        ],
+        "title": "AdoptDefaults"
+      },
       "AlertRule": {
         "properties": {
           "on_push": {
@@ -6340,6 +6472,79 @@
           "type"
         ],
         "title": "GitConnectionUpdate"
+      },
+      "InstallationDefault": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "effective": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective"
+          },
+          "saved": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin"
+          },
+          "overridden": {
+            "type": "boolean",
+            "title": "Overridden"
+          },
+          "proposed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Proposed"
+          },
+          "impact": {
+            "type": "string",
+            "title": "Impact"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "effective",
+          "saved",
+          "origin",
+          "overridden",
+          "proposed",
+          "impact"
+        ],
+        "title": "InstallationDefault"
       },
       "LimitsUpdate": {
         "properties": {

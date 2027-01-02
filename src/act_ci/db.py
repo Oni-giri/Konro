@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from act_ci import overflow_budget, overflow_config
+from act_ci import installation, overflow_budget, overflow_config
 from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
 
 logger = logging.getLogger("act_ci.db")
@@ -544,6 +544,7 @@ class Database:
         with self._write_lock:
             conn = self._connect()
             try:
+                installation.migrate(conn)
                 conn.executescript(SCHEMA_SQL + overflow_budget.SCHEMA)
                 now = utc_now_iso()
                 cur1 = conn.execute(
@@ -1097,6 +1098,7 @@ class Database:
                                          "DEFAULT 0 CHECK (allow_overflow IN (0, 1))")
                         conn.execute("INSERT INTO schema_migrations VALUES (24, ?)", (now,))
                 overflow_budget.migrate_overflow_budgets(conn, now)
+                conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES (26, ?)", (now,))
             finally:
                 conn.close()
 
