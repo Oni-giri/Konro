@@ -1,7 +1,7 @@
 name: Frontend
 
-# The React admin app's checks. Called by tests.yml (pull requests and main) and ci-publish.yml
-# (release tags), so both run the same steps.
+# Shared React checks. The release workflow calls this file directly.
+# Refresh tests.yml and recovery.yml with python scripts/sync_test_workflows.py.
 on:
   workflow_call:
 
@@ -37,6 +37,8 @@ jobs:
         run: npm run size
       - name: Name check (the build says Konro, never Act-CI)
         run: npm run brand
+      - name: Identify the build
+        run: sha256sum dist/index.html
       - name: Keep the build for the browser tests
         uses: actions/upload-artifact@v7
         with:
@@ -76,9 +78,22 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,browser]"
           python -m playwright install --with-deps ${{ matrix.browser }}
+      - name: Identify the downloaded build
+        run: sha256sum frontend/dist/index.html
       - name: Check the build against the server (files, build ID, routes vs SPA_PAGE_PATTERNS)
         run: python -c "from pathlib import Path; from act_ci.spa import check_packaged_build; check_packaged_build(Path('frontend/dist'))"
       - name: Run browser tests
         env:
           KONRO_REQUIRE_BROWSER_TESTS: "1"
-        run: pytest -m browser -v --browser-name ${{ matrix.browser }}
+        run: |
+          report=$(mktemp)
+          trap 'rm -f -- "$report"' EXIT
+          pytest -m browser -v --browser-name ${{ matrix.browser }} --junitxml="$report"
+          python - "$report" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          tests = ET.parse(sys.argv[1]).findall(".//testcase")
+          if not tests or any(case.find(tag) is not None for case in tests for tag in ("skipped", "failure", "error")):
+              raise SystemExit("Every selected browser test must run")
+          print(f"ci-tests passed={len(tests)} skipped=0")
+          PY
