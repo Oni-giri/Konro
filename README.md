@@ -40,7 +40,7 @@ Keep the project name: the update, backup and restore commands in these guides u
 
 This Compose file lets you allow Docker inside workflow jobs (the **Allow Docker inside workflow jobs (risky)** switch on the **Repositories** page), and jobs with it can probably take over the server: to remove the switch, put `KONRO_ALLOW_DIND_JOBS=0` in a `.env` file next to `docker-compose.yml` and run the last command again.
 
-The published image still runs **Act-CI 0.4.1**, the previous release: see [Install with the published image](docs/vps.md#install-with-the-published-image).
+For a server without a source checkout, [install the published image](docs/vps.md#install-with-the-published-image). The standalone Compose file pins [Konro 0.5.0](https://github.com/Oni-giri/Konro/releases/tag/v0.5.0) by digest for Linux amd64 and arm64.
 
 ### On [umbrelOS](https://umbrel.com/)
 
