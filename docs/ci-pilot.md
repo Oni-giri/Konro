@@ -20,6 +20,27 @@ the entry point across jobs. Konro also checks the retained archive during trans
 Each pytest invocation reports totals from JUnit. A skipped browser test, missing
 artifact or failing sibling prevents a pass.
 
+Each job also prints one SHA-256 digest of its test identities and outcomes
+before the CI systems mask their logs. Pytest uses JUnit class, parameterized
+name and skip state. Vitest uses the relative file path, full name and status.
+Sorting these lists preserves duplicate cases while allowing different worker
+orders. Absolute paths, timings and test output are excluded. Compare the same
+job across systems. A missing digest, including in an older report, or a
+different set of cases with the same totals requires manual review.
+
+Level 1 in Tests and Recovery tests uses two pytest workers in the same job.
+`--dist loadfile` keeps tests from one file together. Automatic restarts are disabled,
+so a worker crash fails the job. The worker count stays fixed even on
+large hosts. This uses more memory than serial execution. The number of
+Konro slots, browser jobs and release checks stays the same.
+
+To reproduce locally with the development dependencies installed, run
+`python -m pip install pytest-xdist==3.9.0` and
+`pytest -m "not docker" -v -n 2 --dist loadfile --max-worker-restart 0`.
+For an elapsed time comparison, run the same suite serially and save separate
+JUnit reports with `--junitxml=FILE`. Compare names, outcomes and counts,
+including both shell variants. Keep generated reports outside the checkout.
+
 Edit Level 1 in `tests.yml`, and shared web jobs in `frontend.yml`. Then run
 `python scripts/sync_test_workflows.py` and commit both generated files. The check
 `python scripts/sync_test_workflows.py --check` detects drift. GitHub's release

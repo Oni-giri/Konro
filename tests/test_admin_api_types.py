@@ -69,4 +69,7 @@ def test_ci_checks_the_types_before_the_unit_tests() -> None:
     )
     runs = [step.get("run", "") for step in workflow["jobs"]["frontend"]["steps"]]
     assert "npm run api-types -- --check" in runs
-    assert runs.index("npm ci") < runs.index("npm run api-types -- --check") < runs.index("npm test")
+    unit = next(i for i, run in enumerate(runs) if any(
+        line == "npm test" or line.startswith("npm test -- ") for line in run.splitlines()
+    ))
+    assert runs.index("npm ci") < runs.index("npm run api-types -- --check") < unit

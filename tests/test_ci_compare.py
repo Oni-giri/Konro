@@ -23,6 +23,7 @@ MARKER = "private-example-do-not-forward"
 
 def log(name, revision=MERGE):
     lines = [MARKER, "Current runner version: '2.338.2'", f"ci-checkout revision={revision} tree={TREE}"]
+    lines.append("ci-cases sha256=" + hashlib.sha256(name.encode()).hexdigest())
     if name == ci.FRONTEND:
         lines.append("    Tests  \x1b[32m510 passed\x1b[39m (510)")
     else:
@@ -75,7 +76,7 @@ def test_refuse_head_only_outdated_and_retried_evidence(monkeypatch):
 
 @pytest.mark.parametrize("reason", [
     "revision", "head", "digest", "tree", "base", "missing", "no-tests", "failed", "copy", "duplicates",
-    "artifact", "delivery", "cancelled", "timeout", "partial", "reuse", "queued", "skip", "rentals",
+    "artifact", "cases", "no-cases", "double-cases", "delivery", "cancelled", "timeout", "partial", "reuse", "queued", "skip", "rentals",
 ])
 def test_one_missing_result_or_revision_is_enough_to_hold(monkeypatch, reason):
     a = github(monkeypatch)
@@ -99,6 +100,15 @@ def test_one_missing_result_or_revision_is_enough_to_hold(monkeypatch, reason):
         browser.update(ci.observations("webkit", log("webkit") * 2, "passed"))
     elif reason == "artifact":
         browser.update(build="1" * 64)
+    elif reason == "cases":
+        browser.update(cases="1" * 64)
+    elif reason == "no-cases":
+        for record in (a, k):
+            del record["jobs"]["frontend"]["cases"]
+    elif reason == "double-cases":
+        duplicated = log(ci.PYTHON) + "ci-cases sha256=" + "a" * 64 + "\n"
+        assert ci.observations(ci.PYTHON, duplicated, "passed")["cases"] is None
+        k["jobs"][ci.PYTHON].update(ci.observations(ci.PYTHON, duplicated, "passed"))
     elif reason == "delivery":
         a["status_verified"] = False
     elif reason == "cancelled":

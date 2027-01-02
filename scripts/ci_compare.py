@@ -78,6 +78,7 @@ def observations(name: str, log: str, status: str) -> Row:
     return {
         "outcome": outcome(status), "revision": revision, "tree": tree, "failed": failed,
         "passed": int(proof[0]) if proof else None, "skipped": int(proof[1]) if proof else None,
+        "cases": one(r"^ci-cases sha256=([0-9a-f]{64})$", log),
         "build": one(r"^([0-9a-f]{64})  (?:frontend/)?dist/index\.html$", log),
     }
 
@@ -262,6 +263,7 @@ def differences(a: Row, k: Row) -> list[str]:
             job = jobs.get(name, {})
             if (
                 job.get("outcome") != "passed" or not job.get("passed") or job.get("failed") != 0
+                or not sha(job.get("cases"), 64)
                 or job.get("skipped") is None or (name != PYTHON and job["skipped"])
                 or not job.get("revision") or job["revision"] != record.get("revision")
                 or not job.get("tree") or job["tree"] != record.get("tree")
@@ -271,7 +273,7 @@ def differences(a: Row, k: Row) -> list[str]:
                 problems.append(source + " " + name)
     for name in JOBS:
         left, right = (r.get("jobs", {}).get(name, {}) for r in (a, k))
-        if any(left.get(p) != right.get(p) for p in ("passed", "skipped", "build")):
+        if any(left.get(p) != right.get(p) for p in ("passed", "skipped", "cases", "build")):
             problems.append(name + " coverage or build")
     return problems
 
