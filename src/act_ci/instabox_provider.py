@@ -21,7 +21,7 @@ import httpx
 
 from act_ci.overflow import BootFailed, NotProvisioned
 from act_ci.overflow_config import OverflowProfile
-from act_ci.remote_act import ROOT, act_argv, prepare_command
+from act_ci.remote_act import ROOT, act_argv, artifact_argv, prepare_command
 
 _TEMPLATE = "agent-browser"
 _BUNDLE = "/data/home/.konro.tar.gz"
@@ -494,6 +494,9 @@ class InstaBoxMachine:
             ["sh", "-ec", prepare_command(_BUNDLE, act_archive=archive)],
             timeout=_PREPARE_TIMEOUT_SECONDS,
         )
+
+    async def artifact(self, name: str, limit: int, index: int) -> str:
+        return await self._exec(artifact_argv(name, limit, index))
 
     async def execute(self, argv: list[str]) -> AsyncGenerator[bytes | int, None]:
         if self._docker_gid is not None and "--container-daemon-socket" in argv:

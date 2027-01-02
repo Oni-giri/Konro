@@ -39,7 +39,9 @@ from act_ci.artifacts import (
 )
 from act_ci.cache_proxy import ARTIFACTS as ARTIFACT_PROXY
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
-from act_ci import github_store, group_plan, group_store, overflow, overflow_budget, overflow_config
+from act_ci import (
+    github_store, graph_artifacts, graph_store, group_graph, group_plan, group_store, overflow, overflow_budget, overflow_config,
+)
 from act_ci.workflow_yaml import WorkflowRefused
 from act_ci.git_refs import is_branch_head
 from act_ci.cache_proxy import read_address as read_cache_proxy_address
@@ -1727,12 +1729,29 @@ class RunnerWorker:
                 plan = await asyncio.to_thread(
                     group_plan.checkout_plan, workspace_dir, workflow_arg,
                     run_row.get("event_name") or "push", branch,
+                    dependencies=graph_store.enabled(self.db, run_row),
                 )
                 if execution:
-                    await asyncio.to_thread(
-                        group_plan.prepare_group, workspace_dir, workflow_arg, plan,
-                        execution.group, execution.digest,
-                    )
+                    if plan.graph:
+                        context = graph_store.context(self.db, run_row)
+                        await asyncio.to_thread(
+                            group_graph.project, workspace_dir, workflow_arg, plan,
+                            execution.group, execution.digest, context,
+                        )
+                        run_row["_capture"] = group_graph.Capture(context.node)
+                        if (context.node.downloads or context.node.uploads) and not self.artifacts.enabled:
+                            raise WorkflowRefused("Artifact retention is disabled.")
+                        if context.node.downloads:
+                            expected = {group_graph.artifact_name(n, execution.group) for n in context.node.downloads}
+                            await asyncio.to_thread(graph_artifacts.stage, self.artifacts, run_id, run_tmp_dir, expected)
+                        run_row["_uploads"] = [
+                            group_graph.artifact_name(name, execution.group) for name in context.node.uploads
+                        ]
+                    else:
+                        await asyncio.to_thread(
+                            group_plan.prepare_group, workspace_dir, workflow_arg, plan,
+                            execution.group, execution.digest,
+                        )
                     run_row["_evidence"] = group_plan.Evidence(execution.group)
 
             if not (self.settings.allow_dind_jobs and repo_row.get("allow_dind")):
@@ -1749,6 +1768,8 @@ class RunnerWorker:
                     raise _WorkflowRefused(str(exc)) from None
 
             if should_plan:
+                if any(node.uploads or node.downloads for node in plan.graph) and not self.artifacts.enabled:
+                    raise WorkflowRefused("Enable artifact retention before distributing jobs that exchange files.")
                 if plan.groups or run_row.get("job_filter"):
                     if self._is_cancelled(run_id, slot_state):
                         raise _RunCancelled()
@@ -1761,7 +1782,7 @@ class RunnerWorker:
                     planned = True
                     self._append_system_step(
                         run_id, step_id="groups", step_name="Plan test groups",
-                        status="passed", exit_code=0, text=f"Planned {count} isolated groups at {commit_sha}.\n",
+                        status="passed", exit_code=0, text=f"Queued {count} ready groups at {commit_sha}.\n",
                     )
                     raise _GroupsPlanned()
                 self._append_system_step(
@@ -1920,8 +1941,32 @@ class RunnerWorker:
             if not slot.remote and self._is_cancelled(run_id, slot_state):
                 raise _RunCancelled()
 
+            if execution:
+                if self._is_cancelled(run_id, slot_state):
+                    raise _RunCancelled()
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise _RunTimedOut()
             if execution and act_rc == 0 and not run_row["_evidence"].passed():
                 raise WorkflowRefused("Missing or inconsistent evidence for the selected test group.")
+            if capture := run_row.get("_capture"):
+                if not cgroup_oom_killed and act_rc == 0:
+                    values = capture.finish()
+                    files = await asyncio.to_thread(
+                        graph_artifacts.verify_uploads, run_tmp_dir, run_row["_uploads"], self.artifacts.run_max_bytes,
+                    )
+                    if values or files:
+                        try:
+                            graph_store.record_outputs(self.db, run_row, values, files, remote=slot.remote)
+                            if files:
+                                (run_tmp_dir / "checked").rename(run_tmp_dir / "artifacts")
+                        except WorkflowRefused:
+                            if self._is_cancelled(run_id, slot_state):
+                                raise _RunCancelled() from None
+                            if asyncio.get_running_loop().time() >= deadline:
+                                raise _RunTimedOut() from None
+                            raise
+                elif not cgroup_oom_killed and act_rc == 1 and run_row["_evidence"].failed():
+                    graph_store.record_failure(self.db, run_id)
             if cgroup_oom_killed:
                 final_status = "failed"
                 final_exit_code = 137
@@ -2835,11 +2880,11 @@ class RunnerWorker:
         runtime_url: str | None = None
         if enable_art and target_slot.remote:
             # One machine per run. Jobs can exchange files through the
-            # machine's loopback interface, but none are copied to Konro.
+            # machine's loopback interface. Only declared graph outputs return.
             artifact_dir = overflow.ROOT / "artifacts"
             artifact_addr = "127.0.0.1"
         elif enable_art:
-            artifact_dir = run_tmp_dir / "artifacts"
+            artifact_dir = run_tmp_dir / ("graph" if "_capture" in run_row else "artifacts")
             artifact_dir.mkdir(parents=True, exist_ok=True)
             artifact_addr = self._detect_local_container_ip() if allow_dind else None
             if target_state.artifact_url:
@@ -2942,6 +2987,8 @@ class RunnerWorker:
                     if parsed is not None:
                         if evidence:
                             evidence.observe(parsed)
+                            if (capture := run_row.get("_capture")) and capture.observe(parsed, masker.mask):
+                                continue
                         mapped = map_act_json_event(parsed)
                         if mapped["append_text"] or mapped["status"]:
                             job_name_m = masker.mask(mapped["job_name"])
@@ -3041,10 +3088,14 @@ class RunnerWorker:
             remaining_time()
             bundle = run_tmp_dir / "bundle.tar.gz"
             stop_packing = threading.Event()
+            staged = {}
+            if "_capture" in run_row and run_row["_capture"].node.downloads:
+                staged["inputs"] = run_tmp_dir / "graph"
             packing = asyncio.create_task(
                 asyncio.to_thread(
                     overflow.pack, bundle, self.settings.act_binary, workspace_dir,
                     secret_file, event_path, stop=stop_packing,
+                    **staged,
                 )
             )
             try:
@@ -3077,6 +3128,7 @@ class RunnerWorker:
                     and latest["updated_at"] == repo_row["updated_at"]
                     and latest["name"] == repo_row["name"]
                     and latest["allow_overflow"]
+                    and ("_capture" not in run_row or self.settings.overflow is not None)
                     and (not evidence or group_store.before_execution(
                         self.db, run_id, remote=True, starting=False
                     ))
@@ -3099,8 +3151,11 @@ class RunnerWorker:
                     step_name="Overflow machine",
                     status="passed",
                     exit_code=0,
-                    text="Using a temporary machine. Dependency cache and artifact "
-                    "retention are unavailable for this run.\n",
+                    text=(
+                        "Using a temporary machine. Only declared workflow artifacts can be returned.\n"
+                        if "_capture" in run_row else
+                        "Using a temporary machine. Dependency cache and artifact retention are unavailable for this run.\n"
+                    ),
                 )
                 await _stream_stdout(output)
                 # A cancel arriving after this point must not discard the
@@ -3119,6 +3174,11 @@ class RunnerWorker:
                         text="Konro could not save part of the run log locally.\n",
                     )
 
+            async def collect(machine: overflow.Machine, authorized: Callable[[], bool]) -> None:
+                await graph_artifacts.pull(
+                    machine, run_tmp_dir, run_row["_uploads"], self.artifacts.run_max_bytes, authorized,
+                )
+
             remaining_time()
             job = asyncio.create_task(
                 self.pool.run(
@@ -3129,6 +3189,7 @@ class RunnerWorker:
                     consume,
                     can_upload,
                     on_remote_start,
+                    collect=collect if run_row.get("_uploads") else None,
                     profile_id=run_row.get("overflow_profile_id"),
                     config=lambda: self.settings.overflow,
                     timeout_seconds=run_row.get("overflow_timeout_seconds"),
@@ -3144,6 +3205,12 @@ class RunnerWorker:
                 if interrupted:
                     raise interrupted
                 return result
+            except TimeoutError:
+                remaining_time(polling=True)
+                raise overflow.RemoteFailure("The remote artifact request timed out.") from None
+            except overflow.RemoteFailure:
+                remaining_time(polling=True)
+                raise
             except overflow.LocalOnly:
                 # Setup can finish between two polls, including during cancellation.
                 remaining_time(polling=True)

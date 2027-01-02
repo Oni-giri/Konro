@@ -613,9 +613,17 @@ def test_limits_group_preview_and_opt_in(repo_app: LiveApp, open_page: Any) -> N
     _no_sideways_scroll(page)
     card.get_by_label("Group workflow").fill(PATH)
     assert card.get_by_label("Rental starts per run").input_value() == "0"
+    from tests.test_group_graph import WORKFLOW as GRAPH
+    linked = card.get_by_label("Schedule dependent jobs and share declared artifacts")
+    assert not linked.is_checked()
+    linked.check()
+    card.get_by_label("Workflow YAML").fill(GRAPH)
+    card.get_by_role("button", name="Preview groups").click()
+    card.get_by_text("tests groups come from the splitter").wait_for()
+    card.get_by_text("summary waits for build, tests").wait_for()
     card.get_by_label("Maximum active groups").fill("3")
     card.get_by_role("button", name="Save group limits").click()
-    card.get_by_text("3 active · 0 rental starts per run", exact=False).wait_for()
+    card.get_by_text("3 active · 0 rental starts per run · Dependencies enabled", exact=False).wait_for()
     _no_sideways_scroll(page)
     assert _axe(page) == []
     card.get_by_label("Maximum active groups").fill("0")

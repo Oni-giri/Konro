@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from act_ci import github_merge, group_store, installation, overflow_budget, overflow_config
+from act_ci import github_merge, graph_store, group_store, installation, overflow_budget, overflow_config
 from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
 
 logger = logging.getLogger("act_ci.db")
@@ -1117,6 +1117,7 @@ class Database:
                         conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES (27, ?)", (now,))
                 github_merge.migrate(conn, now)
                 group_store.migrate(conn, now)
+                graph_store.migrate(conn, now)
             finally:
                 conn.close()
 

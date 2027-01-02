@@ -98,6 +98,10 @@ def status_for_run(run: dict[str, Any]) -> tuple[str, str]:
         return "pending", "Running in Konro"
     if status == "passed":
         return "success", "Passed in Konro"
+    if status == "blocked":
+        return "failure", "A prerequisite failed in Konro"
+    if status == "skipped":
+        return "success", "Skipped by job condition"
     if status == "failed":
         code = run.get("exit_code")
         suffix = f" (exit code {code})" if isinstance(code, int) and code > 0 else ""
@@ -899,7 +903,7 @@ class GitHubIntegration:
                         job_maskers[repo_id] = self.service.build_masker_for_repo(repo)
                     job_masker = job_maskers[repo_id]
                     source = run["reused_from_run_id"] or run["id"]
-                    group_states = group_store.job_states(self.db, source)
+                    group_states = group_store.job_states(self.db, source, github=True)
                     if group_states or run.get("group_retry"):
                         if not group_states:
                             group_states = {run["job_filter"]: run["status"]}

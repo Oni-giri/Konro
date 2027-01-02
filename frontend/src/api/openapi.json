@@ -5005,6 +5005,20 @@
       },
       "AdminRun": {
         "properties": {
+          "dependency_jobs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DependencyJobView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dependency Jobs"
+          },
           "groups": {
             "anyOf": [
               {
@@ -6511,6 +6525,44 @@
         ],
         "title": "DependencyCache"
       },
+      "DependencyJobView": {
+        "properties": {
+          "job": {
+            "type": "string",
+            "title": "Job"
+          },
+          "needs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Needs"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job",
+          "needs",
+          "state",
+          "reason"
+        ],
+        "title": "DependencyJobView"
+      },
       "FailedStepView": {
         "properties": {
           "job_id": {
@@ -6705,6 +6757,11 @@
       },
       "GroupPolicy": {
         "properties": {
+          "dependencies": {
+            "type": "boolean",
+            "title": "Dependencies",
+            "default": false
+          },
           "workflow_path": {
             "type": "string",
             "maxLength": 256,
@@ -6735,6 +6792,23 @@
       },
       "GroupPreview": {
         "properties": {
+          "dependencies": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Dependencies"
+          },
+          "dynamic_jobs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Dynamic Jobs"
+          },
           "groups": {
             "items": {
               "$ref": "#/components/schemas/PreviewGroup"
@@ -6756,6 +6830,11 @@
       },
       "GroupPreviewInput": {
         "properties": {
+          "dependencies": {
+            "type": "boolean",
+            "title": "Dependencies",
+            "default": false
+          },
           "workflow": {
             "type": "string",
             "maxLength": 524288,
@@ -6941,6 +7020,13 @@
       },
       "PreviewGroup": {
         "properties": {
+          "matrix": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Matrix"
+          },
           "job": {
             "type": "string",
             "title": "Job"
@@ -7897,6 +7983,13 @@
       },
       "RunGroupView": {
         "properties": {
+          "matrix": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Matrix"
+          },
           "position": {
             "type": "integer",
             "title": "Position"

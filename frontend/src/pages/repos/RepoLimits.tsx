@@ -387,6 +387,7 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
   const [path, setPath] = useState("");
   const [parallel, setParallel] = useState("2");
   const [rentals, setRentals] = useState("0");
+  const [dependencies, setDependencies] = useState(false);
   const [branch, setBranch] = useState("main");
   const [event, setEvent] = useState("push");
   const [source, setSource] = useState("");
@@ -403,7 +404,7 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
     }
     setProblem("");
     save.run(
-      { workflow_path: path.trim(), parallel: Number(parallel), rentals: Number(rentals) },
+      { workflow_path: path.trim(), parallel: Number(parallel), rentals: Number(rentals), dependencies },
       { onSuccess: () => toast.success(Number(parallel) ? "Group limits saved" : "Parallel groups disabled") },
     );
   }
@@ -422,11 +423,14 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
           <div className="act-rp-row" key={p.workflow_path}>
             <span className="act-rp-row-text">
               <span className="om-mono">{p.workflow_path}</span> · {p.parallel} active · {p.rentals} rental starts per run
+              {p.dependencies ? " · Dependencies enabled" : ""}
             </span>
             <ActionButton type="button" off={save.pending} onClick={() => {
               setPath(p.workflow_path);
               setParallel(String(p.parallel));
               setRentals(String(p.rentals));
+              setDependencies(!!p.dependencies);
+              setResult([]);
             }}>Edit limits</ActionButton>
           </div>
         ))}
@@ -435,7 +439,7 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
             <label className="act-rp-stack">
               <span className="om-label">Group workflow</span>
               <input className="om-fld om-mono" required maxLength={256} placeholder=".github/workflows/tests.yml"
-                value={path} onChange={(e) => { setPath(e.target.value); setRentals("0"); }} />
+                value={path} onChange={(e) => { setPath(e.target.value); setRentals("0"); setDependencies(false); setResult([]); }} />
             </label>
             <label className="act-rp-stack">
               <span className="om-label">Maximum active groups</span>
@@ -448,6 +452,15 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
                 value={rentals} onChange={(e) => setRentals(e.target.value)} />
             </label>
           </div>
+          <label className="act-rp-check">
+            <input type="checkbox" checked={dependencies}
+              onChange={(e) => { setDependencies(e.target.checked); setResult([]); }} />
+            <span>Schedule dependent jobs and share declared artifacts</span>
+          </label>
+          <span className="om-hint">
+            With dependencies enabled, the runner can pass outputs and files between jobs, including eligible remote
+            groups. File transfers require artifact retention. This option also applies to the preview.
+          </span>
           <span className="om-hint">
             Zero rental starts keeps groups local. Setting active groups to zero disables splitting and stops unfinished groups.
           </span>
@@ -467,10 +480,16 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
               setResult(["Enter workflow YAML and a branch."]);
               return;
             }
-            preview.run({ workflow: source, branch, event }, {
-              onSuccess: (plan) => setResult(plan.reason ? [plan.reason] : plan.groups.map((g) =>
-                `${g.job}${g.axis ? ` · ${g.axis} = ${g.value}` : ""} · ${g.index + 1} of ${g.total}`,
-              )),
+            preview.run({ workflow: source, branch, event, dependencies }, {
+              onSuccess: (plan) => setResult(plan.reason ? [plan.reason] : [
+                ...Object.entries(plan.dependencies ?? {}).filter(([, needs]) => needs.length > 0)
+                  .map(([job, needs]) => `${job} waits for ${needs.join(", ")}`),
+                ...(plan.dynamic_jobs ?? []).map((job) => `${job} groups come from the splitter`),
+                ...plan.groups.map((g) => [
+                  g.job, ...Object.entries(g.matrix ?? {}).map(([axis, value]) => `${axis} = ${value}`),
+                  `${g.index + 1} of ${g.total}`,
+                ].join(" · ")),
+              ]),
             });
           }}>
             <p className="om-hint">Only the YAML is checked here. Konro verifies the checkout and runner settings before starting.</p>

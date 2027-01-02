@@ -19,7 +19,7 @@ _UNSET: Any = object()
 from act_ci.artifact_reports import iter_artifact_reports
 from act_ci.artifacts import ArtifactStore, KeptFile
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
-from act_ci import github_store, group_store, overflow_budget, rerun_failed
+from act_ci import github_store, graph_store, group_store, overflow_budget, rerun_failed
 from act_ci.git_refs import unsafe_ref_reason
 from act_ci.failed_tests import RunFailuresResponse, build_run_failures
 from act_ci.failures_cache import RunFailuresCache
@@ -1830,10 +1830,12 @@ class CiService:
                     "tested_sha": pr["merge_sha"] or pr["head_sha"],
                 }
         groups = None
+        dependency_jobs = None
         if not redact_private and pr_rows is None:
+            dependency_jobs = graph_store.public_jobs(self.db, row["id"], masker.mask) or None
             groups = group_store.public_groups(self.db, row["id"], masker.mask) or None
         return RunPublicView(
-            groups=groups,
+            dependency_jobs=dependency_jobs, groups=groups,
             pull_request=revision,
             id=row["id"],
             repo=row["repo_name"],
