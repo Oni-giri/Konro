@@ -9,7 +9,7 @@ import { endFirstLoad } from "./lib/api";
 import { loadFirstPage } from "./lib/boot";
 import { reloadOnNewBuild } from "./lib/buildWatch";
 import { LinkProvider } from "./lib/links";
-import { AppRoutesProvider } from "./lib/nav";
+import { AppRoutesProvider, LiveRouter } from "./lib/nav";
 import { createPrefetcher } from "./lib/prefetch";
 import { createQueryClient } from "./lib/queryClient";
 // The shell's styles. Omakase's stylesheet is the server's copy, linked from index.html.
@@ -41,7 +41,9 @@ function render() {
       <QueryClientProvider client={queryClient}>
         <LinkProvider component={RouterLink}>
           <AppRoutesProvider routes={routes}>
-            <RouterProvider router={router} />
+            <LiveRouter value={router}>
+              <RouterProvider router={router} />
+            </LiveRouter>
             {/* Beside the router, outside every route and lazy boundary (components/NewToken.tsx). */}
             <NewTokenElsewhere />
           </AppRoutesProvider>
