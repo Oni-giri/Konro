@@ -266,7 +266,6 @@ KEPT = {
         "containing `yakitori-act-ci` (or open it directly once synced)",  # the Umbrel app id
         "the store lists the app as **Act-CI** and it runs Act-CI 0.4.1, with the older admin pages under the "
         "old name.",  # the store's app until a Konro release reaches it
-        "The published image still runs **Act-CI 0.4.1**, the previous release:",  # the VPS Compose pin
         "Konro was called Act-CI until 0.4.1, and existing installations keep their names (the `act-ci` "
         "Compose project, `ACT_CI_*` settings, `actci_` tokens): see [Upgrade from Act-CI]"
         "(docs/vps.md#upgrade-from-act-ci).",  # the rename (ACT-55)

@@ -24,13 +24,13 @@ Konro was called Act-CI until 0.4.1. There are two ways to run it:
 
 | | Built from source | Published image |
 | --- | --- | --- |
-| What runs | Konro, as of the commit you checked out | **Act-CI 0.4.1** for now, the previous release: older admin pages under the old name, with the same data and settings. A Konro image isn't published yet. |
+| What runs | Konro, as of the commit you checked out | [Konro 0.5.0](https://github.com/Oni-giri/Konro/releases/tag/v0.5.0), pinned by digest |
 | How to install | [Install from source](#install-from-source) (recommended) | [Install with the published image](#install-with-the-published-image) |
 | Folder | `~/konro-src`, your clone of the repository (or wherever you cloned it) | `~/konro` (an existing installation keeps its own, such as `~/act-ci`) |
 | Compose command | `docker compose -p act-ci …` | `docker compose -p act-ci -f docker-compose.vps.yml …` |
-| Backup and restore command | `konro` (`act-ci` in a clone on Act-CI 0.4.0 or 0.4.1; older Act-CI has neither command) | `act-ci` (Act-CI 0.4.1 has no `konro` command; Konro accepts both) |
+| Backup and restore command | `konro` (`act-ci` in a clone on Act-CI 0.4.0 or 0.4.1; older Act-CI has neither command) | `konro` or `act-ci` on Konro. Use `act-ci` on Act-CI 0.4.0 or 0.4.1. Older versions have neither command. |
 
-To run Konro today, build from source. Every block of commands in this guide is for one of the two, and says which just above it. Use only your install's commands: a clone of the repository also contains `docker-compose.vps.yml`, so a published-image command run there would switch your server to Act-CI 0.4.1, on the same data.
+Use the commands for the installation you chose. A clone also contains `docker-compose.vps.yml`. Running the published-image commands in it can replace your source build on the same data volume. Back up the database and master key before switching.
 
 Run each command from the install's folder, where its `.env` file is. Both use the Compose project name `act-ci`, which existing installations already have, so keep it. An installation started without `-p` is named after its folder instead (`docker compose ls` lists the names): put that name after `-p` in every command.
 
@@ -80,7 +80,7 @@ Then [open Konro](#allow-remote-access) and [run your first workflow](../README.
 
 ## Install with the published image
 
-This uses the published multi-arch image (`linux/amd64` and `linux/arm64`) with [`docker-compose.vps.yml`](../docker-compose.vps.yml), without building on the server. Its default pin is **Act-CI 0.4.1** until a Konro image is published, so the admin pages are the older ones and say Act-CI, and some labels in these guides aren't there yet. Your data and settings carry over when you move to Konro later.
+This uses the published multi-arch image (`linux/amd64` and `linux/arm64`) with [`docker-compose.vps.yml`](../docker-compose.vps.yml), without building on the server. The default image is **Konro 0.5.0**. Existing users should [prepare for the update](#before-you-update) before changing an image pin.
 
 **Published image:**
 
@@ -109,7 +109,7 @@ This uses the published multi-arch image (`linux/amd64` and `linux/arm64`) with 
    KONRO_ALLOW_DIND_JOBS=0
 
    # Optional: pin a specific release digest (defaults to the version in docker-compose.vps.yml)
-   # KONRO_IMAGE=ghcr.io/oni-giri/act-ci:0.4.1@sha256:d9f5e970e4823a09f1947b7519dfd4c894dd5a649e87d8c0cbb4a52efa622d68
+   # KONRO_IMAGE=ghcr.io/oni-giri/konro:0.5.0@sha256:166a29fc327610348f669358f395195e3da5c1e8544cbaa00682508146f485f6
 
    # Optional: the dependency cache (see docs/storage.md). Needs an image newer than 0.2.1.
    # KONRO_CACHE_MAX_MB=5120
@@ -163,7 +163,7 @@ To publish Konro on another address, such as the server's Tailscale IP or `0.0.0
 
 Change the address and port only with these two settings, not with `ports` in a `docker-compose.override.yml`: Compose adds an override's ports to the file's own `127.0.0.1:8755` instead of replacing them, and Konro learns the address only from `KONRO_LISTEN_HOST`, so it would start on the extra address without asking for a password.
 
-How this works: the app always listens on `0.0.0.0:8080` inside its container. The Compose files publish it at `KONRO_LISTEN_HOST` (then `ACT_CI_LISTEN_HOST`, default `127.0.0.1`) and pass that address to the `web` container as `ACT_CI_PUBLISHED_HOST`, so the pinned pre-Konro image enforces the same safeguard. Konro accepts either `KONRO_PUBLISHED_HOST` or `ACT_CI_PUBLISHED_HOST`.
+How this works: the app always listens on `0.0.0.0:8080` inside its container. The Compose files publish it at `KONRO_LISTEN_HOST` (then `ACT_CI_LISTEN_HOST`, default `127.0.0.1`) and pass that address to the `web` container as `ACT_CI_PUBLISHED_HOST`, so older images enforce the same safeguard if you roll back. Konro accepts either `KONRO_PUBLISHED_HOST` or `ACT_CI_PUBLISHED_HOST`.
 
 ## Back up Konro
 
@@ -362,11 +362,11 @@ Keep the same Compose project name, volume names and mount paths. Leave existing
    git log -1 --oneline
    docker compose -p act-ci ps web
    ```
-   `git switch main` takes the clone back to the main branch after a rollback. `git log` shows the commit you built, and `ps` should show `web` up for only a few seconds, as it was started again from the new build. (`konro --version` can't tell you: it prints 0.4.1 until the first Konro release, like the last Act-CI release.)
+   `git switch main` takes the clone back to the main branch after a rollback. `git log` shows the commit you built, and `ps` should show `web` up for only a few seconds, as it was started again from the new build. A development build can report the same package version as a release. Use the commit to identify the exact source.
 
 If `git pull` stops because you changed a tracked file such as `docker-compose.yml`, move your changes into a `docker-compose.override.yml` next to it (Compose reads it whenever you don't pass `-f`; with `-f docker-compose.multi.yml`, add `-f docker-compose.override.yml` after it), then run `git checkout docker-compose.yml` and the steps again. A changed address or port goes in `.env` instead, as `KONRO_LISTEN_HOST` and `KONRO_LISTEN_PORT` (see [Publish on another address](#publish-on-another-address)).
 
-There's no Konro release tag yet: the tags so far, up to `v0.4.1`, are Act-CI releases, so checking one out goes back to Act-CI. Once Konro releases are tagged, you can update to one with `git fetch --tags && git checkout <tag>` in place of the `git switch` and `git pull` lines.
+To build the 0.5.0 release from source, use `git fetch --tags && git checkout v0.5.0` in place of the `git switch` and `git pull` lines. The `docker-compose.vps.yml` file **in the tag** still pins the previous image because the new digest became available after tagging. Use the file from the published-image instructions for a standalone install.
 
 ### Update the published image
 
@@ -383,7 +383,7 @@ There's no Konro release tag yet: the tags so far, up to `v0.4.1`, are Act-CI re
    curl -fsSLO https://raw.githubusercontent.com/Oni-giri/Konro/main/docker-compose.vps.yml
    ```
    An older Compose file reads only `ACT_CI_IMAGE` and the older setting names, so without this step `KONRO_IMAGE` and new `KONRO_*` settings would be ignored.
-4. **Choose the image.** The new file's default pin is its tested release. But an image pin in `.env` wins over it, and earlier versions of these steps told you to set one: `grep -n '_IMAGE=' .env` finds `ACT_CI_IMAGE` or `KONRO_IMAGE`. Delete both lines to use the new file's release, or set `KONRO_IMAGE` to the verified digest reference you want from [GitHub Releases](https://github.com/Oni-giri/Konro/releases) and delete `ACT_CI_IMAGE`. Future release images use `ghcr.io/oni-giri/konro`, with the same build published at `ghcr.io/oni-giri/act-ci`. Keep the old pin until the new digest exists in the registry.
+4. **Choose the image.** The new file's default pin is its tested release. But an image pin in `.env` wins over it, and earlier versions of these steps told you to set one: `grep -n '_IMAGE=' .env` finds `ACT_CI_IMAGE` or `KONRO_IMAGE`. Delete both lines to use the new file's release, or set `KONRO_IMAGE` to the verified digest reference you want from [GitHub Releases](https://github.com/Oni-giri/Konro/releases) and delete `ACT_CI_IMAGE`. Konro 0.5.0 is published at `ghcr.io/oni-giri/konro` and `ghcr.io/oni-giri/act-ci` with the same image digest. Retain the old pin for rollback.
 5. **Pull the new image and start the same services**, including any cache and artifact profiles already enabled in `.env`:
    ```bash
    docker compose -p act-ci -f docker-compose.vps.yml pull
@@ -466,7 +466,7 @@ Konro was called Act-CI until 0.4.1. An existing installation keeps its names: t
      curl -fsS http://127.0.0.1:8755/healthz
      ```
 
-   **Rollback discards runs and settings changed after the backup.** Konro migrates even a 0.4.1 database (schema 22). Keep the upgraded database separately before restoring, together with the version and key it uses. Never start the older server against the upgraded database.
+   **Rollback discards runs and settings changed after the backup.** The previous standalone release used `ghcr.io/oni-giri/act-ci:0.4.1@sha256:d9f5e970e4823a09f1947b7519dfd4c894dd5a649e87d8c0cbb4a52efa622d68`. Konro migrates even a 0.4.1 database (schema 22). Keep the upgraded database separately before restoring, together with the version and key it uses. Never start the older server against the upgraded database.
 
 ## Roll back an update
 

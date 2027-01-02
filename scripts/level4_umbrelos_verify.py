@@ -176,11 +176,14 @@ def verify_running_web_image(
 
 
 def run_cmd(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    # A stuck RPC must not hold the release for six hours. Both argv and
+    # output can contain the temporary token used in the auth checks.
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Umbrel verification command timed out after 180 seconds.") from None
     if check and res.returncode != 0:
-        raise RuntimeError(
-            f"Command failed ({res.returncode}): {' '.join(cmd)}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-        )
+        raise RuntimeError(f"Umbrel verification command failed with exit code {res.returncode}.")
     return res
 
 
@@ -504,7 +507,7 @@ def main(argv: list[str] | None = None) -> None:
         ]
     )
     m = re.search(r"MINTED_TOKEN=(actci_[A-Za-z0-9_-]+)", mint_res.stdout)
-    assert m is not None, f"Failed to mint token: {mint_res.stdout}"
+    assert m is not None, "Failed to mint a test token."
     token = m.group(1)
     auth_hdrs = {
         "Authorization": f"Bearer {token}",
