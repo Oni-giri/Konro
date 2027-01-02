@@ -2414,7 +2414,17 @@ class CiService:
                 run_id=run_id,
             )
             raise
+        def link_original(conn: sqlite3.Connection, run: dict[str, Any]) -> None:
+            # A full rerun is distinct from a failed-job retry. Preserve its
+            # original PR event and selection checks without marking it partial.
+            if pr_commit is not None:
+                conn.execute(
+                    "UPDATE runs SET pr_origin_run_id = ? WHERE id = ?",
+                    (pr_commit["run_id"], run["id"]),
+                )
+
         new_row, _ = self.db.create_run_and_cancel_outdated(
+            in_transaction=link_original,
             repo_id=repo_row["id"],
             repo_name=repo_row["name"],
             requested_ref=row["commit_sha"] or row["requested_ref"],

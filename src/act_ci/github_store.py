@@ -388,7 +388,9 @@ def get_pr_commit(db: Database, commit_id: int) -> dict[str, Any] | None:
 def pr_commit_for_run(db: Database, run_id: str) -> dict[str, Any] | None:
     with db.connection() as conn:
         row = conn.execute(
-            "SELECT * FROM github_pr_commits WHERE run_id = ?", (run_id,)
+            """SELECT * FROM github_pr_commits
+               WHERE run_id = COALESCE((SELECT pr_origin_run_id FROM runs WHERE id = ?), ?)""",
+            (run_id, run_id),
         ).fetchone()
     return dict(row) if row else None
 
@@ -524,7 +526,7 @@ def list_status_candidates(db: Database, limit: int = 100) -> list[dict[str, Any
             SELECT {_STATUS_COLUMNS}, r.rowid AS _rowid
             FROM github_repo_settings s
             JOIN runs r ON r.repo_id = s.repo_id AND r.created_at >= ?
-            LEFT JOIN github_pr_commits p ON p.run_id = r.id
+            LEFT JOIN github_pr_commits p ON p.run_id = COALESCE(r.pr_origin_run_id, r.id)
             LEFT JOIN github_commit_statuses cs ON cs.run_id = r.id
             WHERE r.status NOT IN ('queued', 'running') AND {_STATUS_FILTER}
             ORDER BY r.created_at ASC, r.rowid ASC
@@ -537,7 +539,7 @@ def list_status_candidates(db: Database, limit: int = 100) -> list[dict[str, Any
             SELECT {_STATUS_COLUMNS}, r.rowid AS _rowid
             FROM runs r
             JOIN github_repo_settings s ON s.repo_id = r.repo_id
-            LEFT JOIN github_pr_commits p ON p.run_id = r.id
+            LEFT JOIN github_pr_commits p ON p.run_id = COALESCE(r.pr_origin_run_id, r.id)
             LEFT JOIN github_commit_statuses cs ON cs.run_id = r.id
             WHERE (r.status IN ('queued', 'running') OR
                    (r.finished_at >= ? AND r.id IN (

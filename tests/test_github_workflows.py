@@ -73,6 +73,14 @@ def test_bad_entry_is_not_a_fallback(value):
         clean_selection(value)
 
 
+def test_multiline_branch_glob_cannot_silently_match(tmp_path):
+    init_local_git_fixture(tmp_path, {
+        TESTS: "on: {push: {branches: [\"main\\n\"]}}\njobs: {unit: {runs-on: linux}}"
+    })
+    with pytest.raises(SelectionRefused):
+        selected_documents(tmp_path, TESTS, "push", "main")
+
+
 def test_require_matching_event_and_branch_and_local_calls(tmp_path):
     init_local_git_fixture(tmp_path, workflows(tmp_path / "output"))
     assert set(selected_documents(tmp_path, TESTS, "push", "main")) == {TESTS, FRONT}
@@ -134,6 +142,11 @@ def test_pr_selection_limits_dedup_fork_approval_and_audit(tmp_path, fork):
     gh.set_repo_options_admin(repo["id"], pr_workflow="")
     assert db.get_run(run["id"])["workflow_path"] == SUB
     assert store.get_repo_settings(db, repo["id"])["push_workflow"] == TESTS
+    if not fork:
+        db.finish_run(run["id"], status="failed", exit_code=1)
+        retry = service.run_again(ADMIN_PRINCIPAL, run["id"])
+        assert db.get_run(retry.id)["workflow_path"] == SUB
+        assert store.pr_commit_for_run(db, retry.id)["head_sha"] == head.head_sha
 
 
 def test_push_snapshot_limits_audit_and_rerun(tmp_path):
@@ -215,3 +228,32 @@ def test_pinned_act_plans_and_executes_only_tests(tmp_path, event):
     assert "publish-multiarch" not in plan and "release-guard" not in plan
     call(args)
     assert sorted(markers.read_text().splitlines()) == ["browser", "unit"]
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+async def test_selected_entry_is_checked_again_during_full_rerun(tmp_path, monkeypatch, event):
+    """The settings have changed since queueing. The pinned checkout still lacks the file."""
+    source = tmp_path / "source"
+    commit = init_local_git_fixture(source)
+    app = _app(tmp_path, act_binary="/bin/true")
+    worker, gh, db = app.state.worker, app.state.github, app.state.db
+    repo = db.get_repo_by_name("app")
+    gh.set_repo_options_admin(repo["id"], pr_workflow=SUB, push_workflow=SUB, pr_auto_run=True)
+    if event == "push":
+        assert gh.handle_webhook_event("push", "id", _push(commit=commit))["result"] == "ok"
+    else:
+        assert gh.record_pr_head(repo, pull_request_head(pull(1, commit)), source="poll") == "started"
+    run, = db.list_runs()
+    db.finish_run(run["id"], status="failed", exit_code=1)
+    gh.set_repo_options_admin(repo["id"], push_workflow="", pr_workflow="")
+    again = app.state.service.run_again(ADMIN_PRINCIPAL, run["id"])
+    clone = worker._clone_and_checkout
+
+    async def local(**kwargs):
+        kwargs["git_url"] = str(source)
+        return await clone(**kwargs)
+
+    monkeypatch.setattr(worker, "_clone_and_checkout", local)
+    await worker.execute_claimed_run(worker._claim_next(["slot-0"]))
+    row = db.get_run(again.id)
+    assert row["status"] == "failed" and SUB in row["error_message"], row["error_message"]

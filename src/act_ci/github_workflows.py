@@ -71,7 +71,7 @@ def _check_options(root: Path) -> None:
 def _branch_matches(branch: str, pattern: str) -> bool:
     # Linear-space glob matching. A single star cannot cross a slash.
     # Reject syntax we do not implement instead of widening the branch filter.
-    if not pattern or len(pattern) > 256 or re.search(r"[\[\\?+!\]{}]", pattern):
+    if not pattern or len(pattern) > 256 or not pattern.isprintable() or re.search(r"[\[\\?+!\]{}]", pattern):
         raise SelectionRefused("Use exact branch names or * and ** in the selected workflow.")
     matches = [True] + [False] * len(branch)
     for token in re.findall(r"\*\*|.", pattern):

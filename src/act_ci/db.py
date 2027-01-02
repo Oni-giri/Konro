@@ -128,7 +128,8 @@ CREATE TABLE IF NOT EXISTS runs (
     push_branch TEXT NOT NULL DEFAULT '',
     push_default_branch TEXT NOT NULL DEFAULT '',
     job_statuses_done INTEGER NOT NULL DEFAULT 0,
-    joined_schedule_id INTEGER
+    joined_schedule_id INTEGER,
+    pr_origin_run_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at ASC);
@@ -327,10 +328,10 @@ CREATE TABLE IF NOT EXISTS github_repo_settings (
     updated_at TEXT NOT NULL,
     push_auto_run INTEGER NOT NULL DEFAULT 0 CHECK (push_auto_run IN (0, 1)),
     push_branches TEXT NOT NULL DEFAULT '',
-    pr_workflow TEXT NOT NULL DEFAULT '',
-    push_workflow TEXT NOT NULL DEFAULT '',
     post_job_statuses INTEGER NOT NULL DEFAULT 0 CHECK (post_job_statuses IN (0, 1)),
-    job_statuses_since TEXT
+    job_statuses_since TEXT,
+    pr_workflow TEXT NOT NULL DEFAULT '',
+    push_workflow TEXT NOT NULL DEFAULT ''
 );
 
 -- One row per PR head commit Act-CI has seen. The UNIQUE key makes each commit start once.
@@ -1111,6 +1112,8 @@ class Database:
                                     f"ALTER TABLE github_repo_settings ADD COLUMN {name} "
                                     "TEXT NOT NULL DEFAULT ''"
                                 )
+                        if "pr_origin_run_id" not in {r[1] for r in conn.execute("PRAGMA table_info(runs)")}:
+                            conn.execute("ALTER TABLE runs ADD COLUMN pr_origin_run_id TEXT")
                         conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES (27, ?)", (now,))
             finally:
                 conn.close()
