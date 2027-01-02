@@ -29,7 +29,8 @@
    - **Allow runs on rented machines.** Optional, off by default. Allows eligible queued runs to use configured [rented machines](queue.md#rented-machines) when the server and profile allowlists also permit this repository.
    - **Allow Docker inside workflow jobs (risky):** shown only when the server allows it with [`KONRO_ALLOW_DIND_JOBS`](configuration.md#environment-variables).
 3. Click **Save repository**.
-   - Clone credentials and workflow secrets are encrypted at rest with Fernet (`AES-128-CBC` + `HMAC-SHA256`), never returned by any API or UI response, and automatically masked (`***`) in run logs.
+   - Locally saved clone credentials and workflow secrets are encrypted at rest with Fernet (`AES-128-CBC` + `HMAC-SHA256`), never returned by any API or UI response, and automatically masked (`***`) in run logs.
+   - With [Infisical configured](infisical.md#bind-git-and-workflow-credentials), choose **Infisical bindings** to assign an authorized alias to a Git connection or a workflow secret. Change its branch restriction or remove the binding there. Ordinary repository edits apply to local secrets only.
 4. Click **Run HEAD** next to the repository to queue a run of `HEAD` at once, or use **Run workflow** on the **Runs** page to choose a branch, tag, commit SHA, workflow file or job.
 
 To change a repository, click **Edit** next to it, then **Save changes**. **Limits** and **Schedules** next to it open its [RAM and CPU limits](queue.md#ram-and-cpu-limits) and [schedules](queue.md#scheduled-runs). To remove it, press and hold **Hold to remove**.

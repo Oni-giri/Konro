@@ -390,3 +390,34 @@
 .act-rp-error-cell .act-field-error {
   display: block;
 }
+
+.act-rp-bindings {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.act-rp-bindings .om-panel {
+  padding: 12px 14px;
+}
+
+.act-rp-bindings .act-rp-row {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.act-rp-bindings .act-rp-row-text {
+  flex: 1 1 220px;
+}
+
+.act-rp-bindings select {
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+.act-rp-bindings .act-rp-check {
+  align-items: flex-start;
+}
+
+.act-rp-bindings .om-chk {
+  flex-shrink: 0;
+}

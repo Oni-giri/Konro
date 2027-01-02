@@ -1289,3 +1289,130 @@ describe("the server's answers about a repository's fields", () => {
     expect(repoServerProblem(new Error("x"))).toBeNull();
   });
 });
+
+describe("Infisical bindings", () => {
+  const base = {
+    kind: "workflow" as const, repo_id: 7, name: "DEPLOY", credential_type: "" as const,
+    alias: "", local: true, options: ["deploy", "rotated"], default_branch_only: true, updated_at: REPO.updated_at,
+  };
+  it("only sends the selected destination after confirming local replacement and only checks a saved alias", async () => {
+    let saved = base;
+    server((url, init) => {
+      if (url.endsWith("/repos")) return json(repos({ bindings: [saved] }));
+      if (url.endsWith("/credential-bindings/check")) return json({ verified: true });
+      if (url.endsWith("/credential-bindings") && init.method === "PUT") {
+        saved = { ...base, alias: "deploy", local: false, updated_at: "new" };
+        return json(repos({ bindings: [saved] }));
+      }
+    });
+    const { view } = await render("/repos?edit=7");
+    expect(view.textContent).toContain("Encrypted locally");
+    expect(view.textContent).not.toContain("Check saved alias");
+    await type(byLabel<HTMLSelectElement>(view, "Credential source"), "alias/deploy");
+    expect(isOff(button(view, "Save binding"))).toBe(true);
+    await click(button(view, "Save binding"));
+    expect(sent("PUT", "/credential-bindings")).toHaveLength(0);
+    await click(byLabel(view, "Replace the saved local value"));
+    await click(button(view, "Save binding"));
+    expect(sent("PUT", "/credential-bindings")[0]!.body).toEqual({
+      repo_id: 7, kind: "workflow", credential_type: "", name: "DEPLOY", alias: "deploy",
+      updated_at: REPO.updated_at, current_alias: "", default_branch_only: true, replace_local: true,
+    });
+    expect(view.textContent).toContain("Unverified");
+    expect(view.textContent).toContain("Managed in Infisical bindings");
+    expect(view.querySelector(".act-rp-marks")?.textContent).not.toContain("DEPLOY");
+    await type(byLabel<HTMLSelectElement>(view, "Credential source"), "alias/rotated");
+    await click(button(view, "Check saved alias"));
+    expect(sent("POST", "/credential-bindings/check")[0]!.body).toEqual({
+      repo_id: 7, kind: "workflow", credential_type: "", name: "DEPLOY", updated_at: "new", current_alias: "deploy",
+    });
+    expect(view.textContent).toContain("Saved alias readable at last check.");
+  });
+
+  it("keeps all controls locked across a refresh while a check is in flight", async () => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const row = { ...base, alias: "deploy", local: false };
+    server((url) => {
+      if (url.endsWith("/repos")) return json(repos({ bindings: [row] }));
+      if (url.endsWith("/credential-bindings/check")) return pending;
+    });
+    const { view } = await render("/repos");
+    await click(button(view, "Check saved alias"));
+    row.updated_at = "changed";
+    row.default_branch_only = false;
+    await settle(10_500);
+    expect(byLabel(view, "Credential destination").disabled).toBe(true);
+    expect(byLabel(view, "Credential source").disabled).toBe(true);
+    expect(byLabel(view, "Default branch only").checked).toBe(false);
+    expect(isOff(button(view, "Check saved alias"))).toBe(true);
+    await click(button(view, "Check saved alias"));
+    expect(sent("POST", "/credential-bindings/check")).toHaveLength(1);
+    await act(async () => finish(json({ verified: true })));
+    await settle();
+    expect(view.textContent).toContain("Unverified");
+    expect(byLabel(view, "Credential destination").disabled).toBe(false);
+    expect(isOff(button(view, "Check saved alias"))).toBe(false);
+  });
+
+  it("requires a fresh local value and confirmation when restoring an unavailable alias", async () => {
+    let saved = true;
+    server((url, init) => {
+      if (url.endsWith("/credential-bindings") && init.method === "PUT") {
+        saved = false;
+        return json(repos());
+      }
+      if (url.endsWith("/repos")) return json(saved ? repos({ bindings: [{ ...base, alias: "old", options: [], local: false }] }) : repos());
+    });
+    const { view, client } = await render("/repos");
+    expect(view.textContent).toContain("Alias unavailable");
+    expect(view.textContent).not.toContain("Check saved alias");
+    await type(byLabel<HTMLSelectElement>(view, "Credential source"), "local");
+    await click(byLabel(view, "Replace the saved binding"));
+    expect(isOff(button(view, "Save local value"))).toBe(true);
+    await type(byLabel<HTMLTextAreaElement>(view, "New local value"), "s".repeat(65_537));
+    expect(isOff(button(view, "Save local value"))).toBe(true);
+    expect(view.textContent).toContain("Use at most 65,536 characters");
+    await type(byLabel<HTMLTextAreaElement>(view, "New local value"), SECRET);
+    expect(cachedText(client)).not.toContain(SECRET);
+    await click(button(view, "Save local value"));
+    expect(sent("PUT", "/credential-bindings")[0]!.body).toMatchObject({
+      kind: "workflow", alias: "", current_alias: "old", local_value: SECRET, default_branch_only: true,
+    });
+    expect(view.textContent).not.toContain("New local value");
+    expect(cachedText(client)).not.toContain(SECRET);
+  });
+
+  it("discards local values, confirmations and verification when the destination or revision changes", async () => {
+    const row = { ...base, alias: "deploy", local: false };
+    const shared = { ...base, kind: "shared_git" as const, credential_type: "token" as const,
+      repo_id: 0, name: "", alias: "account", local: false, options: ["account"] };
+    const git = { ...shared, kind: "git" as const, repo_id: 7, alias: "clone", options: ["clone"] };
+    server((url) => {
+      if (url.endsWith("/repos")) return json(repos({ bindings: [row, shared, git] }));
+      if (url.endsWith("/credential-bindings/check")) return json({ verified: false });
+    });
+    const { view, client } = await render("/repos?edit=7");
+    expect(view.textContent).toContain("Infisical supplies the shared Git connection");
+    expect(view.textContent).toContain("Infisical supplies this repository");
+    expect(view.textContent).not.toContain("Credential secret");
+    await click(button(view, "Check saved alias"));
+    expect(view.textContent).toContain("Could not read the saved alias");
+    await type(byLabel<HTMLSelectElement>(view, "Credential source"), "local");
+    await type(byLabel<HTMLTextAreaElement>(view, "New local value"), TOKEN);
+    await click(byLabel(view, "Replace the saved binding"));
+    row.updated_at = "other-change";
+    await settle(10_500);
+    expect(view.textContent).toContain("Unverified");
+    expect(view.textContent).not.toContain("New local value");
+    expect(cachedText(client)).not.toContain(TOKEN);
+    await type(byLabel<HTMLSelectElement>(view, "Credential destination"), "shared_git/0/token/");
+    expect(view.textContent).toContain("Shared by web");
+    await type(byLabel<HTMLSelectElement>(view, "Credential source"), "remove");
+    expect(isOff(button(view, "Remove binding"))).toBe(true);
+    await click(byLabel(view, "Remove this binding"));
+    await type(byLabel<HTMLSelectElement>(view, "Credential destination"), "git/7/token/");
+    expect(view.textContent).not.toContain("Remove this binding and leave");
+    expect(sent("PUT", "/credential-bindings")).toHaveLength(0);
+  });
+});

@@ -58,6 +58,117 @@ folder and key names simple, using letters, digits, underscores, dots or hyphens
 Use direct shared secrets. Konro disables imports and expansion of references
 when [reading one key](https://infisical.com/docs/api-reference/endpoints/secrets/read).
 
+## Bind Git and workflow credentials
+
+A server administrator may add entries like these inside `aliases`. Each
+repository must match its configured name and Git clone URL exactly, including
+the trailing `.git` if present. The examples below use three different sources.
+Use your own project IDs, folders and secret names.
+
+```json
+{
+  "docs-tests": {
+    "project_id": "replace-with-project-id",
+    "environment": "prod",
+    "path": "/ci/docs",
+    "key": "INTEGRATION_TOKEN",
+    "target": {
+      "kind": "workflow",
+      "repo": "docs",
+      "url": "https://github.com/example/docs.git",
+      "name": "TEST_TOKEN"
+    }
+  },
+  "docs-clone": {
+    "project_id": "replace-with-project-id",
+    "environment": "prod",
+    "path": "/git",
+    "key": "DOCS_READ_TOKEN",
+    "target": {
+      "kind": "git",
+      "credential_type": "token",
+      "repo": "docs",
+      "url": "https://github.com/example/docs.git"
+    }
+  },
+  "shared-clone": {
+    "project_id": "replace-with-project-id",
+    "environment": "prod",
+    "path": "/git",
+    "key": "SHARED_READ_KEY",
+    "target": {
+      "kind": "shared_git",
+      "credential_type": "deploy_key",
+      "repositories": {
+        "web": "git@github.com:example/web.git",
+        "api": "git@github.com:example/api.git"
+      }
+    }
+  }
+}
+```
+
+Use `token` for HTTPS and `deploy_key` for SSH on either kind of Git binding.
+Use read-only credentials. A shared key must already have access to every listed
+repository where you intend to use it. If the forge allows a deploy key on just
+one repository, use separate keys. Preserve private key line breaks in Infisical.
+Keep distinct workflow names even when compared without regard to case. Use at
+least three non-whitespace characters per value so the log masker can work.
+
+1. Back up the installation before updating. Keep the master key separately.
+   Update the server and mount the configuration as above. For Git and workflow
+   bindings alone, omit the overflow settings. Register the repository before
+   assigning an alias. Choose no clone credential if you need to save a private
+   repository before binding its key.
+2. As a signed-in admin, open **Repositories → Infisical bindings**. Choose the
+   destination, then the alias under **Credential source**. Only matching choices
+   appear. To connect a shared alias, first move any repositories outside its
+   allowlist off the shared Git connection. API and MCP operators cannot assign
+   a shared external credential when registering a repository.
+3. For a workflow secret, review **Default branch only**. New secrets start with
+   this selected. Replacing a saved secret keeps its current setting unless you
+   change it. Confirm any replacement and choose **Save binding**. Konro removes
+   the current local copy in the same transaction. Old backups may still contain
+   its encrypted value.
+4. Choose **Check saved alias**. This verifies read access to that exact saved
+   secret and validates the input format. It cannot test Git login, SSH access or
+   the workflow itself. Run a trusted revision to test the destination. A check
+   is temporary and starts as **Unverified** after reloading or restoring.
+
+Changing the Git destination requires removing incompatible aliases first. To
+roll back one binding, choose **Store a replacement locally**, supply a fresh
+value, review the branch restriction, confirm and save. **Remove this binding**
+leaves that destination without a credential. Both actions work during a source
+outage. Neither changes Infisical. To roll back the server version itself,
+restore the matching pre-upgrade backup and master key before starting the old
+version. Earlier versions cannot enforce the bindings.
+
+### What reaches a job
+
+Konro resolves clone credentials on the server just before Git checkout. It
+does not forward these, the machine identity or the provider key to jobs. A
+fork PR receives no clone or workflow lookups. A planner can need Git access
+but does not fetch workflow values. Each group that executes gets its own
+snapshot. Changing an Infisical value affects later attempts without a restart.
+
+Konro evaluates [default branch restrictions](repositories.md#secrets-only-for-the-default-branch)
+and rental eligibility before fetching workflow values. Protected secrets stay
+local and are withheld from changed workflows, overlays and older revisions.
+Regular workflow secrets can reach code submitted by an operator and, with
+overflow enabled for the repository, a rented machine. Only grant them to
+repositories where you trust those users and execution environments.
+
+The snapshot supplies the reuse key, masking and actual execution. A changed
+value invalidates an otherwise identical pass. Konro writes the authorized
+inputs to restricted temporary files and removes them after use. With an
+external workflow input, the whole map uses the runner's YAML parser so `$`
+references in stored values stay literal. Check local secrets for reliance on
+dotenv interpolation before mixing sources. A required lookup failure stops
+the affected operation. There is no fallback copy. Log masking limits accidental
+exposure. A workflow with access to a value can deliberately disclose it in
+output or artifacts. Treat those workflows and the people who can change them
+as trusted.
+
 ## Configure overflow
 
 This Compose override assumes the server already has a dedicated read-only
@@ -148,5 +259,10 @@ docker compose exec -T web konro check-provider-key instabox
 ```
 
 Check success, revoke read access and expect failure, then restore access and
-repeat. The normal CI suite uses a synthetic loopback HTTPS service and fake
+repeat. To test a workflow binding with no provider account, use a disposable
+repository and a dummy secret in the folder permitted for that repository.
+Save the binding and verify read access. Run a job that checks only whether
+the dummy value equals an expected test marker. Rotate it, repeat the same
+revision and verify the job sees the change. Remove the binding and revoke
+the disposable identity when finished. The normal CI suite uses a synthetic loopback HTTPS service and fake
 providers. It never needs a live account.

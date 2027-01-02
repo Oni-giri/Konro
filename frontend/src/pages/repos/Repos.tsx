@@ -45,6 +45,7 @@ import {
 import { toast } from "../../lib/toasts";
 import { Mark, Select, Switch, Textarea } from "../../omakase";
 import { RepoAlerts } from "./RepoAlerts";
+import { CredentialBindings } from "./CredentialBindings";
 import "./repos.css";
 
 export function Component() {
@@ -129,7 +130,12 @@ function ReposContent({ data, edit }: { data: Repos; edit: string | null }) {
   }, []);
   return (
     <>
-      <GitConnectionCard connection={data.git_connection} />
+      {data.bindings?.some((row) => row.kind === "shared_git" && row.alias) ? (
+        <div className="om-panel act-rp-text">
+          Infisical supplies the shared Git connection. Only repositories listed in its server configuration can use it.
+        </div>
+      ) : <GitConnectionCard connection={data.git_connection} />}
+      <CredentialBindings data={data} />
       <RepoForm
         key={formKey}
         data={data}
@@ -295,12 +301,18 @@ function RepoForm({
   const save = useSaveRepo();
   const navigate = useNavigate();
   // What's typed stays while the list refreshes; a field follows the server only while unchanged.
+  const bound = (data.bindings ?? []).filter((row) => row.repo_id === repo?.id && row.alias);
+  const externalGit = bound.find((row) => row.kind === "git");
+  const externalKeys = new Set(bound.filter((row) => row.kind === "workflow").map((row) => row.name));
   const server = initialRepoForm(data, repo);
   const [form, setForm] = useState(server);
   const [base, setBase] = useState(server);
   if (!removed && !sameRepoForm(server, base)) {
     setBase(server);
-    setForm(followServer(form, base, server));
+    const next = followServer(form, base, server);
+    setForm(externalGit ? { ...next, credential_value: "", credential_type: server.credential_type } : next);
+  } else if (externalGit && (form.credential_value || form.credential_type !== server.credential_type)) {
+    setForm({ ...form, credential_value: "", credential_type: server.credential_type });
   }
   const [problem, setProblem] = useState<string | null>(null);
   // Each field's problem, under it: the form's own checks, then the server's (repoServerProblem).
@@ -381,7 +393,7 @@ function RepoForm({
     );
   };
 
-  const savedKeys = repo?.secret_keys ?? [];
+  const savedKeys = (repo?.secret_keys ?? []).filter((key) => !externalKeys.has(key));
   return (
     <section className="om-card" aria-labelledby={f("title")}>
       <div className="om-card-h">
@@ -441,6 +453,13 @@ function RepoForm({
             </Stack>
           </div>
 
+          {externalGit ? (
+            <p className="act-rp-text">
+              Infisical supplies this repository’s {externalGit.credential_type === "token" ? "HTTPS token" : "SSH deploy key"}.
+              Change it in Infisical bindings above.
+            </p>
+          ) : (
+          <>
           <fieldset className="act-rp-stack">
             <legend className="om-label">Read-only clone credential</legend>
             <div className="act-rp-radios">
@@ -480,6 +499,8 @@ function RepoForm({
             />
             <FieldError id={`${f("cred-val")}-e`} problem={shown.credential_value} />
           </div>
+          </>
+          )}
 
           <div className="act-rp-grid-3-rev">
             <Stack id={f("image")} label="Default runner container image" error={shown.default_image}>
@@ -556,6 +577,12 @@ function RepoForm({
               default branch get these, as the Git server reports it. Runs of other branches, tags or older commits, and runs with
               an overlay or replacement workflow, don't.
             </span>
+            {externalKeys.size ? (
+              <span className="om-hint act-rp-bindings">
+                Managed in Infisical bindings above · {Array.from(externalKeys).join(", ")}.
+                Replacing local secrets keeps these bindings and their branch restrictions.
+              </span>
+            ) : null}
             {savedKeys.length ? (
               <>
                 <div className="act-rp-marks" role="group" aria-label="Stored secrets that are default branch only">
@@ -759,7 +786,7 @@ function RepoForm({
                 checked={form.replace_secrets}
                 onChange={(v) => set("replace_secrets", v)}
                 title="Replace existing secrets"
-                description="Overwrite stored workflow secrets instead of merging new keys into the current set."
+                description="Overwrite locally stored workflow secrets. Infisical bindings stay in place."
               />
             </div>
           ) : null}
