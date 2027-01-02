@@ -343,7 +343,7 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
             )}
           </span>
         </td>
-        <td data-label="Automatic runs">
+        <td data-label="Automatic runs" className="act-adm-cell-wrap">
           <div className="act-adm-stack">
             {toggle("Run new PR commits", autoRun)}
             {toggle("Test proposed merge", testMerge)}
