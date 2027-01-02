@@ -236,9 +236,14 @@ async def test_one_local_and_one_fake_remote_with_report_and_cost(tmp_path, monk
     gate = asyncio.Event()
     started = asyncio.Event()
 
+    projections = []
+
     async def upload(bundle):
         with tarfile.open(bundle) as archive:
-            spec = yaml.safe_load(archive.extractfile("work/" + PATH))["jobs"]["tests"]
+            assert b"KONRO_TEST_IDS" not in archive.extractfile("work/" + PATH).read()
+            projection, = [name for name in archive.getnames() if name.startswith("work/.git/konro-group-") and name.endswith("/tests.yml")]
+            projections.append(projection.removeprefix("work/"))
+            spec = yaml.safe_load(archive.extractfile(projection))["jobs"]["tests"]
             selected.extend(json.loads(spec["env"]["KONRO_TEST_IDS"]))
             assert spec["env"]["KONRO_GROUP_COUNT"] == "2"
         await asyncio.sleep(.01)
@@ -258,6 +263,7 @@ async def test_one_local_and_one_fake_remote_with_report_and_cost(tmp_path, monk
         return base64.b64encode(raw).decode()
 
     async def execute(argv):
+        assert projections == [argv[argv.index("-W") + 1]]
         started.set()
         await gate.wait()
         event = {"jobID": "tests", "job": "tests", "matrix": {"group": "1"}}

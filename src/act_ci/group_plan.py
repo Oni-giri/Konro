@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -117,7 +118,16 @@ def plan_text(text: str, event: str, branch: str, *, dependencies: bool = False)
         raise WorkflowRefused(f"Expected 1 to {MAX_GROUPS} jobs.")
     if event not in {"push", "pull_request", "workflow_dispatch"}:
         return Plan(digest, reason="This event runs as one workflow.")
-    if set(doc) - {"name", "run-name", "on", "env", "defaults", "jobs", "permissions"}:
+    allowed = {"name", "run-name", "on", "env", "defaults", "jobs", "permissions"}
+    # GitHub's queue can replace an older check on the same ref. In Konro,
+    # automatic PR replacement is owned by the integration, never by a child.
+    # Do not opt global locks or deployment concurrency into the group path.
+    queue = doc.get("concurrency")
+    if (dependencies and isinstance(queue, dict) and set(queue) == {"group", "cancel-in-progress"}
+            and queue["cancel-in-progress"] == "true" and isinstance(queue["group"], str)
+            and re.fullmatch(r"[A-Za-z0-9._-]{1,64}-\$\{\{\s*github\.ref\s*\}\}", queue["group"])):
+        allowed.add("concurrency")
+    if set(doc) - allowed:
         return Plan(digest, reason="Unsupported workflow options require a single run.")
     if dependencies:
         from act_ci.group_graph import compile_graph
@@ -231,7 +241,25 @@ def checkout_plan(root: Path, path: str, event: str, branch: str, *, dependencie
     return plan
 
 
-def prepare_group(root: Path, path: str, plan: Plan, group: Group, digest: str) -> None:
+def write_projection(root: Path, path: str, text: str) -> str:
+    """Pass act a private copy without changing the project's tracked workflow.
+
+    Each execution has a fresh clone. Git metadata travels with that clone
+    to remote slots too, outside the tree read by tests and build scripts.
+    """
+    metadata = root / ".git"
+    if metadata.is_symlink() or not metadata.is_dir():
+        raise WorkflowRefused("A group requires an isolated Git checkout.")
+    # act uses the filename as the name of an unnamed workflow.
+    directory = Path(tempfile.mkdtemp(dir=metadata, prefix="konro-group-"))
+    target = directory / Path(path).name
+    with target.open("xb") as stream:
+        target.chmod(0o600)
+        stream.write(text.encode("utf-8"))
+    return f".git/{directory.name}/{target.name}"
+
+
+def prepare_group(root: Path, path: str, plan: Plan, group: Group, digest: str) -> str:
     """Validate a unique row again in each fresh checkout before invoking the runner."""
     if not plan.groups or plan.digest != digest or plan.groups.count(group) != 1:
         raise WorkflowRefused("The selected test group does not match the frozen workflow.")
@@ -252,7 +280,8 @@ def prepare_group(root: Path, path: str, plan: Plan, group: Group, digest: str) 
     if edits:
         for start, end, value in reversed(edits):
             text = text[:start] + value + text[end:]
-        (root / path).write_bytes(text.encode("utf-8"))
+        return write_projection(root, path, text)
+    return path
 
 
 @dataclass

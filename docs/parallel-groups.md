@@ -104,6 +104,10 @@ Enable [artifact retention](storage.md#run-artifacts) on the server. Have the pr
 
 Each consumer receives only its declared downloads. The provider connection carries files to or from a temporary machine before deletion. Konro verifies transfer digests and repacks regular files into a fresh ZIP without extracting paths on the server. Transfers are limited to 16 declarations per job, 32 MiB of ZIP data, 64 MiB uncompressed and 4,096 entries per archive. Lower configured limits still apply. Keep enough total retention space for the whole run. A missing, expired, evicted or altered file fails the consumer before its steps run. A graph with default-branch-only secrets stays local.
 
+When scheduling dependencies, Konro accepts GitHub’s per-ref replacement option such as `concurrency: {group: 'tests-${{ github.ref }}', cancel-in-progress: true}`. Use a simple prefix and a literal `true`. GitHub manages that queue. Konro applies its own [PR replacement rules](github.md), and manual runs and main pushes remain independent. Other workflow concurrency settings keep the ordinary runner. Job-level deployment and concurrency controls remain unsupported for splitting.
+
+Konro writes each isolated job to a temporary file in the clone’s Git metadata. The checked-in workflow, index and source tree stay intact for tests that inspect them.
+
 A partial retry repeats only the selected rows locally with their recorded direct inputs and indices. It fails if the repository authorization, revision or required files have changed. A complete repeat runs prerequisites again and checks the splitter against the frozen rows. Start a new run to accept new membership.
 
 ## Use past timings

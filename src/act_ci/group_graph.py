@@ -28,6 +28,7 @@ from act_ci.group_plan import (
     Plan,
     _check_options,
     _validate_references,
+    write_projection,
 )
 from act_ci.workflow_yaml import WorkflowRefused, load_workflow_yaml
 
@@ -396,7 +397,7 @@ def _serialize(text: str, selected: dict[str, Any]) -> str:
 def project(
     root: Path, path: str, plan: Plan, group: Group, digest: str, context: Context,
     *, selection: group_timings.Selection | None = None,
-) -> None:
+) -> str:
     """Emit one standalone job from the validated syntax tree, with explicit dependency data."""
     node = context.node
     if (
@@ -412,6 +413,7 @@ def project(
     if hashlib.sha256(text.encode("utf-8")).hexdigest() != digest:
         raise WorkflowRefused("The workflow changed during checkout.")
     doc = load_workflow_yaml(text)
+    doc.pop("concurrency", None)  # Per-ref replacement belongs to the outer scheduler.
     job = doc["jobs"][group.job]
     # The scheduler owns job-level conditions, fail-fast and completion state.
     # Preserve step conditions and step failure handling for the actual runner.
@@ -447,4 +449,4 @@ def project(
     projected = _serialize(text, doc)
     if len(projected.encode("utf-8")) > MAX_WORKFLOW_FILE_BYTES or load_workflow_yaml(projected) != doc:
         raise WorkflowRefused("The selected job could not be represented safely.")
-    (root / path).write_bytes(projected.encode("utf-8"))
+    return write_projection(root, path, projected)

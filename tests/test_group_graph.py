@@ -151,16 +151,18 @@ def test_actual_job_outputs_and_one_producer(tmp_path: Path):
     home = tmp_path / "home"
     home.mkdir()
     root = tmp_path / "repo"
-    init_local_git_fixture(root, {PATH: WORKFLOW})
+    workflow = "concurrency: {group: 'tests-${{ github.ref }}', cancel-in-progress: true}\n" + WORKFLOW
+    init_local_git_fixture(root, {PATH: workflow})
     built = group_plan.checkout_plan(root, PATH, "push", "main", dependencies=True)
     results, outputs, lines = {}, {}, []
     for node in built.graph:
         context = group_graph.Context(node, {key: results[key] for key in node.needs}, outputs)
         for group in node.expand(outputs):
-            (root / PATH).write_text(WORKFLOW)
-            group_graph.project(root, PATH, built, group, built.digest, context)
+            selected = group_graph.project(root, PATH, built, group, built.digest, context)
+            assert (root / PATH).read_text() == workflow
+            assert "concurrency" not in (root / selected).read_text()
             proc = subprocess.run(
-                [os.environ.get("KONRO_ACT_BINARY", "act"), "push", "-W", PATH, "-j", group.job, "--json",
+                [os.environ.get("KONRO_ACT_BINARY", "act"), "push", "-W", selected, "-j", group.job, "--json",
                  *group.selector(), "-P", "ubuntu-latest=-self-hosted"],
                 cwd=root, env={"HOME": str(home), "PATH": "/usr/local/bin:/usr/bin:/bin",
                                "DOCKER_HOST": "unix:///nonexistent"},
@@ -232,10 +234,10 @@ jobs:
     built = plan(workflow)
     node, = built.graph
     group = node.groups[-1]
-    group_graph.project(root, PATH, built, group, built.digest, group_graph.Context(node, {}, {}))
+    selected = group_graph.project(root, PATH, built, group, built.digest, group_graph.Context(node, {}, {}))
     assert group.selector() == ["--matrix", "group:cli", "--matrix", "node:22"]
     proc = subprocess.run(
-        [os.environ.get("KONRO_ACT_BINARY", "act"), "push", "-W", PATH, "-j", group.job, "--json",
+        [os.environ.get("KONRO_ACT_BINARY", "act"), "push", "-W", selected, "-j", group.job, "--json",
          *group.selector(), "-P", "ubuntu-latest=-self-hosted"],
         cwd=root, env={"HOME": str(home), "PATH": "/usr/local/bin:/usr/bin:/bin", "DOCKER_HOST": "unix:///nonexistent"},
         text=True, capture_output=True, timeout=30, check=False,
@@ -264,8 +266,8 @@ def test_preserve_multiline_environment_from_splitter(tmp_path):
     node = built.graph[1]
     ctx = group_graph.Context(node, {"build": "success"}, {"build": {"rows": raw, "revision": "v1"}})
     group = node.expand(ctx.outputs)[0]
-    group_graph.project(tmp_path, PATH, built, group, built.digest, ctx)
-    assert load_workflow_yaml((tmp_path / PATH).read_text())["jobs"]["tests"]["env"]["ROWS"] == raw
+    selected = group_graph.project(tmp_path, PATH, built, group, built.digest, ctx)
+    assert load_workflow_yaml((tmp_path / selected).read_text())["jobs"]["tests"]["env"]["ROWS"] == raw
 
 
 @pytest.mark.parametrize("stage", ["Pre", "Main", "Post"])

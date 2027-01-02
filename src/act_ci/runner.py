@@ -1741,7 +1741,7 @@ class RunnerWorker:
                         selection = await asyncio.to_thread(
                             timing_store.selection, self.db, run_row, execution.group, workspace_dir,
                         )
-                        await asyncio.to_thread(
+                        workflow_arg = await asyncio.to_thread(
                             group_graph.project, workspace_dir, workflow_arg, plan,
                             execution.group, execution.digest, context, selection=selection,
                         )
@@ -1755,7 +1755,7 @@ class RunnerWorker:
                             group_graph.artifact_name(name, execution.group) for name in context.node.uploads
                         ]
                     else:
-                        await asyncio.to_thread(
+                        workflow_arg = await asyncio.to_thread(
                             group_plan.prepare_group, workspace_dir, workflow_arg, plan,
                             execution.group, execution.digest,
                         )
