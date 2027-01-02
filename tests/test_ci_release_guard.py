@@ -329,3 +329,92 @@ def test_release_ci_uploads_the_screenshots_from_where_the_script_writes_them():
     assert 'capture_ui_screenshots.py --out "$UI_SCREENSHOTS_DIR"' in steps[capture]["run"]
     assert upload["with"]["path"] == "${{ env.UI_SCREENSHOTS_DIR }}"
     assert upload["with"]["if-no-files-found"] == "error"
+
+
+def test_release_requires_registry_access_and_anonymous_verification():
+    import yaml
+
+    jobs = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/ci-publish.yml").read_text()
+    )["jobs"]
+    publish = jobs["publish-multiarch"]
+    verify_if = jobs["level4-umbrel-package-checks"]["if"]
+    assert "(github.event_name == 'workflow_dispatch' && needs.publish-multiarch.result == 'skipped')" in verify_if
+    assert "registry-access" in publish["needs"]
+    assert jobs["registry-access"]["permissions"]["packages"] == "write"
+    assert jobs["registry-access"]["if"] == "github.event_name == 'push' || inputs.check_registry || inputs.only_registry"
+    assert publish["if"] == "github.event_name != 'workflow_dispatch'"
+    meta = next(step for step in publish["steps"] if step.get("id") == "meta")
+    assert meta["with"]["flavor"] == "latest=false"
+    verify = next(step for step in publish["steps"] if step.get("id") == "verify")["run"]
+    assert verify.index("DOCKER_CONFIG") < verify.index("verify-image")
+    assert 'for repo in "$KONRO_IMAGE_REPO" "$KONRO_COMPAT_IMAGE_REPO"' in verify
+    assert 'docker pull "$repo:' in verify
+
+
+def test_registry_preflight_is_anonymous_then_checks_write_without_publishing(monkeypatch):
+    access = _load_script("ci_package_access")
+    calls = []
+
+    def request(method, path, auth="", *, expect=200):
+        calls.append((method, path, auth, expect))
+        if path.startswith("/token"):
+            return b'{"token":"write"}' if auth else b'{"token":"read"}', ""
+        if method == "GET":
+            return b'{"tags":["bootstrap"]}', ""
+        if method == "POST":
+            return b"", "/v2/oni-giri/konro/blobs/upload/abc-1.23"
+        return b"", ""
+
+    monkeypatch.setattr(access, "request", request)
+    access.check("ghcr.io/oni-giri/konro", "user", "dummy")
+    assert [c[0] for c in calls] == ["GET", "GET", "GET", "POST", "DELETE"]
+    assert calls[0][2] == "" and calls[1][2] == "Bearer read"
+    assert calls[2][2].startswith("Basic ")
+    assert calls[3][2:] == ("Bearer write", 202) and calls[4][2:] == ("Bearer write", 204)
+    assert all("/manifests/" not in c[1] for c in calls)
+
+
+@pytest.mark.parametrize("failure", ["private", "uninitialized", "write", "redirect", "wrong_package"])
+def test_preflight_stops_before_writing_a_tag(monkeypatch, failure):
+    access = _load_script("ci_package_access")
+    methods = []
+
+    def request(method, path, auth="", *, expect=200):
+        methods.append(method)
+        if failure == "private" or (failure == "write" and method == "POST"):
+            raise RuntimeError("denied")
+        if "token?" in path:
+            return b'{"token":"fake"}', ""
+        if method == "GET":
+            return (b'{"tags":[]}' if failure == "uninitialized" else b'{"tags":["a"]}'), ""
+        if failure == "redirect":
+            return b"", "https://example.org/v2/oni-giri/konro/blobs/uploads/id"
+        return b"", "/v2/oni-giri/act-ci/blobs/uploads/id"
+
+    monkeypatch.setattr(access, "request", request)
+    with pytest.raises(RuntimeError):
+        access.check("ghcr.io/oni-giri/konro", "user", "dummy")
+    assert "DELETE" not in methods
+    if failure in ("private", "uninitialized"):
+        assert "POST" not in methods
+
+
+def test_package_access_reports_both_outcomes_without_response_bodies(monkeypatch, capsys):
+    access = _load_script("ci_package_access")
+    for name in ("KONRO_IMAGE_REPO", "KONRO_COMPAT_IMAGE_REPO", "GH_TOKEN", "GITHUB_ACTOR"):
+        monkeypatch.setenv(name, name)
+    calls = []
+
+    def check(image, actor, password):
+        calls.append(image)
+        if image == "KONRO_IMAGE_REPO":
+            raise access.AccessFailure("Could not request Actions upload access (HTTP 403)")
+        raise ValueError("synthetic-confidential-response")
+
+    monkeypatch.setattr(access, "check", check)
+    assert access.main() == 1
+    assert calls == ["KONRO_IMAGE_REPO", "KONRO_COMPAT_IMAGE_REPO"]
+    output = capsys.readouterr().err
+    assert "HTTP 403" in output and "ValueError" in output
+    assert "synthetic-confidential-response" not in output
