@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 from pathlib import Path
 
 import pytest
@@ -77,7 +78,10 @@ def test_vps_compose_and_license_files_present() -> None:
     assert "MIT License" in license_text
 
     vps_compose = (REPO_ROOT / "docker-compose.vps.yml").read_text(encoding="utf-8")
-    assert "ghcr.io/oni-giri/act-ci:" in vps_compose
+    match = re.search(r"ghcr\.io/oni-giri/konro:0\.5\.0@sha256:[0-9a-f]{64}", vps_compose)
+    assert match and "${KONRO_IMAGE:-${ACT_CI_IMAGE:-" + match[0] + "}}" in vps_compose
+    guide = (REPO_ROOT / "docs" / "vps.md").read_text(encoding="utf-8")
+    assert f"# KONRO_IMAGE={match[0]}" in guide
     assert "build:" not in vps_compose
     assert "ACT_CI_PUBLISHED_HOST" in vps_compose
 

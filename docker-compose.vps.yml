@@ -167,7 +167,7 @@ services:
       - dind-run:/var/run/dind
 
   web:
-    image: &act-ci-image ${KONRO_IMAGE:-${ACT_CI_IMAGE:-ghcr.io/oni-giri/act-ci:0.4.1@sha256:d9f5e970e4823a09f1947b7519dfd4c894dd5a649e87d8c0cbb4a52efa622d68}}
+    image: &act-ci-image ${KONRO_IMAGE:-${ACT_CI_IMAGE:-ghcr.io/oni-giri/konro:0.5.0@sha256:166a29fc327610348f669358f395195e3da5c1e8544cbaa00682508146f485f6}}
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
@@ -175,7 +175,7 @@ services:
       - docker
     ports:
       - "${KONRO_LISTEN_HOST:-${ACT_CI_LISTEN_HOST:-127.0.0.1}}:${KONRO_LISTEN_PORT:-${ACT_CI_LISTEN_PORT:-8755}}:8080"
-    # The published fallback still reads ACT_CI_* only. If both spellings disagree,
+    # An explicit pin to a legacy image reads ACT_CI_* only. If both spellings disagree,
     # fail closed on that image so startup and docker compose exec use the same credentials.
     entrypoint:
       - /usr/bin/tini
