@@ -203,7 +203,7 @@ async function mount(path: string, Page: () => React.ReactNode, awayLoader?: () 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
     [
-      { path, Component: Page },
+      { path: path.split("?")[0], Component: Page },
       { path: "/away", element: <p>Somewhere else</p>, ...(awayLoader && { loader: awayLoader }) },
     ],
     { initialEntries: [path] },
@@ -513,16 +513,197 @@ describe("forms show the server's current values", () => {
     expect(field(el, 'input[aria-label="Post results for app"]').checked).toBe(false);
   });
 
-  it("Impact: the rate and the repositories follow the server until edited", async () => {
-    const impact = (rate: number | null, repoIds: number[]) => ({
-      days: 30, since: "2026-11-10T00:00:00Z", slot_count: 1,
-      waits: { runs: 0, average_seconds: 0, median_seconds: 0, p95_seconds: 0, max_seconds: 0, waited_over_minute: 0 },
-      full_capacity_seconds: 0, full_capacity_share: 0, waiting_seconds: 0, replaced_runs: 0, reused_runs: 0,
-      cost: { configured: rate !== null && repoIds.length > 0, rate_per_minute: rate, repo_ids: repoIds, runs: 0, jobs: 0,
-        minutes: 0, cost: rate === null ? null : 0, repos: [] },
-      window_choices: [7, 30, 90, 365],
-      repos: [{ id: 1, name: "one" }, { id: 2, name: "two" }],
+  const impact = (rate: number | null, repoIds: number[]) => ({
+    days: 30, since: "2026-11-10T00:00:00Z", slot_count: 1,
+    waits: { runs: 0, average_seconds: 0, median_seconds: 0, p95_seconds: 0, max_seconds: 0, waited_over_minute: 0 },
+    full_capacity_seconds: 0, full_capacity_share: 0, waiting_seconds: 0, replaced_runs: 0, reused_runs: 0,
+    cost: { configured: rate !== null && repoIds.length > 0, rate_per_minute: rate, repo_ids: repoIds, runs: 0, jobs: 0,
+      minutes: 0, cost: rate === null ? null : 0, repos: [] },
+    window_choices: [7, 30, 90, 365],
+    repos: [{ id: 1, name: "one" }, { id: 2, name: "two" }],
+  });
+
+  it("shows confirmed Impact settings and the estimate while query callbacks are delayed", async () => {
+    const save = gate();
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/impact?days=30") return json(impact(null, []));
+      if (method === "PUT" && url === "/admin/api/impact/settings?days=30") return save.promise as unknown as Response;
+      return json({}, 404);
     });
+    const { el } = await mount("/impact", ImpactPage);
+    const rate = field(el, "#impact-rate");
+    const box = field(el, 'input[name="repo_ids"][value="1"]');
+    act(() => {
+      type(rate, "$0.008");
+      box.click();
+    });
+    await submit(rate.closest("form"));
+    const callbacks: (() => void)[] = [];
+    notifyManager.setScheduler((fn) => callbacks.push(fn));
+    try {
+      await act(async () => save.open(json(impact(0.008, [1]))));
+      await flush();
+      expect(callbacks.length).toBeGreaterThan(0);
+      expect(toastItems().some((t) => t.message === "Settings saved")).toBe(true);
+      expect([rate.value, box.checked]).toEqual(["0.008", true]);
+      expect(el.querySelector(".act-adm-cost")?.textContent).toBe("$0.00");
+    } finally {
+      notifyManager.setScheduler(defaultScheduler);
+      await act(async () => callbacks.forEach((fn) => fn()));
+    }
+  });
+
+  it("ignores an older Impact read that finishes after saving and preserves later typing", async () => {
+    const save = gate();
+    const stale = gate();
+    let reads = 0;
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/impact?days=30") {
+        if (++reads === 2) return stale.promise as unknown as Response;
+        return json(impact(null, []));
+      }
+      if (method === "PUT" && url === "/admin/api/impact/settings?days=30") return save.promise as unknown as Response;
+      return json({}, 404);
+    });
+    const { client, el } = await mount("/impact", ImpactPage);
+    const pending = client.refetchQueries({ queryKey: impactQuery(30).queryKey });
+    await flush();
+    expect(reads).toBe(2);
+    const rate = field(el, "#impact-rate");
+    const box = field(el, 'input[name="repo_ids"][value="1"]');
+    act(() => {
+      type(rate, "0.008");
+      box.click();
+    });
+    await submit(rate.closest("form"));
+    act(() => type(rate, "0.12"));
+    await act(async () => save.open(json(impact(0.008, [1]))));
+    await flush();
+    await act(async () => {
+      stale.open(json(impact(null, [])));
+      await pending;
+    });
+    await flush();
+    expect([rate.value, box.checked]).toEqual(["0.12", true]);
+    expect(client.getQueryData(impactQuery(30).queryKey)?.cost.rate_per_minute).toBe(0.008);
+  });
+
+  it("uses the saved Impact summary at a URL that falls back to the default period", async () => {
+    const reload = gate();
+    let reads = 0;
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/impact?days=15")
+        return ++reads === 1 ? json(impact(null, [])) : reload.promise as unknown as Response;
+      if (method === "PUT" && url === "/admin/api/impact/settings?days=30") return json(impact(0.008, [1]));
+      return json({}, 404);
+    });
+    const { client, el } = await mount("/impact?days=15", ImpactPage);
+    const rate = field(el, "#impact-rate");
+    const box = field(el, 'input[name="repo_ids"][value="1"]');
+    act(() => {
+      type(rate, "$0.008");
+      box.click();
+    });
+    await submit(rate.closest("form"));
+    expect(toastItems().some((t) => t.message === "Settings saved")).toBe(true);
+    expect([rate.value, box.checked]).toEqual(["0.008", true]);
+    expect(el.querySelector(".act-adm-cost")?.textContent).toBe("$0.00");
+    expect(client.getQueryData(impactQuery(15).queryKey)).toEqual(impact(0.008, [1]));
+    expect(client.getQueryData(impactQuery(30).queryKey)).toEqual(impact(0.008, [1]));
+    expect(reads).toBe(1);
+  });
+
+  it.each(["ready", "pending", "retry"])("keeps Impact periods separate during a save (new period %s)", async (week) => {
+    const save = gate();
+    const first = gate();
+    const refresh = gate();
+    let weeks = 0;
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/impact?days=30") return json(impact(null, []));
+      if (method === "GET" && url === "/admin/api/impact?days=7") {
+        if (++weeks === 1)
+          return week === "pending" ? first.promise as unknown as Response : json({ ...impact(null, []), days: 7 });
+        if (weeks === 2) return refresh.promise as unknown as Response;
+        return json({ ...impact(0.008, [1]), days: 7 });
+      }
+      if (method === "PUT" && url === "/admin/api/impact/settings?days=30") return save.promise as unknown as Response;
+      return json({}, 404);
+    });
+    const { client, router, el } = await mount("/impact", ImpactPage);
+    const rate = field(el, "#impact-rate");
+    const box = field(el, 'input[name="repo_ids"][value="1"]');
+    act(() => {
+      type(rate, "$0.008");
+      box.click();
+    });
+    await submit(rate.closest("form"));
+    await act(async () => { await router.navigate("/impact?days=7"); });
+    await flush();
+    expect(weeks).toBe(1);
+    expect(field(el, "#impact-days").value).toBe("7");
+    await act(async () => save.open(json(impact(0.008, [1]))));
+    await flush();
+    expect(toastItems().some((t) => t.message === "Settings saved")).toBe(true);
+    expect([rate.value, box.checked]).toEqual(["0.008", true]);
+    expect(field(el, "#impact-days").value).toBe("7");
+    expect(client.getQueryData(impactQuery(30).queryKey)?.cost.rate_per_minute).toBe(0.008);
+    expect(weeks).toBe(2);
+    expect(el.textContent).toContain("Loading the last 7 days. Still showing the last 30 days.");
+    expect(client.getQueryData(impactQuery(7).queryKey)).toBeUndefined();
+    await act(async () => first.open(json({ ...impact(null, []), days: 7 })));
+    await flush();
+    expect([rate.value, box.checked]).toEqual(["0.008", true]);
+    if (week === "retry") {
+      act(() => type(rate, "0.017"));
+      await act(async () => refresh.open(json({}, 503)));
+      await flush();
+      expect(el.textContent).toContain("Showing the last 30 days.");
+      expect([field(el, "#impact-rate").value, box.checked]).toEqual(["0.017", true]);
+      const retry = [...el.querySelectorAll("button")].find((b) => b.textContent === "Try again");
+      await act(async () => retry!.click());
+    } else {
+      await act(async () => refresh.open(json({ ...impact(0.008, [1]), days: 7 })));
+    }
+    await flush();
+    expect(el.textContent).toContain("Showing the last 7 days.");
+    expect(client.getQueryData(impactQuery(7).queryKey)?.days).toBe(7);
+    expect([rate.value, box.checked]).toEqual([week === "retry" ? "0.017" : "0.008", true]);
+    expect(toastItems().filter((t) => t.message === "Settings saved")).toHaveLength(1);
+  });
+
+  it("does not restore old Impact settings on Back while that period reloads", async () => {
+    const back = gate();
+    let months = 0;
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/impact?days=30")
+        return ++months === 1 ? json(impact(null, [])) : back.promise as unknown as Response;
+      if (method === "GET" && url === "/admin/api/impact?days=7")
+        return json({ ...impact(null, []), days: 7 });
+      if (method === "PUT" && url === "/admin/api/impact/settings?days=7")
+        return json({ ...impact(0.008, [1]), days: 7 });
+      return json({}, 404);
+    });
+    const { router, el } = await mount("/impact", ImpactPage);
+    await act(async () => { await router.navigate("/impact?days=7"); });
+    await flush();
+    const rate = field(el, "#impact-rate");
+    const box = field(el, 'input[name="repo_ids"][value="1"]');
+    act(() => {
+      type(rate, "0.008");
+      box.click();
+    });
+    await submit(rate.closest("form"));
+    await act(async () => { await router.navigate(-1); });
+    await flush();
+    expect(months).toBe(2);
+    expect([rate.value, box.checked]).toEqual(["0.008", true]);
+    await act(async () => back.open(json(impact(0.008, [1]))));
+    await flush();
+    expect(field(el, "#impact-days").value).toBe("30");
+    expect([rate.value, box.checked]).toEqual(["0.008", true]);
+  });
+
+  it("Impact: the rate and the repositories follow the server until edited", async () => {
     stubServer((method, url, body) => {
       if (method === "GET" && url === "/admin/api/impact?days=30") return json(impact(null, []));
       if (method === "PUT" && url === "/admin/api/impact/settings?days=30") return json(impact(0.01, JSON.parse(body).repo_ids));
