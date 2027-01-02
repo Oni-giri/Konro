@@ -45,6 +45,22 @@ Konro pins the checkout, checks event eligibility, validates the selected row be
 
 All groups share one deadline from the initial local planning checkout. Cancellation or replacement stops pending work and signals running groups. Drain mode stops new claims. Let the run finish before draining if you need every group to finish. A restart fails interrupted runs and cancels pending groups. Uncertain rental charges remain reserved until reconciled.
 
+For workflows that split into groups, Konro also enforces a literal positive
+integer `jobs.<job_id>.timeout-minutes`. Each matrix row gets its own limit,
+including dynamically selected rows. The clock starts when a worker claims an
+attempt and includes checkout, setup, execution and report validation. The
+final database commit is outside this check. Time in the queue consumes
+only the shared deadline. The earlier deadline always wins. A pre-execution
+fallback to a local slot starts a fresh attempt within the same parent deadline.
+A timeout blocks a passing result, even if a later sibling succeeds.
+
+Keep the repository timeout in place. Unsplit workflows still rely on that
+limit because [act ignores the job-level timeout](https://nektosact.com/not_supported.html).
+A split job with an expression or an invalid timeout stops during planning.
+When retrying a group saved before job limits were supported, Konro reads
+the limit from the original workflow after verifying its digest. It refuses
+an inconsistent saved selection.
+
 ## Supported workflow shapes
 
 With dependency scheduling off, Konro accepts up to 64 unconditional independent jobs or matrix entries per plan, one literal axis per job, explicit `fail-fast: false` and an optional positive `max-parallel`. Use simple names, numbers or identifiers for values. Pass matrix values as environment data. Index and total are supported as whole environment values at job or step level. Unsupported strategy expressions, ambiguous selectors, incompatible events, unsafe files and conflicting runner options stop before execution.
