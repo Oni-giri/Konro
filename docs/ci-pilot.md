@@ -177,7 +177,20 @@ Check the revision and tree printed by all five jobs. The workflow uses read-onl
 permissions and no Konro connection, release credentials or deployment steps.
 The dispatch runs from `main`. Its result [might not satisfy a required PR check](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks).
 
-Rehearse these steps in a disposable repository with synthetic code before cutover.
+For a local regression check, run the following command with the development
+dependencies installed.
+
+```bash
+python -m pytest tests/test_ci_pilot.py tests/test_ci_compare.py tests/test_group_deadlines.py tests/test_github_push.py
+```
+
+The tests use disposable Git repositories and SQLite databases, simulated GitHub
+responses and a test double for act. Check that a timeout fails the whole run even
+when all browsers pass, and that only the new merge can receive a success after
+either parent changes. A rejected status update must remain unconfirmed until
+delivery succeeds.
+
+Rehearse these steps in a disposable GitHub repository with synthetic code before cutover.
 
 1. Save the working automatic Tests workflow and protection settings. Add the
    candidate Konro check as required and withhold that status. Prove a PR with
