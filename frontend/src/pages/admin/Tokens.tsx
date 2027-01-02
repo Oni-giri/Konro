@@ -3,7 +3,7 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
-import { useNavigation } from "react-router";
+import { useIsCurrentPage } from "../../lib/nav";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { AdminHeader, AdminPage, RoleLabel } from "../../components/AdminParts";
@@ -110,10 +110,7 @@ function CreateTokenForm({
 }) {
   const create = useCreateToken();
   const toast = useToast();
-  // False once a navigation away has started: this page is on its way out.
-  const navigation = useNavigation();
-  const staying = useRef(true);
-  staying.current = navigation.state === "idle";
+  const isCurrentPage = useIsCurrentPage();
   // What's typed stays when creating fails.
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [problems, setProblems] = useState<FieldProblems<"name" | "maxActive" | "priority">>({});
@@ -165,7 +162,7 @@ function CreateTokenForm({
       onSuccess: (result) => {
         handled = true;
         setDraft(EMPTY_DRAFT);
-        if (!staying.current) {
+        if (!isCurrentPage()) {
           showNewTokenElsewhere(result);
           return;
         }

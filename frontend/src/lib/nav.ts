@@ -2,7 +2,7 @@
 // one order. RouterLink (and useGo) send app pages through the router; other URLs are plain links.
 
 import { createContext, createElement, useCallback, useContext, type ReactNode } from "react";
-import { useNavigate, type RouteObject } from "react-router";
+import { useLocation, useNavigate, type DataRouter, type RouteObject } from "react-router";
 import { browser } from "./browser";
 import { matchAppPage } from "./prefetch";
 
@@ -82,6 +82,16 @@ export function useGo(): (href: string) => void {
 }
 
 const RoutesContext = createContext<RouteObject[] | null>(null);
+
+export const LiveRouter = createContext<Pick<DataRouter, "state"> | null>(null);
+
+/** Read at the time an action answers. Navigation may have started or even
+ * finished before React commits the router's next render. */
+export function useIsCurrentPage(): () => boolean {
+  const router = useContext(LiveRouter);
+  const { key } = useLocation();
+  return () => router?.state.navigation.state === "idle" && router.state.location.key === key;
+}
 
 /** Gives useGo the app's routes (main.tsx). Without it, useGo always loads the whole page. */
 export function AppRoutesProvider({ routes, children }: { routes: RouteObject[]; children: ReactNode }) {
