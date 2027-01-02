@@ -453,6 +453,9 @@ async def test_parent_uses_one_repository_and_token_allowance_and_yields_to_anot
     await plan(state, parent)
     blocked = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", workflow=PATH, ref=commit))
     svc.create_repo_admin(name="other", git_url="https://github.com/example/other.git")
+    token_blocked = svc.trigger_run(ADMIN, TriggerRunRequest(repo="other", ref="main"))
+    with db.connection(write=True) as conn:
+        conn.execute("UPDATE runs SET token_id=? WHERE id=?", (token["id"], token_blocked.id))
     other = svc.trigger_run(ADMIN, TriggerRunRequest(repo="other", ref="main"))
     first = claim(state)
     assert first["plan_run_id"] == parent and first["token_id"] == token["id"]
@@ -461,7 +464,8 @@ async def test_parent_uses_one_repository_and_token_allowance_and_yields_to_anot
     second = claim(state)
     assert second["plan_run_id"] == parent and second["token_id"] == token["id"]
     assert db.get_run(blocked.id)["status"] == "queued"
-    assert db.count_active_and_queued_runs() == {"running": 2, "queued": 1}
+    assert db.get_run(token_blocked.id)["status"] == "queued"
+    assert db.count_active_and_queued_runs() == {"running": 2, "queued": 2}
 
 
 async def test_two_independent_sqlite_claimers_race_for_last_slot(tmp_path, monkeypatch):
