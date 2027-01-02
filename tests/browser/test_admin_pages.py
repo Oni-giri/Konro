@@ -497,6 +497,10 @@ def test_github_repo_settings(admin_app: LiveApp, open_page: Any) -> None:
     page.get_by_label(f"Run pushes for {repo['name']}").check()
     branches = page.get_by_label(f"Push branches for {repo['name']}")
     branches.fill("main, release/next")
+    pr_path = page.get_by_label(f"PR workflow for {repo['name']}")
+    push_path = page.get_by_label(f"Push workflow for {repo['name']}")
+    pr_path.fill(".github/workflows/pr.yml")
+    push_path.fill(".github/workflows/tests.yml")
     page.get_by_role("button", name=f"Save GitHub options for {repo['name']}").click()
     page.get_by_text(f"Saved {repo['name']}'s GitHub options").wait_for()
     saved = store.list_repo_settings(admin_app.app.state.db)[repo["id"]]
@@ -506,6 +510,8 @@ def test_github_repo_settings(admin_app: LiveApp, open_page: Any) -> None:
     page.reload()
     branches.wait_for()
     assert branches.input_value() == "main,release/next"
+    assert pr_path.input_value() == saved["pr_workflow"] == ".github/workflows/pr.yml"
+    assert push_path.input_value() == saved["push_workflow"] == ".github/workflows/tests.yml"
 
 
 def test_fork_commit_approval_records_the_approver(admin_app: LiveApp, open_page: Any) -> None:

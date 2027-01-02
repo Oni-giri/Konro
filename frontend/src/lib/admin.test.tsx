@@ -386,7 +386,7 @@ const bodyOf = (url: string) => JSON.parse(sent.filter((r) => r.url === url && r
 
 describe("forms show the server's current values", () => {
   const REPO = { id: 4, name: "app", github_repo: "example/app", pr_auto_run: false, post_statuses: false,
-    push_auto_run: false, push_branches: "", post_job_statuses: false };
+    push_auto_run: false, push_branches: "", pr_workflow: "", push_workflow: "", post_job_statuses: false };
   const gh = (settings: Partial<typeof SETTINGS>, repo: Partial<typeof REPO> = {}) => ({
     settings: { ...SETTINGS, has_webhook_secret: true, ...settings },
     repos: [{ ...REPO, ...repo }],
@@ -432,6 +432,7 @@ describe("forms show the server's current values", () => {
 
     // An edited field is kept through a refresh; the others still follow; a save sends the edit.
     type(field(el, "#gh-base-url"), "https://mine.example");
+    type(field(el, 'input[aria-label="PR workflow for app"]'), ".github/workflows/tests.yml");
     await act(async () => (field(el, 'input[aria-label="Post results for app"]')).click());
     await serverSays(client, githubQuery.queryKey, gh({ public_base_url: "https://other.example", webhook_enabled: false }, { pr_auto_run: false, post_statuses: true }));
     expect(field(el, "#gh-base-url").value).toBe("https://mine.example");
@@ -442,7 +443,10 @@ describe("forms show the server's current values", () => {
     expect(bodyOf("/admin/api/github/settings")).toMatchObject({ public_base_url: "https://mine.example" });
     await act(async () => (el.querySelector('button[aria-label="Save GitHub options for app"]') as HTMLButtonElement).click());
     await flush();
-    expect(bodyOf("/admin/api/github/repos/4")).toEqual({ post_statuses: false });
+    expect(bodyOf("/admin/api/github/repos/4")).toEqual({
+      post_statuses: false,
+      pr_workflow: ".github/workflows/tests.yml",
+    });
     // Once saved, they follow the server again.
     await serverSays(client, githubQuery.queryKey, gh({ public_base_url: "https://later.example" }));
     expect(field(el, "#gh-base-url").value).toBe("https://later.example");
@@ -680,7 +684,7 @@ describe("focus after an action", () => {
 
   it("GitHub's Save buttons keep the focus while saving", async () => {
     const REPO = { id: 4, name: "app", github_repo: "example/app", pr_auto_run: false, post_statuses: false,
-      push_auto_run: false, push_branches: "", post_job_statuses: false };
+      push_auto_run: false, push_branches: "", pr_workflow: "", push_workflow: "", post_job_statuses: false };
     const gates: Array<ReturnType<typeof gate>> = [];
     stubServer((method, url) => {
       if (method === "GET" && url === "/admin/api/github") return json({ settings: SETTINGS, repos: [REPO], waiting: [], recent: [] });

@@ -395,7 +395,8 @@ def test_github_repo_options(gh: TestClient, gh_app: FastAPI) -> None:
                   {"pr_auto_run": True, "post_statuses": True})
     assert saved.json() == {"id": repo["id"], "name": "app", "github_repo": "example/app",
                             "pr_auto_run": True, "post_statuses": True, "push_auto_run": False,
-                            "push_branches": "", "post_job_statuses": False}
+                            "push_branches": "", "post_job_statuses": False,
+                            "pr_workflow": "", "push_workflow": ""}
     refused = _send(gh, "PUT", f"/admin/api/github/repos/{other['id']}",
                     {"pr_auto_run": True, "post_statuses": False})
     assert refused.status_code == 422 and "isn't a github.com repository" in refused.json()["detail"]
@@ -642,3 +643,16 @@ def test_defaults_preview_adoption_and_audit(api, app_instance):
         assert after["rows"][1:] == before["rows"][1:]
     assert db.count_audit_logs() == initial + 1
     assert db.list_audit_logs()[0]["action"] == "defaults.adopt.OVERFLOW_AFTER_SECONDS"
+
+
+def test_github_entry_workflows_are_partial_and_require_csrf(gh, gh_app):
+    repo = add_github_repo(gh_app, auto_run=False)
+    url = f"/admin/api/github/repos/{repo['id']}"
+    choice = {"pr_workflow": ".github/workflows/pr.yml", "push_workflow": ".github/workflows/ci/push.yaml"}
+    assert gh.put(url, json=choice).status_code == 403
+    saved = _send(gh, "PUT", url, choice)
+    assert saved.status_code == 200 and saved.json().items() >= choice.items()
+    assert _send(gh, "PUT", url, {"pr_workflow": "../all.yml"}).status_code == 422
+    changed = _send(gh, "PUT", url, {"pr_workflow": None, "push_workflow": ""}).json()
+    assert changed["pr_workflow"] == choice["pr_workflow"] and changed["push_workflow"] == ""
+    assert not changed["pr_auto_run"] and not changed["push_auto_run"]

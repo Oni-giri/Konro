@@ -227,6 +227,11 @@ function Repositories({ data }: { data: GitHubPage }) {
         Only include branches whose code you trust.
       </p>
       <p>
+        Set a PR or push workflow to one path such as <code>.github/workflows/tests.yml</code>.
+        Blank runs all workflows matching the event. In that mode a branch push may also select
+        tag-only release workflows. A missing selected file fails the run.
+      </p>
+      <p>
         <strong>Post results</strong> reports the whole run on GitHub. <strong>Post job results</strong> reports
         individual jobs as <span className="om-mono">konro/&lt;job&gt;</span>. Both use the commit status token.
       </p>
@@ -238,7 +243,7 @@ function Repositories({ data }: { data: GitHubPage }) {
                 Repository
               </th>
               <th scope="col">Automatic runs</th>
-              <th scope="col">Push branches</th>
+              <th scope="col">Push branches and workflows</th>
               <th scope="col">Commit statuses</th>
               <th scope="col" className="act-c-act">
                 <span className="om-sr">Save</span>
@@ -266,16 +271,20 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
   const statuses = useDraft(repo.post_statuses);
   const pushes = useDraft(repo.push_auto_run);
   const branches = useDraft(repo.push_branches);
+  const prWorkflow = useDraft(repo.pr_workflow);
+  const pushWorkflow = useDraft(repo.push_workflow);
   const jobs = useDraft(repo.post_job_statuses);
   const usable = repo.github_repo !== null;
   const submit = () => {
-    const fields = [autoRun, statuses, pushes, branches, jobs];
+    const fields = [autoRun, statuses, pushes, branches, prWorkflow, pushWorkflow, jobs];
     void save.run(
       {
         ...(autoRun.dirty ? { pr_auto_run: autoRun.value } : {}),
         ...(statuses.dirty ? { post_statuses: statuses.value } : {}),
         ...(pushes.dirty ? { push_auto_run: pushes.value } : {}),
         ...(branches.dirty ? { push_branches: branches.value } : {}),
+        ...(prWorkflow.dirty ? { pr_workflow: prWorkflow.value } : {}),
+        ...(pushWorkflow.dirty ? { push_workflow: pushWorkflow.value } : {}),
         ...(jobs.dirty ? { post_job_statuses: jobs.value } : {}),
       },
       {
@@ -286,6 +295,20 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
       },
     );
   };
+  const workflow = (label: string, field: typeof prWorkflow) => (
+    <label className="act-stack">
+      {label}
+      <input
+        className="om-fld act-adm-branches"
+        aria-label={`${label} for ${repo.name}`}
+        placeholder="All matching workflows"
+        value={field.value}
+        maxLength={256}
+        disabled={!usable}
+        onChange={(e) => field.set(e.target.value)}
+      />
+    </label>
+  );
   const toggle = (label: string, field: typeof autoRun) => (
     <label className="act-adm-check">
       <input
@@ -321,16 +344,23 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
             {toggle("Run pushes", pushes)}
           </div>
         </td>
-        <td data-label="Push branches">
-          <input
-            className="om-fld act-adm-branches"
-            aria-label={`Push branches for ${repo.name}`}
-            placeholder="Default branch"
-            value={branches.value}
-            maxLength={2048}
-            disabled={!usable}
-            onChange={(e) => branches.set(e.target.value)}
-          />
+        <td data-label="Triggers">
+          <div className="act-adm-stack">
+            <label className="act-stack">
+              Push branches
+              <input
+                className="om-fld act-adm-branches"
+                aria-label={`Push branches for ${repo.name}`}
+                placeholder="Default branch"
+                value={branches.value}
+                maxLength={2048}
+                disabled={!usable}
+                onChange={(e) => branches.set(e.target.value)}
+              />
+            </label>
+            {workflow("PR workflow", prWorkflow)}
+            {workflow("Push workflow", pushWorkflow)}
+          </div>
         </td>
         <td data-label="Commit statuses">
           <div className="act-adm-stack">

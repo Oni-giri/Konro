@@ -282,6 +282,8 @@ def _github_repo(repo: Any, options: dict[str, Any]) -> AdminGitHubRepo:
         post_statuses=bool(options.get("post_statuses")),
         push_auto_run=bool(options.get("push_auto_run")),
         push_branches=options.get("push_branches", ""),
+        pr_workflow=options.get("pr_workflow", ""),
+        push_workflow=options.get("push_workflow", ""),
         post_job_statuses=bool(options.get("post_job_statuses")),
     )
 
