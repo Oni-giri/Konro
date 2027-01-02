@@ -992,7 +992,9 @@ def test_find_in_a_long_log_and_open_it_as_text(site: Seeded, open_page: Any) ->
     # The whole log, which may arrive in more than one answer.
     expect(step.locator(".act-log-bar .om-hint")).to_contain_text(f"{30_000:,} lines")
     box.evaluate("el => { el.scrollTop = el.scrollHeight; }")
-    page.wait_for_timeout(200)
+    # The scroll event schedules a frame. Wait for the new rows before checking
+    # that the old ones are gone, even when WebKit takes longer than usual.
+    expect(box.locator(".act-log-line").last).to_have_text(lines[-1])
     # The browser's find can't see a line out of view.
     assert "FIRST-NEEDLE" not in page.locator("body").inner_text()
     page.evaluate("window.__long = []")
@@ -1027,8 +1029,11 @@ def test_find_in_a_long_log_and_open_it_as_text(site: Seeded, open_page: Any) ->
     with page.context.expect_page() as opened:
         step.get_by_role("link", name="Open as text").click()
     text_page = opened.value
+    # A new tab may already have loaded about:blank before navigating to the log.
+    expected_url = f"{site.url}/admin/api/runs/{run_id}/log.txt?job_id=build&step_id=1"
+    expect(text_page).to_have_url(expected_url)
     text_page.wait_for_load_state()
-    assert text_page.url == f"{site.url}/admin/api/runs/{run_id}/log.txt?job_id=build&step_id=1"
+    assert text_page.url == expected_url
     body = text_page.locator("body").inner_text()
     assert "0000003 FIRST-NEEDLE <b>not markup</b>" in body and "0025000 LAST-NEEDLE" in body
     assert text_page.locator("b").count() == 0
