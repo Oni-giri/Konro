@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from act_ci import installation, overflow_budget, overflow_config
+from act_ci import github_merge, installation, overflow_budget, overflow_config
 from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
 
 logger = logging.getLogger("act_ci.db")
@@ -1115,6 +1115,7 @@ class Database:
                         if "pr_origin_run_id" not in {r[1] for r in conn.execute("PRAGMA table_info(runs)")}:
                             conn.execute("ALTER TABLE runs ADD COLUMN pr_origin_run_id TEXT")
                         conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES (27, ?)", (now,))
+                github_merge.migrate(conn, now)
             finally:
                 conn.close()
 

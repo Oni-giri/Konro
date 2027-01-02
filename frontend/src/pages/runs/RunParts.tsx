@@ -858,6 +858,26 @@ export function RunRail({
         <Prop k="Commit">
           <span className="om-mono act-cell-mono">{run.commit_sha ? run.commit_sha.slice(0, 12) : "—"}</span>
         </Prop>
+        {run.pull_request ? (
+          <Prop k={`PR #${run.pull_request.number}`}>
+            <span className="act-stack">
+              {run.pull_request.mode === "merge" ? "Proposed merge" : "PR head"}
+              {run.pull_request.mode === "merge" ? (
+                <>
+                  <span className="om-mono act-cell-sm" title={run.pull_request.head_sha}>
+                    Head {run.pull_request.head_sha.slice(0, 12)}
+                  </span>
+                  <span className="om-mono act-cell-sm" title={run.pull_request.base_sha ?? ""}>
+                    Base {run.pull_request.base_sha?.slice(0, 12)}
+                  </span>
+                </>
+              ) : null}
+              <span className="om-mono act-cell-sm" title={run.pull_request.tested_sha}>
+                Revision {run.pull_request.tested_sha.slice(0, 12)}
+              </span>
+            </span>
+          </Prop>
+        ) : null}
         <Prop k="Workflow">
           <span className="om-mono act-cell-sm">{run.workflow || ".github/workflows"}</span>
         </Prop>

@@ -3208,6 +3208,10 @@
             "type": "string",
             "title": "Pr Workflow"
           },
+          "test_merge": {
+            "type": "boolean",
+            "title": "Test Merge"
+          },
           "push_workflow": {
             "type": "string",
             "title": "Push Workflow"
@@ -3227,6 +3231,7 @@
           "push_auto_run",
           "push_branches",
           "pr_workflow",
+          "test_merge",
           "push_workflow",
           "post_job_statuses"
         ],
@@ -3279,6 +3284,17 @@
             ],
             "title": "Push Branches",
             "description": "Exact branch names separated by commas. Blank selects the default branch."
+          },
+          "test_merge": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Merge"
           },
           "pr_workflow": {
             "anyOf": [
@@ -4360,6 +4376,22 @@
             "type": "integer",
             "title": "Pr Number"
           },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "head",
+              "merge"
+            ],
+            "title": "Mode"
+          },
+          "merge_sha": {
+            "type": "string",
+            "title": "Merge Sha"
+          },
+          "base_sha": {
+            "type": "string",
+            "title": "Base Sha"
+          },
           "head_sha": {
             "type": "string",
             "title": "Head Sha"
@@ -4385,7 +4417,11 @@
               "started",
               "superseded",
               "closed",
-              "skipped"
+              "skipped",
+              "ready",
+              "pending",
+              "conflicted",
+              "inaccessible"
             ],
             "title": "State"
           },
@@ -4432,6 +4468,9 @@
           "id",
           "repo_name",
           "pr_number",
+          "mode",
+          "merge_sha",
+          "base_sha",
           "head_sha",
           "head_ref",
           "head_repo",
@@ -4833,6 +4872,16 @@
       },
       "AdminRun": {
         "properties": {
+          "pull_request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PullRequestRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -6662,6 +6711,62 @@
           "bytes"
         ],
         "title": "LogSize"
+      },
+      "PullRequestRevision": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "title": "Number"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "head",
+              "merge"
+            ],
+            "title": "Mode"
+          },
+          "base_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Sha"
+          },
+          "head_sha": {
+            "type": "string",
+            "title": "Head Sha"
+          },
+          "merge_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merge Sha"
+          },
+          "tested_sha": {
+            "type": "string",
+            "title": "Tested Sha"
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "mode",
+          "base_sha",
+          "head_sha",
+          "merge_sha",
+          "tested_sha"
+        ],
+        "title": "PullRequestRevision"
       },
       "QueueStatusView": {
         "properties": {

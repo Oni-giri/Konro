@@ -96,6 +96,7 @@ class PullRequestHead:
     base_repo: str
     head_repo_id: int | None
     base_repo_id: int | None
+    base_sha: str = ""
 
     def is_fork_of(self, owner_repo: tuple[str, str]) -> bool:
         """True unless GitHub clearly says the head branch is in this same repository.
@@ -149,6 +150,7 @@ def pull_request_head(obj: Any) -> PullRequestHead | None:
         base_repo=_str_field(base_repo, "full_name"),
         head_repo_id=_int_field(head_repo, "id"),
         base_repo_id=_int_field(base_repo, "id"),
+        base_sha=_str_field(base, "sha").lower(),
     )
 
 
@@ -253,6 +255,34 @@ class GitHubClient:
             if len(items) < PULLS_PER_PAGE:
                 return heads, True
         return heads, False
+
+    async def get_test_merge(
+        self, owner_repo: tuple[str, str], number: int, token: str,
+    ) -> tuple[PullRequestHead, str, str]:
+        """Only a live GET of an open PR can authorize the proposed merge object."""
+        owner, repo = owner_repo
+        response = await self._request("GET", f"/repos/{owner}/{repo}/pulls/{number}", token)
+        try:
+            item = response.json()
+        except ValueError:
+            raise GitHubError("GitHub sent an invalid pull request response") from None
+        head = pull_request_head(item)
+        if (
+            head is None or head.number != number or not SHA_RE.fullmatch(head.base_sha)
+            or head.base_repo.lower() != full_name(owner_repo).lower()
+            or item.get("state") not in ("open", "closed")
+        ):
+            raise GitHubError("GitHub sent an inconsistent pull request snapshot")
+        if item["state"] == "closed" or item.get("merged") is True:
+            return head, "closed", ""
+        if item.get("mergeable") is False:
+            return head, "conflicted", ""
+        merge = _str_field(item, "merge_commit_sha").lower()
+        if item.get("mergeable") is not True or not SHA_RE.fullmatch(merge):
+            return head, "pending", ""
+        if merge in (head.base_sha, head.head_sha):
+            raise GitHubError("GitHub returned a parent instead of the proposed merge")
+        return head, "ready", merge
 
     async def create_commit_status(
         self,

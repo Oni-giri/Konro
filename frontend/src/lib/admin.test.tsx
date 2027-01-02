@@ -386,7 +386,7 @@ const bodyOf = (url: string) => JSON.parse(sent.filter((r) => r.url === url && r
 
 describe("forms show the server's current values", () => {
   const REPO = { id: 4, name: "app", github_repo: "example/app", pr_auto_run: false, post_statuses: false,
-    push_auto_run: false, push_branches: "", pr_workflow: "", push_workflow: "", post_job_statuses: false };
+    push_auto_run: false, push_branches: "", pr_workflow: "", push_workflow: "", test_merge: false, post_job_statuses: false };
   const gh = (settings: Partial<typeof SETTINGS>, repo: Partial<typeof REPO> = {}) => ({
     settings: { ...SETTINGS, has_webhook_secret: true, ...settings },
     repos: [{ ...REPO, ...repo }],
@@ -684,7 +684,7 @@ describe("focus after an action", () => {
 
   it("GitHub's Save buttons keep the focus while saving", async () => {
     const REPO = { id: 4, name: "app", github_repo: "example/app", pr_auto_run: false, post_statuses: false,
-      push_auto_run: false, push_branches: "", pr_workflow: "", push_workflow: "", post_job_statuses: false };
+      push_auto_run: false, push_branches: "", pr_workflow: "", push_workflow: "", test_merge: false, post_job_statuses: false };
     const gates: Array<ReturnType<typeof gate>> = [];
     stubServer((method, url) => {
       if (method === "GET" && url === "/admin/api/github") return json({ settings: SETTINGS, repos: [REPO], waiting: [], recent: [] });

@@ -485,13 +485,20 @@ def test_github_tokens_and_webhook_secret_are_only_saved(admin_app: LiveApp, ope
 
 
 def test_github_repo_settings(admin_app: LiveApp, open_page: Any) -> None:
-    repo = admin_app.seeded["repo"]  # type: ignore[attr-defined]
+    # Switching modes invalidates old approvals. Leave the shared fork fixture alone.
+    repo = admin_app.app.state.service.create_repo_admin(
+        name="merge-settings", git_url="https://github.com/example/merge-settings.git",
+        credential_type="none",
+    )
     page, watch = _open(open_page, f"{admin_app.url}/github", "GitHub")
     gitlab = page.get_by_role("row", name=re.compile("gitlab-repo"))
     assert "Not a github.com URL" in gitlab.inner_text()
     assert gitlab.get_by_role("checkbox").first.is_disabled()
     auto = page.get_by_label(f"Run new PR commits for {repo['name']}")
     auto.check()
+    merge = page.get_by_label(f"Test proposed merge for {repo['name']}")
+    assert not merge.is_checked()
+    merge.check()
     page.get_by_label(f"Post results for {repo['name']}").check()
     page.get_by_label(f"Post job results for {repo['name']}").check()
     page.get_by_label(f"Run pushes for {repo['name']}").check()
@@ -510,6 +517,7 @@ def test_github_repo_settings(admin_app: LiveApp, open_page: Any) -> None:
     page.reload()
     branches.wait_for()
     assert branches.input_value() == "main,release/next"
+    assert merge.is_checked() and saved["test_merge"]
     assert pr_path.input_value() == saved["pr_workflow"] == ".github/workflows/pr.yml"
     assert push_path.input_value() == saved["push_workflow"] == ".github/workflows/tests.yml"
 

@@ -73,7 +73,8 @@ You can also [send failure alerts](repositories.md#failure-alerts) for these run
    repository and click the **Save** button in its row.
 
 Konro then checks GitHub's list of open pull requests every 60 seconds
-(`KONRO_GITHUB_POLL_SECONDS`, at least 15). For each new head commit it queues one run:
+(`KONRO_GITHUB_POLL_SECONDS`, at least 15). By default it tests the **PR head**.
+For each new head commit it queues one run.
 
 - The run tests exactly that commit, with the `pull_request` event. act gets a small event file,
   so `github.event.pull_request.number`, `github.head_ref` and `github.base_ref` work.
@@ -92,6 +93,41 @@ Konro then checks GitHub's list of open pull requests every 60 seconds
   affects runs.
 
 Pull requests from forks never start on their own. See below.
+
+## Test the proposed merge
+
+Enable **Test proposed merge** alongside **Run new PR commits** for a repository. The same
+pull request read token and repository checkout permissions apply. Use a separate commit
+status token if you want to publish results. No publishing token or privileged PR event is
+needed. The default remains PR head on existing installations.
+
+For each open PR, Konro reads [GitHub's test merge](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request).
+A signed PR or push event wakes the poller. Reordered events cannot directly queue an older
+revision. Each revision records the repository, PR, branch, head, base, proposed merge and
+selected workflow. At checkout Konro fetches `refs/pull/<number>/merge` from the base
+repository, verifies the commit and its ordered base and head parents, and runs that tree.
+The event keeps both parent SHAs. A change to either parent or to the merge object replaces
+the old run. This follows the [GitHub pull request event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
+
+- **Pending** means GitHub is computing a merge. Konro backs off between checks and respects
+  rate limits. **Conflicted** requires resolving the conflict on GitHub. For **inaccessible**,
+  check repository visibility and token permissions. A closed PR stops further testing.
+- If the merge ref changes or disappears during checkout, Konro retries the fetch, then
+  reports a failure. The next poll reconciles the current PR. A historical retry requests
+  only the recorded object and can fail if GitHub no longer serves it.
+- A fork always requires approval for the particular proposed merge. Inspect the base, head
+  and merge before approving. Changing the merge requires fresh approval. All fork
+  restrictions below still apply.
+- Check **Run details** or the `pull_request` field in the API and MCP for both parents and
+  the target revision. `commit_sha` records the actual checkout. Old head records may lack
+  a base SHA. Roll back with the database backup made before the schema upgrade.
+
+With a selected `tests.yml`, the whole-workflow context is `konro/merge/tests.yml` on the
+merge commit. With no selection it is `konro/merge/all`. A head check and a partial retry
+cannot publish a passing whole-merge status. Before requiring it, compare both systems on
+a disposable PR, confirm the tested SHAs and inspect GitHub's merge box, including after a
+base change. GitHub [may use head checks when no merge status exists](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks#conflicts-between-head-commit-and-test-merge-commit).
+Keep the existing gate while evaluating. Merge queues and `merge_group` events are separate.
 
 ## Fork pull requests
 

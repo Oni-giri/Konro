@@ -174,6 +174,7 @@ function WaitingRow({ commit }: { commit: PrCommit }) {
           <span className="act-stack">
             #{commit.pr_number}
             <Commit sha={commit.head_sha} />
+            <MergeDetails commit={commit} />
           </span>
         </td>
         <td className="act-c-act">
@@ -220,6 +221,8 @@ function Repositories({ data }: { data: GitHubPage }) {
       <p>
         Konro checks for new pull request commits every {data.settings.poll_seconds} seconds. Each new commit
         replaces the previous run of that pull request. Open pull requests start with their next commit.
+        By default Konro tests the PR head. <strong>Test proposed merge</strong> checks the combined
+        result and tests again when the base changes. Fork merges require separate approval.
       </p>
       <p>
         <strong>Run pushes</strong> requires the webhook below{data.settings.webhook_enabled ? "" : " (currently off)"}.
@@ -268,6 +271,7 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
   const toast = useToast();
   // Each field follows the server until edited. Send only the edited fields.
   const autoRun = useDraft(repo.pr_auto_run);
+  const testMerge = useDraft(repo.test_merge);
   const statuses = useDraft(repo.post_statuses);
   const pushes = useDraft(repo.push_auto_run);
   const branches = useDraft(repo.push_branches);
@@ -276,10 +280,11 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
   const jobs = useDraft(repo.post_job_statuses);
   const usable = repo.github_repo !== null;
   const submit = () => {
-    const fields = [autoRun, statuses, pushes, branches, prWorkflow, pushWorkflow, jobs];
+    const fields = [autoRun, testMerge, statuses, pushes, branches, prWorkflow, pushWorkflow, jobs];
     void save.run(
       {
         ...(autoRun.dirty ? { pr_auto_run: autoRun.value } : {}),
+        ...(testMerge.dirty ? { test_merge: testMerge.value } : {}),
         ...(statuses.dirty ? { post_statuses: statuses.value } : {}),
         ...(pushes.dirty ? { push_auto_run: pushes.value } : {}),
         ...(branches.dirty ? { push_branches: branches.value } : {}),
@@ -341,6 +346,7 @@ function RepoRow({ repo }: { repo: GitHubRepo }) {
         <td data-label="Automatic runs">
           <div className="act-adm-stack">
             {toggle("Run new PR commits", autoRun)}
+            {toggle("Test proposed merge", testMerge)}
             {toggle("Run pushes", pushes)}
           </div>
         </td>
@@ -615,6 +621,19 @@ function WebhookForm({ settings }: { settings: GitHubSettings }) {
 
 // ---- Recent pull request commits ----
 
+function MergeDetails({ commit }: { commit: PrCommit }) {
+  if (commit.mode !== "merge") return null;
+  return (
+    <>
+      {commit.base_sha ? <span>Base <Commit sha={commit.base_sha} /></span> : null}
+      {commit.merge_sha ? <span>Merge <Commit sha={commit.merge_sha} /></span> : null}
+      {commit.state === "pending" && <span>GitHub is preparing the merge. Konro will retry.</span>}
+      {commit.state === "conflicted" && <span>Resolve conflicts on GitHub.</span>}
+      {commit.state === "inaccessible" && <span>Check pull request read access. Konro will retry.</span>}
+    </>
+  );
+}
+
 function Recent({ commits }: { commits: PrCommit[] }) {
   return (
     <section className="om-card act-adm-flush" aria-labelledby="gh-recent-title">
@@ -659,6 +678,7 @@ function Recent({ commits }: { commits: PrCommit[] }) {
                   <span className="act-stack">
                     #{c.pr_number}
                     <Commit sha={c.head_sha} />
+                    <MergeDetails commit={c} />
                   </span>
                 </td>
                 <td data-label="From">

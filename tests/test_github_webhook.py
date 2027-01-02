@@ -235,3 +235,23 @@ def test_turning_the_webhook_on_opens_nothing_else(tmp_path: Path) -> None:
         resp = _post(outside, _event("synchronize", sha("b")), delivery="o-1")
         assert resp.status_code == 200
         assert "run_" not in resp.text
+
+
+async def test_delayed_merge_webhook_only_wakes_authoritative_poll(tmp_path):
+    from tests.test_github_merge import merge_app, snapshot
+
+    state, fake, _ = await merge_app(tmp_path)
+    gh = state.github
+    old = snapshot()
+    fake.pulls["example/app"] = [snapshot(base=sha("moved"), merge=sha("current"))]
+    delayed = json.dumps({
+        "action": "closed", "repository": {"full_name": "example/app"}, "pull_request": old,
+    }).encode()
+    assert gh.handle_webhook_event("pull_request", "merge-id", delayed)["repos"]["app"] == "checking_merge"
+    assert gh._poll_now.is_set()
+    assert gh.handle_webhook_event("pull_request", "merge-id", delayed)["result"] == "duplicate_delivery"
+    await gh.poll_once()
+    gh.handle_webhook_event("pull_request", "merge-id-2", delayed)
+    await gh.poll_once()
+    run, = state.db.list_runs()
+    assert run["requested_ref"] == sha("current") and run["status"] == "queued"

@@ -283,6 +283,7 @@ def _github_repo(repo: Any, options: dict[str, Any]) -> AdminGitHubRepo:
         push_auto_run=bool(options.get("push_auto_run")),
         push_branches=options.get("push_branches", ""),
         pr_workflow=options.get("pr_workflow", ""),
+        test_merge=bool(options.get("test_merge")),
         push_workflow=options.get("push_workflow", ""),
         post_job_statuses=bool(options.get("post_job_statuses")),
     )
@@ -293,6 +294,9 @@ def _pr_commit(row: dict[str, Any]) -> AdminPrCommit:
         id=int(row["id"]),
         repo_name=row["repo_name"],
         pr_number=int(row["pr_number"]),
+        mode=row["mode"],
+        merge_sha=row["merge_sha"],
+        base_sha=row["base_sha"],
         head_sha=row["head_sha"],
         head_ref=row["head_ref"] or "",
         head_repo=row["head_repo"] or "",
