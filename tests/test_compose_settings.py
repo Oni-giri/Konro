@@ -356,6 +356,7 @@ def test_every_web_variable_has_its_own_name_and_shape(compose_file):
     for name in PROTECTED:
         inputs["KONRO_" + name] = "${KONRO_" + name + ":-}"
         inputs["ACT_CI_INPUT_" + name] = "${ACT_CI_" + name + ":-}"
+        inputs["ACT_CI_TEMPLATE_" + name] = env["ACT_CI_" + name]
     assert inputs.items() <= env.items()
     wrong = {}
     for key, value in env.items():
@@ -797,3 +798,74 @@ def test_deployment_default_and_actual_inputs_are_distinct(compose_file, monkeyp
     assert cfg.overridden == {DELAY, DOCKER, "CONCURRENT_JOBS", "DEFAULT_RUN_CPUS"}
     assert cfg.overflow.after_seconds == 0
     assert not cfg.allow_dind_jobs and cfg.default_run_cpus == 1
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_direct_service_overrides_replace_legacy_rendered_values(compose_file, monkeypatch):
+    from act_ci.env import env_setting
+
+    _apply_compose_env(compose_file, {"ACT_CI_OVERFLOW_PROVIDER": "daytona", "ACT_CI_OVERFLOW_API_KEY": "test-provider"}, monkeypatch)
+    direct = {
+        "OVERFLOW_AFTER_SECONDS": "120", "OVERFLOW_MAX_MACHINES": "0", "OVERFLOW_MAX_HOURS": "4",
+        "DEFAULT_RUN_RAM_MB": "2048", "DEFAULT_RUN_CPUS": "1", "CONCURRENT_JOBS": "3",
+        "ALLOW_DIND_JOBS": "0" if PROFILES[compose_file] == "single" else "1",
+    }
+    # The environment block of an override file is merged *after* interpolation.
+    for name in PROTECTED:
+        monkeypatch.setenv("ACT_CI_" + name, direct[name])
+    settings = load_settings()
+    assert settings.overridden == set(PROTECTED)
+    assert {k: env_setting(k) for k in PROTECTED} == direct
+    assert settings.overflow.max_machines == 0
+    assert settings.overflow.after_seconds == 120
+    assert settings.overflow.max_hours == 4
+    monkeypatch.setenv("ACT_CI_OVERFLOW_AFTER_SECONDS", "0")
+    explicit = load_settings()
+    assert explicit.overflow.after_seconds == 0 and "OVERFLOW_AFTER_SECONDS" in explicit.overridden
+    monkeypatch.setenv("KONRO_OVERFLOW_AFTER_SECONDS", "45")
+    assert load_settings().overflow.after_seconds == 45
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_direct_legacy_override_over_host_input_and_invalid_value(compose_file, monkeypatch):
+    _apply_compose_env(compose_file, {
+        "ACT_CI_OVERFLOW_PROVIDER": "daytona", "ACT_CI_OVERFLOW_API_KEY": "test-provider",
+        "ACT_CI_OVERFLOW_AFTER_SECONDS": "15",
+        "ACT_CI_DEFAULT_RUN_CPUS": "1", "KONRO_ALLOW_DIND_JOBS": "0",
+    }, monkeypatch)
+    monkeypatch.setenv("ACT_CI_OVERFLOW_AFTER_SECONDS", "30")
+    monkeypatch.setenv("ACT_CI_DEFAULT_RUN_CPUS", "2")
+    monkeypatch.setenv("ACT_CI_ALLOW_DIND_JOBS", "1")
+    cfg = load_settings()
+    assert cfg.overflow.after_seconds == 30
+    assert cfg.default_run_cpus == 2 and "DEFAULT_RUN_CPUS" in cfg.overridden
+    assert not cfg.allow_dind_jobs
+    monkeypatch.setenv("ACT_CI_OVERFLOW_AFTER_SECONDS", "-1")
+    with pytest.raises(ValueError):
+        load_settings()
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_service_clearing_does_not_restore_shadowed_host_values(compose_file, monkeypatch, blank):
+    _apply_compose_env(compose_file, {
+        "ACT_CI_OVERFLOW_PROVIDER": "daytona", "ACT_CI_OVERFLOW_API_KEY": "test-provider",
+        "KONRO_OVERFLOW_AFTER_SECONDS": "0", "ACT_CI_OVERFLOW_AFTER_SECONDS": "30",
+        "KONRO_ALLOW_DIND_JOBS": "1", "ACT_CI_DEFAULT_RUN_RAM_MB": "128",
+    }, monkeypatch)
+    for name in ("KONRO_ALLOW_DIND_JOBS", "KONRO_OVERFLOW_AFTER_SECONDS",
+                 "KONRO_CONCURRENT_JOBS", "ACT_CI_DEFAULT_RUN_RAM_MB"):
+        monkeypatch.setenv(name, blank)
+    cfg = load_settings()
+    assert cfg.overridden == {"OVERFLOW_AFTER_SECONDS"}
+    assert cfg.overflow.after_seconds == 30
+    assert cfg.allow_dind_jobs == (PROFILES[compose_file] == "single")
+    monkeypatch.setenv("ACT_CI_OVERFLOW_AFTER_SECONDS", blank)
+    assert not load_settings().overridden
+
+
+def test_upgrading_image_before_template_keeps_050_defaults(monkeypatch):
+    _apply_compose_env("docker-compose.yml", {"ACT_CI_DEFAULT_RUN_CPUS": "1"}, monkeypatch)
+    for name in PROTECTED:
+        monkeypatch.delenv("ACT_CI_TEMPLATE_" + name)
+    assert load_settings().overridden == {"DEFAULT_RUN_CPUS"}
