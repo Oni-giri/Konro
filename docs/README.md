@@ -33,4 +33,4 @@ Start with [a bearer token](repositories.md#api-tokens). Choose a viewer for rea
 
 ## Work on Konro
 
-[Development and tests](development.md) · [Web app](../frontend/DEVELOPMENT.md) · [Release guide](releasing.md) · [Back to the project](../README.md)
+[Development and tests](development.md) · [CI pilot and recovery](ci-pilot.md) · [Web app](../frontend/DEVELOPMENT.md) · [Release guide](releasing.md) · [Back to the project](../README.md)
