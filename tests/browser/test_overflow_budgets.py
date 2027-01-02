@@ -192,6 +192,28 @@ def test_impact_hides_overflow_when_unconfigured(live_app: LiveApp, open_page: A
     assert page.get_by_role("heading", name="Overflow rental budgets").count() == 0
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_period_change_keeps_impact_readable(overflow_app: LiveApp, open_page: Any, theme: str) -> None:
+    page, _ = open_page(f"{overflow_app.url}/impact", wait=None, viewport=PHONE, scheme=theme, theme=theme)
+    page.get_by_text("Showing the last 30 days.").wait_for()
+    section = page.locator('section[aria-labelledby="impact-overflow-title"]')
+    section.wait_for()
+    # Hold the response so axe always sees the old numbers while the next period loads.
+    held: list[Any] = []
+    page.route(re.compile(r"/admin/api/impact\?days=7$"), held.append, times=1)
+    page.get_by_label("Last").select_option("7")
+    page.locator('main [aria-busy="true"]').filter(has_text="Queue and capacity").wait_for()
+    try:
+        page.get_by_text("Loading the last 7 days. Still showing the last 30 days.").wait_for()
+        assert _axe(page) == []
+        assert section.is_visible()
+        _no_sideways_scroll(page)
+    finally:
+        assert len(held) == 1
+        held[0].continue_()
+    page.get_by_text("Showing the last 7 days.").wait_for()
+
+
 def test_impact_overflow_budgets_controls_persistence_and_a11y(
     overflow_app: LiveApp, open_page: Any
 ) -> None:
