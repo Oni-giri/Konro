@@ -676,3 +676,23 @@ def test_repos_reads_a_fixed_number_of_queries(api: Api, monkeypatch: pytest.Mon
 def test_admin_repo_model_has_no_secret_fields() -> None:
     fields = set(AdminRepo.model_fields)
     assert not fields & {"credential_value", "encrypted_credential", "encrypted_secrets", "secrets"}
+
+
+def test_group_policy_admin_and_read_only_preview(limits_api):
+    from tests.test_group_plan import PATH, WORKFLOW
+
+    api, repo = limits_api
+    prefix = f"/repos/{repo['id']}"
+    url = f"{prefix}/groups"
+    data = {"workflow_path": PATH, "parallel": 2, "rentals": 0}
+    assert api.send("PUT", url, data, csrf=False).status_code == 403
+    for extra in ({"parallel": 17}, {"rentals": -1}, {"workflow_path": "../work.yml"},
+                  {"rentals": True}, {"rentals": 2, "parallel": 0}, {"parallel": 1.5}):
+        assert api.send("PUT", url, dict(data, **extra)).status_code in (400, 422)
+    preview = {"workflow": WORKFLOW, "branch": "main", "event": "push"}
+    response = api.send("POST", url + "/preview", preview)
+    assert [g["value"] for g in response.json()["groups"]] == ["api", "storage", "browser", "cli"]
+    assert api.get(prefix + "/limits").json()["group_policies"] == []
+    assert not api.app.state.db.list_runs()
+    assert api.send("PUT", url, data).json()["group_policies"] == [data]
+    assert api.send("PUT", url, dict(data, parallel=0)).json()["group_policies"] == []

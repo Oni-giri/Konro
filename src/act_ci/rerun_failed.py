@@ -20,7 +20,7 @@ import re
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
-from act_ci import github_store
+from act_ci import github_store, group_store
 from act_ci.models import (
     NotFoundError,
     Principal,
@@ -78,6 +78,9 @@ def _failed_jobs(svc: CiService, run_id: str, *, timed_out: bool = False) -> lis
     (their steps end ``cancelled``) count as failed too: those are the ones worth rerunning."""
     from act_ci.service import validate_job_id
 
+    grouped = group_store.job_states(svc.db, run_id)
+    if grouped:
+        return [validate_job_id(job) for job, state in grouped.items() if state in ("failed", "timed_out", "cancelled")]
     jobs = [
         j
         for j in svc.db.failed_job_ids(run_id, include_cancelled=timed_out)
@@ -172,6 +175,7 @@ def rerun_failed_jobs(
         raise refuse(f"invalid_request:{exc.detail}", exc.detail) from None
 
     def link(conn: sqlite3.Connection, new_row: dict[str, Any]) -> None:
+        group_store.copy_retry(conn, run_id, new_row["id"], new_row["job_filter"], failed_only=True)
         conn.execute(
             "UPDATE runs SET rerun_of_run_id = ?, pr_origin_run_id = ? WHERE id = ?",
             (run_id, pr_commit["run_id"] if pr_commit else None, new_row["id"]),

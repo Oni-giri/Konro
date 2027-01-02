@@ -31,6 +31,7 @@ import {
   ArtifactsCard,
   ContainersCard,
   FailuresCard,
+  GroupsCard,
   OverlayCard,
   PartialCard,
   PlainOutput,
@@ -136,6 +137,7 @@ function RunDetailsPage({ runId }: { runId: string }) {
             {details.run.reused ? <ReusedCard run={details.run} /> : null}
             {details.run.partial ? <PartialCard run={details.run} /> : null}
             <RerunsCard run={details.run} rerunJobs={actions.data?.rerun_jobs ?? []} />
+            <GroupsCard run={details.run} />
             <FailuresCard report={report.data} />
             <OverlayCard details={details} />
             <ArtifactsCard report={report.data} isPrivate={details.run.private} />

@@ -19,7 +19,7 @@ _UNSET: Any = object()
 from act_ci.artifact_reports import iter_artifact_reports
 from act_ci.artifacts import ArtifactStore, KeptFile
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
-from act_ci import github_store, overflow_budget, rerun_failed
+from act_ci import github_store, group_store, overflow_budget, rerun_failed
 from act_ci.git_refs import unsafe_ref_reason
 from act_ci.failed_tests import RunFailuresResponse, build_run_failures
 from act_ci.failures_cache import RunFailuresCache
@@ -1829,7 +1829,11 @@ class CiService:
                     "merge_sha": pr["merge_sha"] or None,
                     "tested_sha": pr["merge_sha"] or pr["head_sha"],
                 }
+        groups = None
+        if not redact_private and pr_rows is None:
+            groups = group_store.public_groups(self.db, row["id"], masker.mask) or None
         return RunPublicView(
+            groups=groups,
             pull_request=revision,
             id=row["id"],
             repo=row["repo_name"],
@@ -2152,6 +2156,7 @@ class CiService:
                 wait_fields["hint"] = run_wait.RERUNS_HINT
         return RunWaitResult(
             run_id=view.id,
+            groups=view.groups,
             repo=view.repo,
             status=view.status,
             finished=finished,
@@ -2433,6 +2438,7 @@ class CiService:
             )
             raise
         def link_original(conn: sqlite3.Connection, run: dict[str, Any]) -> None:
+            group_store.copy_retry(conn, run_id, run["id"], row.get("job_filter"), failed_only=False)
             # A full rerun is distinct from a failed-job retry. Preserve its
             # original PR event and selection checks without marking it partial.
             if pr_commit is not None:

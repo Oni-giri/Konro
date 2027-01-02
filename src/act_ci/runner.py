@@ -39,7 +39,8 @@ from act_ci.artifacts import (
 )
 from act_ci.cache_proxy import ARTIFACTS as ARTIFACT_PROXY
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
-from act_ci import github_store, overflow, overflow_budget, overflow_config
+from act_ci import github_store, group_plan, group_store, overflow, overflow_budget, overflow_config
+from act_ci.workflow_yaml import WorkflowRefused
 from act_ci.git_refs import is_branch_head
 from act_ci.cache_proxy import read_address as read_cache_proxy_address
 from act_ci.cache_proxy import socket_path as cache_socket_path
@@ -477,9 +478,15 @@ class RunnerWorker:
     def notify_enqueued(self) -> None:
         self._wake_event.set()
 
+    def _settle_groups(self) -> None:
+        for parent in group_store.reconcile(self.db):
+            self.schedule_callback(parent.get("callback_url"), parent["id"], parent["status"])
+
     def notify_cancel(self, run_id: str) -> None:
+        self._settle_groups()
+        children = group_store.active_children(self.db, run_id)
         for st in self.slots:
-            if st.active_run_id == run_id:
+            if st.active_run_id == run_id or st.active_run_id in children:
                 st.cancel_event.set()
         self._wake_event.set()
 
@@ -718,7 +725,7 @@ class RunnerWorker:
                 run_row, slot_state=slot_state, defer_callback=True
             )
         except asyncio.CancelledError:
-            cur_row = self.db.get_run(run_id)
+            cur_row = self.db.get_worker_run(run_id)
             if cur_row and cur_row["status"] == "running":
                 self.db.finish_run(
                     run_id,
@@ -763,6 +770,7 @@ class RunnerWorker:
     async def _worker_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
+                self._settle_groups()
                 await self.deliver_pending_callbacks()
                 await self._recover_unhealthy_slots()
 
@@ -1318,6 +1326,8 @@ class RunnerWorker:
                     logger.warning("Overflow refund for %s deferred to cleanup", run_id)
                     if self.pool:
                         self.pool.request_cleanup()
+            if run_row.get("plan_run_id"):
+                self._settle_groups()
 
     async def _run_workflow(
         self, run_row: dict[str, Any], slot_state: SlotState, *, defer_callback: bool
@@ -1445,12 +1455,35 @@ class RunnerWorker:
                 self.db.set_run_commit_sha(run_id, deferred_sha)
                 deferred_sha = None
 
+        planned = False
+        execution: group_store.Execution | None = None
+
         def before_remote_start() -> None:
             nonlocal remote_started
+            if execution and not group_store.before_execution(self.db, run_id, remote=True, starting=True):
+                raise overflow.LocalOnly
             record_deferred_commit()
             remote_started = True  # Never requeue if act could have started.
 
         try:
+            execution = group_store.execution(self.db, run_row)
+            if execution:
+                if self._is_cancelled(run_id, slot_state):
+                    raise _RunCancelled()
+                remaining = (execution.deadline - _utc_now()).total_seconds()
+                deadline = min(deadline, asyncio.get_running_loop().time() + remaining)
+                if _utc_now() >= execution.deadline:
+                    raise _RunTimedOut()
+                if execution.repo_version != repo_row["updated_at"] or untrusted:
+                    raise WorkflowRefused("Repository settings changed after planning. Run the workflow again.")
+                if not group_store.before_execution(self.db, run_id, remote=slot.remote, starting=False):
+                    if slot.remote:
+                        raise overflow.LocalOnly
+                    if self._is_cancelled(run_id, slot_state):
+                        raise _RunCancelled()
+                    if _utc_now() >= execution.deadline:
+                        raise _RunTimedOut()
+                    raise WorkflowRefused("The test group is no longer authorized.")
             # Never let this run use the previous run's refs or cache.
             slot_state.remote_refs, slot_state.cache = "", None
             slot.ensure_dirs()
@@ -1523,6 +1556,9 @@ class RunnerWorker:
             pinned = run_row.get("commit_sha") if not run_row.get("push_branch") else None
             merge = pr_commit if pr_commit and pr_commit.get("mode") == "merge" else None
             historical = bool(run_row.get("rerun_of_run_id") or run_row.get("pr_origin_run_id"))
+            if execution and merge:
+                parent = self.db.get_run(run_row["plan_run_id"]) or {}
+                historical = bool(parent.get("pr_origin_run_id") or parent.get("rerun_of_run_id"))
             if merge:
                 identity = parse_github_repo(repo_row["git_url"])
                 policy = github_store.get_repo_settings(self.db, int(repo_row["id"]))
@@ -1669,6 +1705,31 @@ class RunnerWorker:
                 run_tmp_dir=run_tmp_dir,
             )
 
+            should_plan = (
+                not execution and not untrusted and not slot.remote and not changed
+                and group_store.enabled(self.db, run_row)
+            )
+            if execution or should_plan:
+                branch = (
+                    pr_commit.get("base_ref", "") if pr_commit
+                    else run_row.get("push_branch") or run_row.get("requested_ref", "")
+                )
+                if execution:
+                    branch = execution.branch
+                elif run_row.get("job_filter"):
+                    branch = group_store.retry_branch(self.db, run_id) or branch
+                assert workflow_arg is not None
+                plan = await asyncio.to_thread(
+                    group_plan.checkout_plan, workspace_dir, workflow_arg,
+                    run_row.get("event_name") or "push", branch,
+                )
+                if execution:
+                    await asyncio.to_thread(
+                        group_plan.prepare_group, workspace_dir, workflow_arg, plan,
+                        execution.group, execution.digest,
+                    )
+                    run_row["_evidence"] = group_plan.Evidence(execution.group)
+
             if not (self.settings.allow_dind_jobs and repo_row.get("allow_dind")):
                 # Jobs without Docker access mustn't ask act for it (ACT-31): checked after
                 # overlay files and a replacement workflow are written.
@@ -1682,6 +1743,26 @@ class RunnerWorker:
                 except DockerAccessRefused as exc:
                     raise _WorkflowRefused(str(exc)) from None
 
+            if should_plan:
+                if plan.groups or run_row.get("job_filter"):
+                    if self._is_cancelled(run_id, slot_state):
+                        raise _RunCancelled()
+                    count = group_store.freeze(
+                        self.db, run_id, plan, repo_row, timeout_seconds,
+                        pr_origin=pr_commit["run_id"] if pr_commit else None, branch=branch,
+                    )
+                    if not count:
+                        raise _RunCancelled()
+                    planned = True
+                    self._append_system_step(
+                        run_id, step_id="groups", step_name="Plan test groups",
+                        status="passed", exit_code=0, text=f"Planned {count} isolated groups at {commit_sha}.\n",
+                    )
+                    raise _GroupsPlanned()
+                self._append_system_step(
+                    run_id, step_id="groups", step_name="Plan test groups",
+                    status="skipped", exit_code=0, text=f"{plan.reason} Running the workflow together.\n",
+                )
             if slot.remote:
                 store_key_after_pass = False
                 act_rc = await self._invoke_act(
@@ -1749,7 +1830,7 @@ class RunnerWorker:
                     untrusted=untrusted,
                     cache_plan=self._cache_plan(run_row, commit_sha, slot_state, untrusted),
                 )
-                store_key_after_pass = await self._check_for_reusable_result(
+                store_key_after_pass = False if execution else await self._check_for_reusable_result(
                     workspace_dir=workspace_dir, **reuse_args
                 )
 
@@ -1834,6 +1915,8 @@ class RunnerWorker:
             if not slot.remote and self._is_cancelled(run_id, slot_state):
                 raise _RunCancelled()
 
+            if execution and act_rc == 0 and not run_row["_evidence"].passed():
+                raise WorkflowRefused("Missing or inconsistent evidence for the selected test group.")
             if cgroup_oom_killed:
                 final_status = "failed"
                 final_exit_code = 137
@@ -1888,10 +1971,12 @@ class RunnerWorker:
                     "result was reused and nothing was run. Use Run again to run it anyway.\n"
                 ),
             )
+        except _GroupsPlanned:
+            pass
         except _RunCancelled:
             final_status = "cancelled"
             final_exit_code = -1
-            fresh_row = self.db.get_run(run_id)
+            fresh_row = self.db.get_worker_run(run_id)
             if fresh_row is None:
                 return
             replaced_by = fresh_row.get("replaced_by_run_id")
@@ -1930,6 +2015,14 @@ class RunnerWorker:
                 status="failed",
                 exit_code=1,
                 text=final_error + "\n",
+            )
+        except WorkflowRefused as exc:
+            final_status = "failed"
+            final_exit_code = 1
+            final_error = masker.mask(f"Cannot execute the test group plan. {exc}")
+            self._append_system_step(
+                run_id, step_id="group-check", step_name="Check test groups",
+                status="failed", exit_code=1, text=final_error + "\n",
             )
         except _WorkflowRefused as exc:
             final_status = "failed"
@@ -1977,7 +2070,7 @@ class RunnerWorker:
                 logger.warning("Database unavailable during overflow setup for %s", run_id)
                 requeue_local = True
             else:
-                if slot.remote and self.db.get_run(run_id) is None:
+                if slot.remote and self.db.get_worker_run(run_id) is None:
                     return
                 final_status = "failed"
                 final_exit_code = 1
@@ -2027,6 +2120,12 @@ class RunnerWorker:
                     slot.slot_id,
                 )
 
+        if planned:
+            if cleanup_ok:
+                self.db.release_run_reservation(run_id)
+            self.notify_enqueued()
+            return
+
         if requeue_local:
             try:
                 requeued = self.db.requeue_overflow(run_id)
@@ -2041,7 +2140,7 @@ class RunnerWorker:
                 return
             # A cancellation during checkout teardown must finish now,
             # even if no local slots are available to process the queue.
-            current = self.db.get_run(run_id)
+            current = self.db.get_worker_run(run_id)
             if not current:
                 return
             final_status = "cancelled"
@@ -2146,7 +2245,7 @@ class RunnerWorker:
             if st.active_run_id == run_id and st.cancel_event.is_set():
                 return True
         try:
-            fresh = self.db.get_run(run_id)
+            fresh = self.db.get_worker_run(run_id)
         except sqlite3.Error:
             # A missed poll shouldn't kill a running job. Preflight checks,
             # including every check before uploading or starting, stay strict.
@@ -2758,6 +2857,11 @@ class RunnerWorker:
             cache_url=target_state.cache.url if target_state.cache is not None else None,
         )
 
+        evidence: group_plan.Evidence | None = run_row.get("_evidence")
+        if evidence:
+            cmd.extend(evidence.group.selector())
+            cmd[cmd.index("--concurrent-jobs") + 1] = "1"
+
         incomplete_log = False
 
         def _write_log(save: Callable[..., None], **entry: Any) -> None:
@@ -2826,6 +2930,8 @@ class RunnerWorker:
                     decoded = raw_line.decode("utf-8", errors="replace")
                     parsed = parse_act_json_line(decoded)
                     if parsed is not None:
+                        if evidence:
+                            evidence.observe(parsed)
                         mapped = map_act_json_event(parsed)
                         if mapped["append_text"] or mapped["status"]:
                             job_name_m = masker.mask(mapped["job_name"])
@@ -2961,6 +3067,9 @@ class RunnerWorker:
                     and latest["updated_at"] == repo_row["updated_at"]
                     and latest["name"] == repo_row["name"]
                     and latest["allow_overflow"]
+                    and (not evidence or group_store.before_execution(
+                        self.db, run_id, remote=True, starting=False
+                    ))
                     and not overflow_config.origin_has_embedded_credentials(latest["git_url"])
                     and not self._job_allowed_networks(latest)
                     and not runner_build.builds_runner_image(latest)
@@ -3049,6 +3158,12 @@ class RunnerWorker:
         if runtime_url is not None:
             env["ACTIONS_RUNTIME_URL"] = runtime_url  # act gives jobs this, and RESULTS_URL
 
+        if evidence and not group_store.before_execution(self.db, run_id, remote=False, starting=True):
+            if self._is_cancelled(run_id, target_state):
+                raise _RunCancelled()
+            if asyncio.get_running_loop().time() >= deadline:
+                raise _RunTimedOut()
+            raise WorkflowRefused("This test group has already started or is no longer authorized.")
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=str(act_cwd or workspace_dir),
@@ -3881,6 +3996,10 @@ class _ResultReused(Exception):
         super().__init__(original_run_id)
         self.original_run_id = original_run_id
         self.finished_at = finished_at
+
+
+class _GroupsPlanned(Exception):
+    """Stop the planning checkout before any project code runs."""
 
 
 class _RunCancelled(Exception):

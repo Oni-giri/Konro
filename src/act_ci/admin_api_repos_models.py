@@ -225,8 +225,35 @@ class RamSuggestion(BaseModel):
     oom_warning: bool
 
 
+class GroupPolicy(_Strict):
+    workflow_path: str = Field(min_length=1, max_length=256)
+    parallel: int = Field(ge=0, le=16, strict=True)
+    rentals: int = Field(ge=0, le=64, strict=True)
+
+
+class GroupPreviewInput(_Strict):
+    workflow: str = Field(min_length=1, max_length=512 * 1024)
+    event: str = Field(min_length=1, max_length=40)
+    branch: str = Field(max_length=255)
+
+
+class PreviewGroup(BaseModel):
+    job: str
+    index: int
+    total: int
+    parallel: int
+    axis: str
+    value: str
+
+
+class GroupPreview(BaseModel):
+    groups: list[PreviewGroup]
+    reason: str
+
+
 class AdminRepoLimits(BaseModel):
     repo_id: int
+    group_policies: list[GroupPolicy] = Field(default_factory=list)
     limits: ResourceLimitsView
     suggestions: list[RamSuggestion]
     suggestion_min_runs: int

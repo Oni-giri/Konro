@@ -1283,6 +1283,132 @@
         }
       }
     },
+    "/admin/api/repos/{repo_id}/groups": {
+      "put": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Group Policy",
+        "description": "Only administrators can authorize additional capacity and total rental starts.",
+        "operationId": "admin_group_policy",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupPolicy"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRepoLimits"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/api/repos/{repo_id}/groups/preview": {
+      "post": {
+        "tags": [
+          "admin-api"
+        ],
+        "summary": "Admin Preview Groups",
+        "description": "Inspect proposed YAML without checking out or executing any project code.",
+        "operationId": "admin_preview_groups",
+        "parameters": [
+          {
+            "name": "repo_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Repo Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupPreviewInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupPreview"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Refused or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/api/repos/{repo_id}/limits/accept": {
       "post": {
         "tags": [
@@ -4721,6 +4847,13 @@
             "type": "integer",
             "title": "Repo Id"
           },
+          "group_policies": {
+            "items": {
+              "$ref": "#/components/schemas/GroupPolicy"
+            },
+            "type": "array",
+            "title": "Group Policies"
+          },
           "limits": {
             "$ref": "#/components/schemas/ResourceLimitsView"
           },
@@ -4872,6 +5005,20 @@
       },
       "AdminRun": {
         "properties": {
+          "groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RunGroupView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Groups"
+          },
           "pull_request": {
             "anyOf": [
               {
@@ -6556,6 +6703,86 @@
         ],
         "title": "GitConnectionUpdate"
       },
+      "GroupPolicy": {
+        "properties": {
+          "workflow_path": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Workflow Path"
+          },
+          "parallel": {
+            "type": "integer",
+            "maximum": 16.0,
+            "minimum": 0.0,
+            "title": "Parallel"
+          },
+          "rentals": {
+            "type": "integer",
+            "maximum": 64.0,
+            "minimum": 0.0,
+            "title": "Rentals"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "workflow_path",
+          "parallel",
+          "rentals"
+        ],
+        "title": "GroupPolicy"
+      },
+      "GroupPreview": {
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewGroup"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "groups",
+          "reason"
+        ],
+        "title": "GroupPreview"
+      },
+      "GroupPreviewInput": {
+        "properties": {
+          "workflow": {
+            "type": "string",
+            "maxLength": 524288,
+            "minLength": 1,
+            "title": "Workflow"
+          },
+          "event": {
+            "type": "string",
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Event"
+          },
+          "branch": {
+            "type": "string",
+            "maxLength": 255,
+            "title": "Branch"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "workflow",
+          "event",
+          "branch"
+        ],
+        "title": "GroupPreviewInput"
+      },
       "InstallationDefault": {
         "properties": {
           "name": {
@@ -6711,6 +6938,44 @@
           "bytes"
         ],
         "title": "LogSize"
+      },
+      "PreviewGroup": {
+        "properties": {
+          "job": {
+            "type": "string",
+            "title": "Job"
+          },
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "parallel": {
+            "type": "integer",
+            "title": "Parallel"
+          },
+          "axis": {
+            "type": "string",
+            "title": "Axis"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job",
+          "index",
+          "total",
+          "parallel",
+          "axis",
+          "value"
+        ],
+        "title": "PreviewGroup"
       },
       "PullRequestRevision": {
         "properties": {
@@ -7629,6 +7894,160 @@
           "failed_steps"
         ],
         "title": "RunFailuresResponse"
+      },
+      "RunGroupView": {
+        "properties": {
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "attempt": {
+            "type": "integer",
+            "title": "Attempt"
+          },
+          "job": {
+            "type": "string",
+            "title": "Job"
+          },
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "axis": {
+            "type": "string",
+            "title": "Axis"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slot"
+          },
+          "queued_at": {
+            "type": "string",
+            "title": "Queued At"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "queue_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Seconds"
+          },
+          "setup_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Setup Seconds"
+          },
+          "execution_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Seconds"
+          },
+          "peak_ram_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Ram Bytes"
+          },
+          "artifacts": {
+            "type": "integer",
+            "title": "Artifacts"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "position",
+          "attempt",
+          "job",
+          "index",
+          "total",
+          "axis",
+          "value",
+          "status",
+          "slot",
+          "queued_at",
+          "started_at",
+          "finished_at",
+          "queue_seconds",
+          "setup_seconds",
+          "execution_seconds",
+          "peak_ram_bytes",
+          "artifacts",
+          "error_message"
+        ],
+        "title": "RunGroupView"
       },
       "RunResourceMetricsView": {
         "properties": {

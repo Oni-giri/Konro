@@ -167,6 +167,20 @@ export function useSaveLimits(repoId: string) {
   );
 }
 
+export function useSaveGroups(repoId: string) {
+  return useAction(
+    (body: ApiSchema<"GroupPolicy">) => send("put", "/admin/api/repos/{repo_id}/groups", { repo_id: repoId }, body),
+    putLimits(repoId),
+    [repoLimitsQuery(repoId).queryKey],
+  );
+}
+
+export function usePreviewGroups(repoId: string) {
+  return useAction((body: ApiSchema<"GroupPreviewInput">) =>
+    send("post", "/admin/api/repos/{repo_id}/groups/preview", { repo_id: repoId }, body),
+  );
+}
+
 /** Use a suggested RAM limit; the CPU limit stays. */
 export function useAcceptSuggestion(repoId: string) {
   return useAction(

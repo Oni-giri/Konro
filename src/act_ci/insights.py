@@ -302,7 +302,7 @@ def impact_summary(
             SELECT r.status, r.created_at, r.started_at, r.finished_at, r.replaced_by_run_id,
                    r.reused_from_run_id, rr.slot_id
             FROM runs r LEFT JOIN run_resources rr ON rr.run_id = r.id
-            WHERE r.created_at >= ? OR r.finished_at IS NULL OR r.finished_at >= ?
+            WHERE r.plan_run_id IS NULL AND (r.created_at >= ? OR r.finished_at IS NULL OR r.finished_at >= ?)
             """,
             (since_iso, since_iso),
         ).fetchall()

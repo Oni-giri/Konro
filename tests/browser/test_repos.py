@@ -598,3 +598,26 @@ def test_repository_failure_alerts(
     _hold(card.get_by_role("button", name="Hold to remove alerts"))
     page.get_by_text("Failure alerts removed").wait_for()
     assert send.is_disabled()
+
+
+def test_limits_group_preview_and_opt_in(repo_app: LiveApp, open_page: Any) -> None:
+    from tests.test_group_plan import PATH, WORKFLOW
+
+    pier = _ids(repo_app)["pier"]
+    page, _ = open_page(f"{repo_app.url}/repos/{pier}/limits", viewport=PHONE, wait="Limits · pier")
+    card = page.get_by_role("region", name="Parallel test groups")
+    card.get_by_text("Preview a workflow").click()
+    card.get_by_label("Workflow YAML").fill(WORKFLOW)
+    card.get_by_role("button", name="Preview groups").click()
+    card.get_by_text("tests · group = browser · 3 of 4").wait_for()
+    _no_sideways_scroll(page)
+    card.get_by_label("Group workflow").fill(PATH)
+    assert card.get_by_label("Rental starts per run").input_value() == "0"
+    card.get_by_label("Maximum active groups").fill("3")
+    card.get_by_role("button", name="Save group limits").click()
+    card.get_by_text("3 active · 0 rental starts per run", exact=False).wait_for()
+    _no_sideways_scroll(page)
+    assert _axe(page) == []
+    card.get_by_label("Maximum active groups").fill("0")
+    card.get_by_role("button", name="Save group limits").click()
+    page.get_by_text("Parallel groups disabled").wait_for()
