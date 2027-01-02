@@ -716,13 +716,15 @@ async def test_real_build_artifact_reaches_three_fresh_jobs(
     tmp_path: Path, real_docker_env: tuple[Settings, str],
 ) -> None:
     from act_ci import group_store
+    from scripts.sync_test_workflows import DOWNLOAD, UPLOAD
     from tests.test_graph_artifacts import WORKFLOW
     from tests.test_group_plan import PATH
 
     base, docker_host = real_docker_env
     settings = _artifact_settings(base, tmp_path)
     source = tmp_path / "build"
-    sha = init_local_git_fixture(source, {PATH: WORKFLOW})
+    graph = WORKFLOW.replace("actions/upload-artifact@v4", UPLOAD).replace("actions/download-artifact@v4", DOWNLOAD)
+    sha = init_local_git_fixture(source, {PATH: graph})
     state = create_app(settings).state
     repo = state.service.create_repo_admin(
         name="build", git_url=str(source), default_image=TEST_RUNNER_IMAGE, timeout_seconds=360,

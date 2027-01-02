@@ -20,16 +20,18 @@ from __future__ import annotations
 
 import re
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import pytest
 
 from act_ci import github_store as store
+from tests.browser import test_shell
 from tests.browser.conftest import LiveApp, start_live_app
-from tests.browser.test_shell import open_page  # noqa: F401 - a fixture
 
 pytestmark = pytest.mark.browser
+open_page = test_shell.open_page  # Register the shared browser fixture.
 
 # Underscores and hex aren't break opportunities: most of these are one long word.
 LONG_REPO = "a_very_long_repository_name_that_keeps_going_and_going_to_test_wrapping"
@@ -230,9 +232,19 @@ _CHECK_JS = r"""() => {
 
 def _problems_at_every_width(page: Any) -> dict[int, list[str]]:
     found: dict[int, list[str]] = {}
+    page.evaluate("() => document.fonts.ready.then(() => true)")
     for width in WIDTHS:
         page.set_viewport_size({"width": width, "height": 900})
-        page.wait_for_timeout(150)
+        # Layout can precede both TableBox's ResizeObserver and React's update
+        # of the tab stop, especially when another browser is sharing the CPU.
+        try:
+            test_shell.wait_js(page, """(width) => {
+              const boxes = [...document.querySelectorAll('main .act-tw')];
+              return innerWidth === width && boxes.length > 0 && boxes.every(box =>
+                (box.scrollWidth > box.clientWidth + 1) === (box.getAttribute('tabindex') === '0'));
+            }""", width, timeout=3000)
+        except AssertionError as exc:
+            raise AssertionError(f"Table focus did not settle at {width} px: {page.evaluate(_CHECK_JS)}") from exc
         problems = page.evaluate(_CHECK_JS)
         if problems:
             found[width] = sorted(set(problems))[:12]

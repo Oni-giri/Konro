@@ -399,13 +399,3 @@
   gap: 22px;
   min-width: 0;
 }
-
-.act-adm-loadable[aria-busy="true"] {
-  opacity: 0.6;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .act-adm-loadable {
-    transition: opacity 0.15s;
-  }
-}

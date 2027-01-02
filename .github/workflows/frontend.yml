@@ -1,7 +1,7 @@
 name: Frontend
 
-# The React admin app's checks. Called by tests.yml (pull requests and main) and ci-publish.yml
-# (release tags), so both run the same steps.
+# Shared React checks. The release workflow calls this file directly.
+# Refresh tests.yml and recovery.yml with python scripts/sync_test_workflows.py.
 on:
   workflow_call:
 
@@ -30,13 +30,34 @@ jobs:
       - name: API types match the admin API's schema
         run: npm run api-types -- --check
       - name: Unit tests
-        run: npm test
+        run: |
+          report=$(mktemp)
+          trap 'unlink -- "$report"' EXIT
+          npm test -- --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$report"
+          node - "$report" <<'JS'
+          const {createHash} = require('node:crypto')
+          const {readFileSync} = require('node:fs')
+          const {relative} = require('node:path')
+          const report = JSON.parse(readFileSync(process.argv[2], 'utf8'))
+          const cases = report.testResults.flatMap(file =>
+            file.assertionResults.map(test => {
+              if (!file.name || !test.fullName || test.status !== 'passed') throw Error('Unexpected test result')
+              return JSON.stringify([relative(process.cwd(), file.name), test.fullName, test.status])
+            })
+          ).sort()
+          if (!cases.length || cases.length !== report.numTotalTests || cases.length !== report.numPassedTests) {
+            throw Error('Incomplete Vitest report')
+          }
+          console.log('ci-cases sha256=' + createHash('sha256').update(JSON.stringify(cases)).digest('hex'))
+          JS
       - name: Build
         run: npm run build
       - name: Size check (first load and each page chunk, gzipped)
         run: npm run size
       - name: Name check (the build says Konro, never Act-CI)
         run: npm run brand
+      - name: Identify the build
+        run: sha256sum dist/index.html
       - name: Keep the build for the browser tests
         uses: actions/upload-artifact@v7
         with:
@@ -76,9 +97,28 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,browser]"
           python -m playwright install --with-deps ${{ matrix.browser }}
+      - name: Identify the downloaded build
+        run: sha256sum frontend/dist/index.html
       - name: Check the build against the server (files, build ID, routes vs SPA_PAGE_PATTERNS)
         run: python -c "from pathlib import Path; from act_ci.spa import check_packaged_build; check_packaged_build(Path('frontend/dist'))"
       - name: Run browser tests
         env:
           KONRO_REQUIRE_BROWSER_TESTS: "1"
-        run: pytest -m browser -v --browser-name ${{ matrix.browser }}
+        run: |
+          report=$(mktemp)
+          trap 'rm -f -- "$report"' EXIT
+          pytest -m browser -v --browser-name ${{ matrix.browser }} --junitxml="$report"
+          python - "$report" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          tests = ET.parse(sys.argv[1]).findall(".//testcase")
+          if not tests or any(case.find(tag) is not None for case in tests for tag in ("skipped", "failure", "error")):
+              raise SystemExit("Every selected browser test must run")
+          import hashlib
+          import json
+          if any(not t.get("name") or t.find("error") is not None or t.find("failure") is not None for t in tests):
+              raise SystemExit("Unexpected or failed test case")
+          cases = sorted((t.get("classname", ""), t.get("name"), t.find("skipped") is not None) for t in tests)
+          print("ci-cases sha256=" + hashlib.sha256(json.dumps(cases, separators=(",", ":")).encode()).hexdigest())
+          print(f"ci-tests passed={len(tests)} skipped=0")
+          PY

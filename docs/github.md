@@ -15,8 +15,9 @@ Only `github.com` repositories are supported.
 ## Choose one entry workflow per trigger
 
 On **GitHub → Repositories**, enter an exact **PR workflow** and **Push workflow** independently.
-For Konro itself, use `.github/workflows/tests.yml` for both. The tests can call local reusable
-workflows such as `.github/workflows/frontend.yml`. Manual runs keep their own selection.
+For Konro itself, use `.github/workflows/tests.yml` for both. The [CI pilot](ci-pilot.md)
+inlines the web jobs from `.github/workflows/frontend.yml` so they can be scheduled independently.
+Manual runs keep their own selection.
 
 **A blank field runs all workflows matching the event name.** Existing installations start in
 this mode. The runner may select tag-only release workflows for a branch push, including jobs
