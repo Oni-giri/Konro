@@ -577,7 +577,7 @@ def test_the_documented_defaults_are_the_codes(monkeypatch):
                     assert load_settings().overflow == defaults
             continue
         if documented is None:
-            field = bare.lower() + ("_env" if bare in SECRETS else "")
+            field = "infisical" if bare == "INFISICAL_CONFIG_FILE" else bare.lower() + ("_env" if bare in SECRETS else "")
             value = artifact_server_requested() if bare == "ARTIFACT_SERVER" else getattr(plain, field)
             if value not in (None, "", (), False):
                 wrong[name] = (documented, value)

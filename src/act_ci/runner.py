@@ -41,7 +41,7 @@ from act_ci.cache_proxy import ARTIFACTS as ARTIFACT_PROXY
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
 from act_ci import (
     github_store, graph_artifacts, graph_store, group_graph, group_plan, group_store, group_timings,
-    overflow, overflow_budget, overflow_config, timing_store,
+    infisical, overflow, overflow_budget, overflow_config, timing_store,
 )
 from act_ci.workflow_yaml import WorkflowRefused
 from act_ci.git_refs import is_branch_head
@@ -306,6 +306,7 @@ class RunnerWorker:
         self.db = db
         self.secret_box = secret_box
         self.settings = settings
+        self.resolver = infisical.Resolver(settings.infisical)
         hosts = settings.effective_docker_hosts()
         ctl_dirs = settings.effective_cgroup_ctl_dirs()
         self.slots: list[SlotState] = []
@@ -640,7 +641,7 @@ class RunnerWorker:
 
         if self.settings.overflow:
             if self.pool is None:
-                providers = await overflow.build_providers(self.settings.overflow)
+                providers = await overflow.build_providers(self.settings.overflow, resolver=self.resolver)
                 self.pool = overflow.Pool(self.db, providers)
             self.pool.warn_absent_profile_leases()
             self._overflow_cleanup = asyncio.create_task(self.pool.cleanup_loop())

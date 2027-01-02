@@ -5,11 +5,14 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from act_ci.admin_access import parse_login_proxies
 from act_ci.env import PROTECTED, deployment_profile, env_setting
+from act_ci.infisical import Config as InfisicalConfig
+from act_ci.infisical import Target as SecretTarget
+from act_ci.infisical import load_config as load_infisical
 from act_ci.job_network import parse_networks
 from act_ci.overflow import Overflow
 
@@ -207,6 +210,7 @@ class Settings:
     # In-process callers sometimes use replace(load_settings(), ...) to
     # customize individual limits. Remember just the parsed numeric inputs.
     loaded_limits: tuple[tuple[str, int | float], ...] = ()
+    infisical: InfisicalConfig | None = field(default=None, repr=False)
 
     def effective_docker_hosts(self) -> tuple[str, ...]:
         if self.docker_hosts:
@@ -352,12 +356,20 @@ def load_settings() -> Settings:
     )
     runner_build_max_mb = int(env_setting("RUNNER_BUILD_MAX_MB", "").strip() or 8192)
 
+    infisical = load_infisical(env_setting("INFISICAL_CONFIG_FILE"))
+    overflow = Overflow.from_env()
+    for item in overflow.effective_profiles if overflow else ():
+        if item.api_key_alias and (not infisical or not infisical.permits(
+            item.api_key_alias, SecretTarget("overflow", profile=item.id, adapter=item.adapter)
+        )):
+            raise RuntimeError("No matching Infisical binding for an overflow profile.")
     return Settings(
         data_dir=data_dir,
         host=host,
         port=port,
         docker_host=docker_host,
-        overflow=Overflow.from_env(),
+        overflow=overflow,
+        infisical=infisical,
         deployment_profile=profile,
         overridden=frozenset(name for name in PROTECTED if env_setting(name) is not None),
         loaded_limits=(

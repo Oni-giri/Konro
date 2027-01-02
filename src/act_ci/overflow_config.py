@@ -12,6 +12,7 @@ from typing import Any, NoReturn
 from urllib.parse import urlparse
 
 from act_ci.env import env_setting
+from act_ci.infisical import ALIAS
 
 LEGACY_PROFILE_ID = "daytona"
 SUPPORTED_ADAPTERS = frozenset({"daytona", "instabox"})
@@ -33,6 +34,7 @@ _REQUIRED_FIELDS = ("id", "adapter", "cpus", "ram_mb", "repos")
 _PROFILE_FIELDS = frozenset(
     (
         *_REQUIRED_FIELDS,
+        "api_key_alias",
         "image",
         "max_machines",
         "max_hours",
@@ -289,7 +291,12 @@ def _validate_pricing(
 def _apply_profile_rules(obj: OverflowProfile | Overflow, label: Callable[[str], str]) -> None:
     if not isinstance(obj.adapter, str) or obj.adapter not in SUPPORTED_ADAPTERS:
         _fail(f"{label('adapter')} is not supported")
-    key = _clean_text(obj.api_key, label("api_key"))
+    if obj.api_key_alias is not None:
+        if obj.api_key != "" or not isinstance(obj.api_key_alias, str) or not re.fullmatch(ALIAS, obj.api_key_alias):
+            _fail(f"{label('api_key_alias')} requires one alias and no inline key")
+        key = ""
+    else:
+        key = _clean_text(obj.api_key, label("api_key"))
     _parse_int(obj.cpus, label("cpus"), 1, MAX_CPUS)
     _parse_int(obj.ram_mb, label("ram_mb"), 1, MAX_RAM_MB)
     if obj.max_machines is not None:
@@ -305,7 +312,7 @@ def _apply_profile_rules(obj: OverflowProfile | Overflow, label: Callable[[str],
         free=free,
     )
     if free:
-        if not re.fullmatch(r"ibk_[!-~]+", key):
+        if obj.api_key_alias is None and not re.fullmatch(r"ibk_[!-~]+", key):
             _fail(f"{label('api_key')} must be an InstaBox API key")
         if obj.cpus != 4 or obj.ram_mb != 8192:
             _fail(f"InstaBox Free requires {label('cpus')}=4 and {label('ram_mb')}=8192")
@@ -343,6 +350,7 @@ class OverflowProfile:
     usd_per_start_micros: int | None = None
     image: str | None = None
     repos: tuple[str, ...] = ("*",)
+    api_key_alias: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not PROFILE_ID_RE.fullmatch(self.id):
@@ -398,12 +406,15 @@ class OverflowProfile:
         hour_rate = opt("usd_per_hour", parse_usd_micros, allow_zero=free)
         start_rate = opt("usd_per_start", parse_usd_micros, allow_zero=True)
         _validate_pricing(max_usd, hour_rate, start_rate, lambda k: f"{prefix}.{k}", free=free)
-        if pid not in keys:
+        if "api_key_alias" in item and (pid in keys or not item["api_key_alias"]):
+            _fail(f"{prefix}.api_key_alias requires one alias and no inline key")
+        if pid not in keys and "api_key_alias" not in item:
             _fail(f"KONRO_OVERFLOW_API_KEYS is missing a key for {prefix}")
         return cls(
             id=pid,
             adapter=adapter,
-            api_key=_clean_text(keys[pid], f"KONRO_OVERFLOW_API_KEYS for {prefix}"),
+            api_key=_clean_text(keys[pid], f"KONRO_OVERFLOW_API_KEYS for {prefix}") if pid in keys else "",
+            api_key_alias=item.get("api_key_alias"),
             cpus=_parse_int(item["cpus"], f"{prefix}.cpus", 1, MAX_CPUS),
             ram_mb=_parse_int(item["ram_mb"], f"{prefix}.ram_mb", 1, MAX_RAM_MB),
             max_machines=opt("max_machines", _parse_int, 0, MAX_MACHINES),
@@ -435,6 +446,7 @@ class Overflow:
     usd_per_start_micros: int | None = None
     profiles: tuple[OverflowProfile, ...] = ()
     adapter: str = "daytona"
+    api_key_alias: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         _parse_int(self.after_seconds, "KONRO_OVERFLOW_AFTER_SECONDS", 0, MAX_AFTER_SECONDS)
@@ -456,6 +468,7 @@ class Overflow:
             _fail(f"KONRO_OVERFLOW_PROVIDERS supports at most {MAX_PROFILES} profiles")
         if (
             self.api_key
+            or self.api_key_alias is not None
             or self.adapter != "daytona"
             or self.image is not None
             or self.usd_per_hour_micros is not None
@@ -488,6 +501,7 @@ class Overflow:
                 id=self.adapter,
                 adapter=self.adapter,
                 api_key=self.api_key,
+                api_key_alias=self.api_key_alias,
                 cpus=self.cpus,
                 ram_mb=self.ram_mb,
                 max_machines=self.max_machines,
@@ -549,6 +563,7 @@ class Overflow:
         raw_max_usd = env_setting("OVERFLOW_MAX_USD")
         legacy = {
             "OVERFLOW_API_KEY": env_setting("OVERFLOW_API_KEY"),
+            "OVERFLOW_API_KEY_ALIAS": env_setting("OVERFLOW_API_KEY_ALIAS"),
             "OVERFLOW_IMAGE": env_setting("OVERFLOW_IMAGE"),
             "OVERFLOW_CPUS": env_setting("OVERFLOW_CPUS"),
             "OVERFLOW_RAM_MB": env_setting("OVERFLOW_RAM_MB"),
@@ -603,9 +618,9 @@ class Overflow:
                 _fail("KONRO_OVERFLOW_PROVIDERS must be a non-empty JSON array")
             if len(parsed) > MAX_PROFILES:
                 _fail(f"KONRO_OVERFLOW_PROVIDERS supports at most {MAX_PROFILES} profiles")
-            if raw_api_keys is None:
+            if raw_api_keys is None and not all(isinstance(item, dict) and "api_key_alias" in item for item in parsed):
                 _fail("KONRO_OVERFLOW_API_KEYS is required when KONRO_OVERFLOW_PROVIDERS is set")
-            keys = _loads_strict_json(raw_api_keys, "KONRO_OVERFLOW_API_KEYS")
+            keys = _loads_strict_json(raw_api_keys or "{}", "KONRO_OVERFLOW_API_KEYS")
             if not isinstance(keys, dict):
                 _fail("KONRO_OVERFLOW_API_KEYS must be a JSON object")
             profiles = tuple(
@@ -627,7 +642,10 @@ class Overflow:
         adapter = raw_provider.strip()
         if adapter not in SUPPORTED_ADAPTERS:
             _fail("KONRO_OVERFLOW_PROVIDER must be daytona, instabox or blank")
-        if legacy["OVERFLOW_API_KEY"] is None:
+        alias = legacy["OVERFLOW_API_KEY_ALIAS"]
+        if alias and legacy["OVERFLOW_API_KEY"] is not None:
+            _fail("KONRO_OVERFLOW_API_KEY and KONRO_OVERFLOW_API_KEY_ALIAS cannot be combined")
+        if not alias and legacy["OVERFLOW_API_KEY"] is None:
             _fail("KONRO_OVERFLOW_API_KEY is required for an overflow provider")
         img, hr, st = (
             legacy["OVERFLOW_IMAGE"],
@@ -636,7 +654,8 @@ class Overflow:
         )
         return cls(
             adapter=adapter,
-            api_key=_clean_text(
+            api_key_alias=alias,
+            api_key="" if alias else _clean_text(
                 legacy["OVERFLOW_API_KEY"], "KONRO_OVERFLOW_API_KEY", strip_outer=True
             ),
             cpus=env_int(legacy["OVERFLOW_CPUS"], "KONRO_OVERFLOW_CPUS", 1, MAX_CPUS, DEFAULT_CPUS),

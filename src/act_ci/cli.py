@@ -24,7 +24,33 @@ def _allow_httpx_record(record: logging.LogRecord) -> bool:
     return not (line.startswith("HTTP Request: ") and " https://api.instabox.sh/" in line)
 
 
+def _check_provider(args: list[str]) -> int:
+    import argparse
+    import asyncio
+
+    from act_ci.infisical import Resolver, Target, Unavailable
+
+    parser = argparse.ArgumentParser(prog="konro check-provider-key", description="Check scoped Infisical access without creating a machine.")
+    parser.add_argument("profile", help="Configured profile ID, or adapter name in single-provider mode")
+    profile = parser.parse_args(args).profile
+    cfg = load_settings()
+    item = cfg.overflow.profile(profile) if cfg.overflow else None
+    if not item or not item.api_key_alias:
+        print("No matching provider binding.", file=sys.stderr)
+        return 2
+    try:
+        target = Target("overflow", profile=item.id, adapter=item.adapter)
+        asyncio.run(Resolver(cfg.infisical).resolve(item.api_key_alias, target))
+    except Unavailable:
+        print("Provider binding unavailable.", file=sys.stderr)
+        return 1
+    print("Provider binding readable.")
+    return 0
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["check-provider-key"]:
+        raise SystemExit(_check_provider(sys.argv[2:]))
     if sys.argv[1:2] == ["defaults"]:
         from act_ci.installation import cli
 

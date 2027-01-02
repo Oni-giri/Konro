@@ -16,11 +16,13 @@ import tarfile
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol
 
+from act_ci import infisical
 from act_ci.overflow_budget import (
     CLEANUP_BACKOFF_SECONDS,
     GRACE_SECONDS,
@@ -98,6 +100,8 @@ def refund_unused(db: Database, run_id: str) -> None:
 
 def create_provider(profile: OverflowProfile) -> Provider:
     """Instantiate the isolated adapter client for one configured profile."""
+    if profile.api_key_alias is not None:
+        raise infisical.Unavailable
     if profile.adapter == "daytona":
         from act_ci.daytona_provider import DaytonaProvider
 
@@ -109,25 +113,74 @@ def create_provider(profile: OverflowProfile) -> Provider:
     raise ValueError("Unsupported overflow adapter")
 
 
+@dataclass(frozen=True, repr=False)
+class BoundProvider:
+    """An unopened profile. No key or live client is shared between attempts."""
+
+    profile: OverflowProfile
+    resolver: infisical.Resolver
+    factory: Callable[[OverflowProfile], Provider]
+    gate: asyncio.Lock
+
+    async def open(self) -> Provider:
+        target = infisical.Target("overflow", profile=self.profile.id, adapter=self.profile.adapter)
+        key = await self.resolver.resolve(self.profile.api_key_alias or "", target)
+        try:
+            if not re.fullmatch(r"[!-~]+", key):
+                raise ValueError
+            # Reuse the adapter's normal key shape checks before any provider I/O.
+            profile = replace(self.profile, api_key_alias=None, api_key=key)
+            return _make_client(profile, self.factory, self.gate)
+        except Exception:  # noqa: BLE001, S110 - adapter errors can contain credentials
+            pass
+        raise infisical.Unavailable
+
+    async def close(self) -> None:
+        """Only sessions own live clients."""
+
+
+def _make_client(profile: OverflowProfile, factory: Callable[[OverflowProfile], Provider], gate: asyncio.Lock) -> Provider:
+    provider = factory(profile)
+    if profile.adapter == "instabox":
+        from act_ci.instabox_provider import InstaBoxProvider
+
+        # Different keys can refer to the same Free workspace. Serialize only admission.
+        if isinstance(provider, InstaBoxProvider):
+            provider.admission_gate = gate
+    return provider
+
+
+@asynccontextmanager
+async def _session(source: Provider | BoundProvider) -> AsyncGenerator[Provider, None]:
+    if not isinstance(source, BoundProvider):
+        yield source
+        return
+    client = await source.open()
+    try:
+        yield client
+    finally:
+        try:
+            async with asyncio.timeout(2):
+                await client.close()
+        except Exception:  # noqa: BLE001 - never include adapter error text
+            logger.warning("Overflow session could not close cleanly")
+
+
 async def build_providers(
     cfg: Overflow,
     factory: Callable[[OverflowProfile], Provider] | None = None,
-) -> dict[str, Provider]:
+    *, resolver: infisical.Resolver | None = None,
+) -> dict[str, Provider | BoundProvider]:
     """Create all profile clients and close already-opened ones on partial startup failure."""
     make = factory if factory is not None else create_provider
     instabox_gate = asyncio.Lock()
-    providers: dict[str, Provider] = {}
+    providers: dict[str, Provider | BoundProvider] = {}
     try:
         for profile in cfg.effective_profiles:
-            provider = make(profile)
-            providers[profile.id] = provider
-            if profile.adapter == "instabox":
-                from act_ci.instabox_provider import InstaBoxProvider
-
-                # Different keys can refer to the same Free workspace. Only
-                # serialize vacancy checks and creates, never boot or execution.
-                if isinstance(provider, InstaBoxProvider):
-                    provider.admission_gate = instabox_gate
+            if profile.api_key_alias:
+                providers[profile.id] = BoundProvider(profile, resolver or infisical.Resolver(None), make, instabox_gate)
+            else:
+                providers[profile.id] = _make_client(profile, make, instabox_gate)
     except Exception:
         for provider in providers.values():
             try:
@@ -353,10 +406,10 @@ _NON_REASSIGNABLE_BEGIN_REASONS = frozenset(
 
 
 class Pool:
-    def __init__(self, db: Database, provider: Provider | Mapping[str, Provider]):
+    def __init__(self, db: Database, provider: Provider | Mapping[str, Provider | BoundProvider]):
         self.db = db
         if isinstance(provider, Mapping):
-            self.providers: dict[str, Provider] = dict(provider)
+            self.providers: dict[str, Provider | BoundProvider] = dict(provider)
         else:
             self.providers = {LEGACY_PROFILE_ID: provider}
         self.owner = _installation_id(db.db_path.parent)
@@ -374,7 +427,7 @@ class Pool:
         self._sweep_db_failed = False
 
     @property
-    def provider(self) -> Provider:
+    def provider(self) -> Provider | BoundProvider:
         if LEGACY_PROFILE_ID in self.providers:
             return self.providers[LEGACY_PROFILE_ID]
         if len(self.providers) == 1:
@@ -569,10 +622,12 @@ class Pool:
         *,
         profile_id: str | None = None,
         from_sweep: bool = False,
+        client: Provider | None = None,
     ) -> None:
         pid = profile_id or self._sole_profile_id()
-        provider = self.providers.get(pid)
-        if provider is None:
+        # Delete only with the same client that created or observed the machine.
+        provider = client if client is not None else self.providers.get(pid)
+        if provider is None or isinstance(provider, BoundProvider):
             logger.warning("Overflow provider %s unavailable for deleting %s", pid, run_id)
             return
         try:
@@ -637,7 +692,7 @@ class Pool:
 
         for machine_id, run_id in machines:
             if self.active.get(run_id) != profile_id:
-                await self.release(run_id, machine_id, profile_id=profile_id, from_sweep=True)
+                await self.release(run_id, machine_id, profile_id=profile_id, from_sweep=True, client=provider)
         if not profile_accounting_ready:
             return
         # Reconcile a lost create/delete response or a lifetime expiry only after a
@@ -650,8 +705,12 @@ class Pool:
                 missing = conn.execute(
                     """SELECT run_id FROM overflow_leases
                        WHERE profile_id = ? AND finished IS NULL
-                         AND requested IS NOT NULL AND requested < ?""",
-                    (profile_id, before - SETUP_SECONDS),
+                         AND requested IS NOT NULL AND requested < ?
+                         AND (?=0 OR reserved_until <= ?)""",
+                    # A rotated identity may see a different account. Absence must not
+                    # release a reservation early when ownership could have changed.
+                    (profile_id, before - SETUP_SECONDS,
+                     int(isinstance(self.providers.get(profile_id), BoundProvider)), before),
                 ).fetchall()
                 to_settle = [
                     (before, before, r[0], profile_id)
@@ -685,8 +744,12 @@ class Pool:
             logger.warning("Overflow accounting unavailable during cleanup")
             accounting_ready = False
             self._note_sweep_db_failure()
-        for profile_id, provider in list(self.providers.items()):
-            await self._sweep_profile(profile_id, provider, accounting_ready=accounting_ready)
+        for profile_id, source in list(self.providers.items()):
+            try:
+                async with _session(source) as provider:
+                    await self._sweep_profile(profile_id, provider, accounting_ready=accounting_ready)
+            except infisical.Unavailable:
+                logger.warning("External overflow credential unavailable for %s, cleanup pending", profile_id)
 
     @staticmethod
     def _cleanup_db_backoff(failures: int) -> float:
@@ -848,10 +911,17 @@ class Pool:
             prof = cfg.profile(pid)
             if prof is None:
                 return False
+            source = self.providers.get(pid)
+            if isinstance(source, BoundProvider) and (
+                prof.api_key_alias != source.profile.api_key_alias or prof.adapter != source.profile.adapter
+            ):
+                return False
             if repo_name is not None and not prof.allows_repo(repo_name):
                 return False
             return prof.fits_resources(req_ram_mb, req_cpus)
 
+        clients = AsyncExitStack()
+        provider: Provider | None = None
         self.active[run_id] = current_profile_id
         clock = asyncio.get_running_loop().time
         acquiring = clock()
@@ -859,8 +929,21 @@ class Pool:
             try:
                 async with asyncio.timeout(SETUP_SECONDS):
                     while True:
-                        provider = self.providers.get(current_profile_id)
-                        if provider is None or not check_can_upload(current_profile_id):
+                        if provider is not None:
+                            # A definite refusal can switch profiles. Dispose of the
+                            # previous credential before opening the next session.
+                            provider = None
+                            await clients.aclose()
+                        source = self.providers.get(current_profile_id)
+                        if source is None or not check_can_upload(current_profile_id):
+                            raise LocalOnly
+                        try:
+                            provider = await clients.enter_async_context(_session(source))
+                        except infisical.Unavailable:
+                            self._release_refused(run_id, current_profile_id)
+                            logger.warning("External overflow credential unavailable, waiting for local capacity")
+                            raise LocalOnly from None
+                        if not check_can_upload(current_profile_id):
                             raise LocalOnly
 
                         def begin(pid: str = current_profile_id) -> int:
@@ -1039,7 +1122,7 @@ class Pool:
             try:
                 if machine_id is not None:
                     cleanup = asyncio.create_task(
-                        self.release(run_id, machine_id, profile_id=current_profile_id)
+                        self.release(run_id, machine_id, profile_id=current_profile_id, client=provider)
                     )
                     await join_cleanup(cleanup)
                     cleanup.result()
@@ -1048,3 +1131,4 @@ class Pool:
                 self.cleaning.discard(run_id)
                 if requested and machine_id is None:
                     self.request_cleanup()
+                await join_cleanup(asyncio.create_task(clients.aclose()))
