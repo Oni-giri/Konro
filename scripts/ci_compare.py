@@ -224,6 +224,7 @@ def konro(db: sqlite3.Connection, run_id: str, server: str, act: str) -> Row:
         results[name].update(
             worker_ms=elapsed(job["started_at"], job["finished_at"]),
             setup_ms=elapsed(job["started_at"], job["started_act"]),
+            timeout_seconds=number(selection.get("timeout_seconds")),
             peak_bytes=job["peak_ram_bytes"], cpu_seconds=job["cpu_seconds"],
         )
     leases = db.execute(
@@ -261,6 +262,16 @@ def differences(a: Row, k: Row) -> list[str]:
         build = jobs.get(FRONTEND, {}).get("build")
         for name in JOBS:
             job = jobs.get(name, {})
+            if source == "konro":
+                # Older act-based runs could report a pass after the job timeout.
+                # Include teardown in this conservative comparison, even though
+                # execution may have stopped on time. Flag close calls for review.
+                limit = number(job.get("timeout_seconds"))
+                duration = number(job.get("worker_ms"))
+                if not limit or limit % 60 or not duration:
+                    problems.append(f"konro {name} unverified timeout")
+                elif duration > limit * 1000:
+                    problems.append(f"konro {name} over time limit")
             if (
                 job.get("outcome") != "passed" or not job.get("passed") or job.get("failed") != 0
                 or not sha(job.get("cases"), 64)

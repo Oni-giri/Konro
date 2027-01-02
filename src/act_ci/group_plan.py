@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +35,13 @@ class Group:
     axis: str = ""
     value: str = ""
     others: str = ""
+    timeout_seconds: int | None = None
+
+    @classmethod
+    def from_saved(cls, data: dict[str, Any], *, pinned_limit: int | None) -> Group:
+        # Older records predate job limits. Only fill an absent field from
+        # the same digest-verified workflow. Explicit values must still match.
+        return cls(**{"timeout_seconds": pinned_limit, **data})
 
     def values(self) -> dict[str, str]:
         row = {self.axis: self.value} if self.axis else {}
@@ -64,6 +71,16 @@ class Plan:
     groups: tuple[Group, ...] = ()
     reason: str = ""
     graph: tuple[Node, ...] = ()
+
+
+def job_timeout_seconds(spec: dict[str, Any]) -> int | None:
+    """act ignores job-level limits. Freeze a literal limit with each schedulable row."""
+    if "timeout-minutes" not in spec:
+        return None
+    raw = spec["timeout-minutes"]
+    if not isinstance(raw, str) or not re.fullmatch(r"[1-9][0-9]{0,8}", raw):
+        raise WorkflowRefused("Use a positive integer for timeout-minutes on a parallel job.")
+    return int(raw) * 60
 
 
 def _strategy_expression(text: str) -> bool:
@@ -194,7 +211,7 @@ def plan_text(text: str, event: str, branch: str, *, dependencies: bool = False)
     _validate_references(doc)
     # Validate that the source can be patched *before* admitting any groups.
     _strategy_edits(text, groups[0])
-    return Plan(digest, tuple(groups))
+    return Plan(digest, tuple(replace(g, timeout_seconds=job_timeout_seconds(jobs[g.job])) for g in groups))
 
 
 def _strategy_edits(text: str, group: Group) -> list[tuple[int, int, str]]:

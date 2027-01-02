@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,7 @@ from act_ci.group_plan import (
     Plan,
     _check_options,
     _validate_references,
+    job_timeout_seconds,
     write_projection,
 )
 from act_ci.workflow_yaml import WorkflowRefused, load_workflow_yaml
@@ -63,14 +64,16 @@ class Node:
     uploads: tuple[str, ...]
     downloads: tuple[str, ...]
     required_axes: tuple[str, ...]
+    timeout_seconds: int | None = None
 
     def encode(self) -> str:
         return json.dumps(asdict(self))
 
     @classmethod
-    def decode(cls, raw: str) -> Node:
+    def decode(cls, raw: str, *, pinned_limit: int | None = None) -> Node:
         data = json.loads(raw)
-        data["groups"] = tuple(Group(**g) for g in data["groups"])
+        data.setdefault("timeout_seconds", pinned_limit)
+        data["groups"] = tuple(Group.from_saved(g, pinned_limit=pinned_limit) for g in data["groups"])
         for key in ("needs", "splitter", "uploads", "downloads", "required_axes"):
             data[key] = tuple(data[key])
         for key in ("outputs", "inputs"):
@@ -103,7 +106,7 @@ class Node:
                 if actual in names:
                     raise WorkflowRefused("Use unique artifact names for all groups.")
                 names.add(actual)
-        return rows
+        return tuple(replace(row, timeout_seconds=self.timeout_seconds) for row in rows)
 
 
 def _literal_bool(raw: Any) -> bool:
@@ -258,6 +261,12 @@ def _node(job: str, spec: dict[str, Any]) -> Node:
                 inputs, uploads, downloads, tuple(sorted(axes)))
 
 
+def _with_timeout(node: Node, spec: dict[str, Any]) -> Node:
+    limit = job_timeout_seconds(spec)
+    groups = tuple(replace(group, timeout_seconds=limit) for group in node.groups)
+    return replace(node, groups=groups, timeout_seconds=limit)
+
+
 def _ordered(jobs: dict[str, Any]) -> tuple[Node, ...]:
     nodes = {}
     seen: set[str] = set()
@@ -290,11 +299,12 @@ def compile_graph(text: str, doc: dict[str, Any], digest: str) -> Plan:
         nodes = _ordered(doc["jobs"])
     except Together as exc:
         return Plan(digest, reason=str(exc))
-    rows = tuple(g for node in nodes for g in node.groups)
     if sum(max(1, len(node.groups)) for node in nodes) > MAX_GROUPS:
         raise WorkflowRefused("The workflow exceeds the group limit.")
-    if len(nodes) == 1 and len(rows) == 1:
+    if len(nodes) == 1 and len(nodes[0].groups) == 1:
         return Plan(digest, reason="The workflow contains only one group.")
+    nodes = tuple(_with_timeout(node, doc["jobs"][node.job]) for node in nodes)
+    rows = tuple(g for node in nodes for g in node.groups)
     names: set[str] = set()
     for node in nodes:
         for group in node.groups:
