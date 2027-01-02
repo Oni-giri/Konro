@@ -36,7 +36,7 @@ def prepare_command(bundle: str, *, act_archive: str | None = None) -> str:
     return (
         f"mkdir -m 0700 {ROOT} && cd {ROOT} && tar xzf {path} "
         f"{replace_act}"
-        f"&& chmod 600 act.secrets && rm {path} && mkdir home cache artifacts "
+        f"&& chmod 600 act.secrets && rm {path} && mkdir home cache && mkdir -p artifacts "
         "&& mkdir -p /home/runner/work/_temp && chmod 1777 /home/runner/work/_temp "
         f"&& HOME={ROOT}/home ./act --version"
     )
@@ -59,3 +59,38 @@ def act_argv(argv: list[str]) -> list[str]:
         "DOCKER_HOST=unix:///var/run/docker.sock",
         *argv,
     ]
+
+
+# The provider's authenticated exec channel carries the result. The path is fixed to
+# the current machine's artifact service, separate from the checkout and workflow logs.
+_READ_ARTIFACT = r"""
+set -eu
+cd "$1"
+for folder in artifacts 1 "$2"; do
+    test ! -L "$folder" && test -d "$folder" || exit 1
+    cd "$folder"
+done
+file="$2.zip"
+test ! -L "$file" && test -f "$file" && test "$(stat -c %h "$file")" = 1 || exit 1
+size=$(stat -c %s "$file")
+test "$size" -gt 0 && test "$size" -le "$3" || exit 1
+if [ "$4" = "-1" ]; then
+    sum=$(sha256sum "$file")
+    printf '%s %s\n' "$size" "${sum%% *}"
+else
+    dd if="$file" bs=65536 skip=$((8 * $4)) count=8 2>/dev/null | base64
+fi
+"""
+
+
+def artifact_argv(name: str, limit: int, index: int) -> list[str]:
+    """Read metadata (-1) or at most 512 KiB per authenticated exec request."""
+    import re
+
+    if (
+        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", name) or ".." in name
+        or type(index) is not int or not -1 <= index < 64 or type(limit) is not int or not 1 <= limit <= 32 * 2**20
+    ):
+        raise ValueError("Invalid artifact request")
+    return ["env", "-i", "PATH=/usr/bin:/bin", "sh", "-ec", _READ_ARTIFACT,
+            "konro", str(ROOT), name, str(limit), str(index)]

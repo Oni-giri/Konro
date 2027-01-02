@@ -7,11 +7,14 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from act_ci.docker_off import MAX_ACTRC_BYTES, MAX_WORKFLOW_FILE_BYTES
 from act_ci.github_workflows import _accepts, _read, selected_documents
 from act_ci.workflow_yaml import WorkflowRefused, load_workflow_yaml
+
+if TYPE_CHECKING:
+    from act_ci.group_graph import Node
 
 VERSION = 1
 MAX_GROUPS = 64
@@ -30,15 +33,28 @@ class Group:
     parallel: int
     axis: str = ""
     value: str = ""
+    others: str = ""
+
+    def values(self) -> dict[str, str]:
+        row = {self.axis: self.value} if self.axis else {}
+        if self.others:
+            row.update(json.loads(self.others))
+        return row
 
     def selector(self) -> list[str]:
         if not _IDENTIFIER.fullmatch(self.job):
             raise WorkflowRefused("Invalid planned job ID.")
-        if not self.axis and not self.value:
+        if not self.axis and not self.value and not self.others:
             return []
-        if not _IDENTIFIER.fullmatch(self.axis) or not _VALUE.fullmatch(self.value):
+        args: list[str] = []
+        row = self.values()
+        if not self.axis or row.get(self.axis) != self.value:
             raise WorkflowRefused("Invalid planned matrix selector.")
-        return ["--matrix", f"{self.axis}:{self.value}"]
+        for axis, value in row.items():
+            if not _IDENTIFIER.fullmatch(axis) or not isinstance(value, str) or not _VALUE.fullmatch(value):
+                raise WorkflowRefused("Invalid planned matrix selector.")
+            args.extend(["--matrix", f"{axis}:{value}"])
+        return args
 
 
 @dataclass(frozen=True)
@@ -46,6 +62,7 @@ class Plan:
     digest: str
     groups: tuple[Group, ...] = ()
     reason: str = ""
+    graph: tuple[Node, ...] = ()
 
 
 def _strategy_expression(text: str) -> bool:
@@ -86,7 +103,7 @@ def _validate_references(value: Any, path: tuple[str, ...] = ()) -> None:
             )
 
 
-def plan_text(text: str, event: str, branch: str) -> Plan:
+def plan_text(text: str, event: str, branch: str, *, dependencies: bool = False) -> Plan:
     """Preview and execution use exactly the same planner and event check."""
     raw = text.encode("utf-8")
     if len(raw) > MAX_WORKFLOW_FILE_BYTES:
@@ -102,6 +119,9 @@ def plan_text(text: str, event: str, branch: str) -> Plan:
         return Plan(digest, reason="This event runs as one workflow.")
     if set(doc) - {"name", "run-name", "on", "env", "defaults", "jobs", "permissions"}:
         return Plan(digest, reason="Unsupported workflow options require a single run.")
+    if dependencies:
+        from act_ci.group_graph import compile_graph
+        return compile_graph(text, doc, digest)
     seen: set[str] = set()
     groups: list[Group] = []
     for job, spec in jobs.items():
@@ -201,11 +221,11 @@ def _check_options(root: Path) -> None:
         raise WorkflowRefused("Remove repository act options before enabling parallel groups.")
 
 
-def checkout_plan(root: Path, path: str, event: str, branch: str) -> Plan:
+def checkout_plan(root: Path, path: str, event: str, branch: str, *, dependencies: bool = False) -> Plan:
     docs = selected_documents(root, path, event, branch)
     if len(docs) > 1:
         return Plan("", reason="Reusable workflows run together.")
-    plan = plan_text(_read(root, path, MAX_WORKFLOW_FILE_BYTES), event, branch)
+    plan = plan_text(_read(root, path, MAX_WORKFLOW_FILE_BYTES), event, branch, dependencies=dependencies)
     if plan.groups:
         _check_options(root)
     return plan
@@ -241,25 +261,35 @@ class Evidence:
 
     group: Group
     succeeded: int = 0
+    failures: int = 0
+    failed_step: bool = False
     ran_step: bool = False
     mismatch: bool = False
 
     def observe(self, event: dict[str, Any]) -> None:
         if event.get("raw_output") or event.get("rawOutput") or not event.get("jobID"):
             return
-        expected = {self.group.axis: self.group.value} if self.group.axis else {}
+        expected = self.group.values()
         values = {} if event.get("matrix") is None else event.get("matrix")
         if (
             event.get("jobID") != self.group.job or not isinstance(values, dict)
             or {k: str(v) for k, v in values.items()} != expected or event.get("dryrun")
         ):
             self.mismatch = True
-        if event.get("stage") == "Main" and event.get("stepResult") == "success":
+        # A step explicitly allowed to fail can be the job's only main step.
+        # The runner still owes us an unambiguous successful job result.
+        if event.get("stage") == "Main" and event.get("stepResult") in ("success", "failure"):
             self.ran_step = True
+        if event.get("stage") in ("Pre", "Main", "Post") and event.get("stepResult") == "failure":
+            self.failed_step = True
         if event.get("jobResult"):
             self.succeeded += int(event["jobResult"] == "success")
-            if event["jobResult"] != "success":
+            self.failures += int(event["jobResult"] == "failure")
+            if event["jobResult"] not in ("failure", "success"):
                 self.mismatch = True
 
     def passed(self) -> bool:
-        return self.ran_step and self.succeeded == 1 and not self.mismatch
+        return self.ran_step and self.succeeded == 1 and not self.failures and not self.mismatch
+
+    def failed(self) -> bool:
+        return self.failed_step and self.failures == 1 and not self.succeeded and not self.mismatch

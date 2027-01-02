@@ -143,6 +143,7 @@ class Machine(Protocol):
 
     async def wait_ready(self) -> None: ...
     async def prepare(self, bundle: Path) -> None: ...
+    async def artifact(self, name: str, limit: int, index: int) -> str: ...
     def execute(self, argv: list[str]) -> AsyncGenerator[bytes | int, None]: ...
 
 
@@ -197,6 +198,7 @@ def pack(
     event: Path | None,
     *,
     stop: threading.Event | None = None,
+    inputs: Path | None = None,
 ) -> None:
     """Send only the checkout, executable and explicitly selected job inputs."""
     act = shutil.which(binary)
@@ -219,6 +221,8 @@ def pack(
             if event:
                 archive.add(event, "event.json")
             archive.add(workspace, "work")
+            if inputs is not None:
+                archive.add(inputs, "artifacts")
     except Exception:
         bundle.unlink(missing_ok=True)
         raise
@@ -815,6 +819,7 @@ class Pool:
         can_upload: Callable[[], bool],
         on_remote_start: Callable[[], None] | None = None,
         *,
+        collect: Callable[[Machine], Awaitable[None]] | None = None,
         profile_id: str | None = None,
         config: Overflow | Callable[[], Overflow | None] | None = None,
         timeout_seconds: int | None = None,
@@ -1000,7 +1005,16 @@ class Pool:
                 # reservation until swept or its hard lifetime expires.
                 raise LocalOnly from None
             assert machine is not None
-            return await _execute(run_id, machine, argv, consume)
+            code = await _execute(run_id, machine, argv, consume)
+            if code == 0 and collect is not None:
+                try:
+                    if not check_can_upload(current_profile_id):
+                        raise RuntimeError
+                    async with asyncio.timeout_at(deadline):
+                        await collect(machine)
+                except Exception:
+                    raise RemoteFailure("Could not retrieve or verify a required workflow artifact.") from None
+            return code
         finally:
             self.cleaning.add(run_id)
             try:

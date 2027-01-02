@@ -23,7 +23,7 @@ from daytona.v2.types import CpuArch, DaytonaConfig, Resources
 
 from act_ci.overflow import BootFailed, NotProvisioned
 from act_ci.overflow_config import Overflow, OverflowProfile
-from act_ci.remote_act import ROOT, act_argv, prepare_command
+from act_ci.remote_act import ROOT, act_argv, artifact_argv, prepare_command
 
 _ARCHITECTURES: dict[str, CpuArch] = {
     "aarch64": "arm64",
@@ -48,6 +48,20 @@ class DaytonaMachine:
         result = await self.sandbox.process.run(prepare_command("/tmp/konro.tar.gz"))
         if result.exit_code != 0:
             raise RuntimeError("Could not prepare remote act")
+
+    async def artifact(self, name: str, limit: int, index: int) -> str:
+        proc = await self.sandbox.process.start(argv=artifact_argv(name, limit, index), cwd="/")
+        data = bytearray()
+        async for event in proc.stream_logs(encoding="base64"):
+            if event.type == "log":
+                data.extend(base64.b64decode(event.frame.data, validate=True))
+                if len(data) > 768 * 1024:
+                    raise RuntimeError("Artifact response too large")
+            elif event.type == "warning":
+                raise RuntimeError("Incomplete artifact response")
+        if (await proc.wait()).exit_code != 0:
+            raise RuntimeError("Artifact unavailable")
+        return data.decode("ascii")
 
     async def execute(self, argv: list[str]) -> AsyncGenerator[bytes | int, None]:
         # Merge stdout/stderr before framing so a JSON line can't be split by stderr.

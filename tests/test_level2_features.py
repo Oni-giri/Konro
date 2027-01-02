@@ -710,3 +710,37 @@ async def test_real_matrix_groups_use_two_isolated_docker_slots(
         _assert_slot_clean(settings, second, slot_index=1)
     finally:
         await state.worker.stop()
+
+
+async def test_real_build_artifact_reaches_three_fresh_jobs(
+    tmp_path: Path, real_docker_env: tuple[Settings, str],
+) -> None:
+    from act_ci import group_store
+    from tests.test_graph_artifacts import WORKFLOW
+    from tests.test_group_plan import PATH
+
+    base, docker_host = real_docker_env
+    settings = _artifact_settings(base, tmp_path)
+    source = tmp_path / "build"
+    sha = init_local_git_fixture(source, {PATH: WORKFLOW})
+    state = create_app(settings).state
+    repo = state.service.create_repo_admin(
+        name="build", git_url=str(source), default_image=TEST_RUNNER_IMAGE, timeout_seconds=360,
+    )
+    group_store.set_policy(state.db, repo["id"], PATH, 2, 0, dependencies=True)
+    async with _artifact_proxy(settings.cache_dir, _job_address()):
+        await state.worker.start()
+        try:
+            run = state.service.trigger_run(
+                ADMIN_PRINCIPAL, TriggerRunRequest(repo="build", ref=sha, workflow=PATH, event="push"),
+            )
+            done = await _wait_for_run(state.service, run.id, timeout_s=360.0)
+            logs = state.service.get_run_logs(ADMIN_PRINCIPAL, run.id).raw_log
+            assert done.status == "passed" and done.commit_sha == sha, (done, logs)
+            assert [g.job for g in done.groups] == ["frontend", "browser", "browser", "browser"]
+            assert len(state.worker.artifacts.list_files(run.id)) == 1
+            for browser in ("chromium", "firefox", "webkit"):
+                assert logs.count(f"artifact-ok-{browser}") == 1, logs
+            _assert_slot_clean(settings, docker_host)
+        finally:
+            await state.worker.stop()

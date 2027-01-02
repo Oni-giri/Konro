@@ -226,18 +226,21 @@ class RamSuggestion(BaseModel):
 
 
 class GroupPolicy(_Strict):
+    dependencies: bool = Field(default=False, strict=True)
     workflow_path: str = Field(min_length=1, max_length=256)
     parallel: int = Field(ge=0, le=16, strict=True)
     rentals: int = Field(ge=0, le=64, strict=True)
 
 
 class GroupPreviewInput(_Strict):
+    dependencies: bool = Field(default=False, strict=True)
     workflow: str = Field(min_length=1, max_length=512 * 1024)
     event: str = Field(min_length=1, max_length=40)
     branch: str = Field(max_length=255)
 
 
 class PreviewGroup(BaseModel):
+    matrix: dict[str, str] = Field(default_factory=dict)
     job: str
     index: int
     total: int
@@ -247,6 +250,8 @@ class PreviewGroup(BaseModel):
 
 
 class GroupPreview(BaseModel):
+    dependencies: dict[str, list[str]] = Field(default_factory=dict)
+    dynamic_jobs: list[str] = Field(default_factory=list)
     groups: list[PreviewGroup]
     reason: str
 

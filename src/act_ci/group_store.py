@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
+from act_ci import graph_store
 from act_ci.group_plan import MAX_GROUPS, MAX_PARALLEL, VERSION, Group, Plan
 from act_ci.workflow_yaml import WorkflowRefused
 
@@ -57,7 +58,7 @@ def migrate(conn: sqlite3.Connection, now: str) -> None:
         conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES(29,?)", (now,))
 
 
-def set_policy(db: Database, repo_id: int, path: str, parallel: int, rentals: int) -> None:
+def set_policy(db: Database, repo_id: int, path: str, parallel: int, rentals: int, dependencies: bool = False) -> None:
     from act_ci.db import utc_now_iso
     from act_ci.github_workflows import clean_selection
     from act_ci.models import ValidationApiError
@@ -71,10 +72,11 @@ def set_policy(db: Database, repo_id: int, path: str, parallel: int, rentals: in
     with db.connection(write=True) as conn:
         if parallel:
             conn.execute(
-                """INSERT INTO group_policies VALUES(?,?,?,?,?)
+                """INSERT INTO group_policies VALUES(?,?,?,?,?,?)
                    ON CONFLICT(repo_id,workflow_path) DO UPDATE SET
-                   parallel=excluded.parallel,rentals=excluded.rentals,updated_at=excluded.updated_at""",
-                (repo_id, path, parallel, rentals, utc_now_iso()),
+                   parallel=excluded.parallel,rentals=excluded.rentals,updated_at=excluded.updated_at,
+                   dependencies=excluded.dependencies""",
+                (repo_id, path, parallel, rentals, utc_now_iso(), int(dependencies)),
             )
         else:
             conn.execute("DELETE FROM group_policies WHERE repo_id=? AND workflow_path=?", (repo_id, path))
@@ -82,8 +84,8 @@ def set_policy(db: Database, repo_id: int, path: str, parallel: int, rentals: in
 
 def policies(db: Database, repo_id: int) -> list[dict[str, Any]]:
     with db.connection() as conn:
-        return [dict(row) for row in conn.execute(
-            "SELECT workflow_path, parallel, rentals FROM group_policies WHERE repo_id=? ORDER BY workflow_path",
+        return [dict(row, dependencies=bool(row["dependencies"])) for row in conn.execute(
+            "SELECT workflow_path, parallel, rentals, dependencies FROM group_policies WHERE repo_id=? ORDER BY workflow_path",
             (repo_id,),
         )]
 
@@ -92,8 +94,10 @@ def enabled(db: Database, run: dict[str, Any]) -> bool:
     if not run["workflow_path"] or run["has_overlay"] or run["has_replacement_workflow"]:
         return False
     with db.connection() as conn:
+        if conn.execute("SELECT 1 FROM group_retries WHERE run_id=?", (run["id"],)).fetchone():
+            return True
         if run.get("job_filter"):
-            return bool(conn.execute("SELECT 1 FROM group_retries WHERE run_id=?", (run["id"],)).fetchone())
+            return False
         return bool(conn.execute(
             "SELECT 1 FROM group_policies WHERE repo_id=? AND workflow_path=?",
             (run["repo_id"], run["workflow_path"]),
@@ -134,7 +138,9 @@ def freeze(
         retry = conn.execute("SELECT * FROM group_retries WHERE run_id=?", (run_id,)).fetchone()
         groups = plan.groups
         attempt = 1
-        if retry:
+        if retry and not plan.graph:
+            if conn.execute("SELECT 1 FROM graph_runs WHERE parent=?", (retry["source_id"],)).fetchone():
+                raise WorkflowRefused("The original dependency plan is unavailable.")
             groups = tuple(Group(**g) for g in json.loads(retry["groups_json"]))
             attempt = retry["attempt"]
             if (
@@ -154,32 +160,47 @@ def freeze(
             (run_id, VERSION, plan.digest, deadline, repo["updated_at"], branch, policy["parallel"], policy["rentals"]),
         )
         conn.execute("UPDATE runs SET skip_reuse=1 WHERE id=?", (run_id,))
+        if plan.graph:
+            from act_ci.branch_secrets import default_branch_only_keys
+
+            if not policy["dependencies"]:
+                raise WorkflowRefused("Dependency scheduling was disabled during checkout.")
+            return graph_store.start(conn, run, plan, pr_origin, retry,
+                                     local_only=bool(default_branch_only_keys(repo)))
         for position, group in enumerate(groups, 1):
-            # Private execution rows give the scheduler, measurements and lease
-            # ledger independent keys. Only the parent posts statuses or alerts.
-            execution = "kg_" + uuid.uuid4().hex
-            conn.execute(
-                """INSERT INTO runs(id,plan_run_id,repo_id,repo_name,requested_ref,commit_sha,workflow_path,
-                       event_name,is_private,encrypted_payload,status,triggered_by,job_filter,skip_reuse,
-                       created_at,token_id,push_branch,push_default_branch,pr_origin_run_id)
-                   SELECT ?,id,repo_id,repo_name,commit_sha,commit_sha,workflow_path,
-                       event_name,1,encrypted_payload,'queued',triggered_by,?,1,
-                       created_at,token_id,push_branch,push_default_branch,? FROM runs WHERE id=?""",
-                (execution, group.job, pr_origin, run_id),
-            )
-            conn.execute(
-                """INSERT INTO run_resources(run_id,requested_ram_mb,requested_cpus,ram_limit_source,
-                       cpu_limit_source,allow_dind,updated_at)
-                   SELECT ?,requested_ram_mb,requested_cpus,ram_limit_source,cpu_limit_source,allow_dind,updated_at
-                   FROM run_resources WHERE run_id=?""", (execution, run_id)
-            )
-            conn.execute(
-                """INSERT INTO group_attempts(execution_id,parent_id,position,attempt,job,group_json,
-                       parallel,ready_at) VALUES(?,?,?,?,?,?,?,?)""",
-                (execution, run_id, position, attempt, group.job, json.dumps(asdict(group)),
-                 group.parallel, run["created_at"]),
-            )
+            insert_group(conn, run_id, group, position, attempt, pr_origin, run["created_at"])
         return len(groups)
+
+
+def insert_group(
+    conn: sqlite3.Connection, run_id: str, group: Group, position: int, attempt: int,
+    pr_origin: str | None, ready_at: str,
+) -> str:
+    # Private execution rows give the scheduler, measurements and lease
+    # ledger independent keys. Only the parent posts statuses or alerts.
+    execution = "kg_" + uuid.uuid4().hex
+    conn.execute(
+        """INSERT INTO runs(id,plan_run_id,repo_id,repo_name,requested_ref,commit_sha,workflow_path,
+               event_name,is_private,encrypted_payload,status,triggered_by,job_filter,skip_reuse,
+               created_at,token_id,push_branch,push_default_branch,pr_origin_run_id)
+           SELECT ?,id,repo_id,repo_name,commit_sha,commit_sha,workflow_path,
+               event_name,1,encrypted_payload,'queued',triggered_by,?,1,
+               ?,token_id,push_branch,push_default_branch,? FROM runs WHERE id=?""",
+        (execution, group.job, ready_at, pr_origin, run_id),
+    )
+    conn.execute(
+        """INSERT INTO run_resources(run_id,requested_ram_mb,requested_cpus,ram_limit_source,
+               cpu_limit_source,allow_dind,updated_at)
+           SELECT ?,requested_ram_mb,requested_cpus,ram_limit_source,cpu_limit_source,allow_dind,updated_at
+           FROM run_resources WHERE run_id=?""", (execution, run_id)
+    )
+    conn.execute(
+        """INSERT INTO group_attempts(execution_id,parent_id,position,attempt,job,group_json,
+               parallel,ready_at) VALUES(?,?,?,?,?,?,?,?)""",
+        (execution, run_id, position, attempt, group.job, json.dumps(asdict(group)),
+         group.parallel, ready_at),
+    )
+    return execution
 
 
 def may_claim(conn: sqlite3.Connection, row: sqlite3.Row, now: str, *, remote: bool) -> bool:
@@ -197,17 +218,20 @@ def may_claim(conn: sqlite3.Connection, row: sqlite3.Row, now: str, *, remote: b
         return True
     policy = conn.execute(
         """SELECT MIN(p.parallel, cfg.parallel) AS capacity, MIN(p.rentals, cfg.rentals) AS starts,
-                  a.parallel AS job_capacity, a.ready_at
+                  a.parallel AS job_capacity, a.ready_at, g.local_only, cfg.dependencies
              FROM group_plans p JOIN runs r ON r.id=p.run_id
              JOIN group_attempts a ON a.parent_id=p.run_id
              JOIN repos rp ON rp.id=r.repo_id AND p.repo_version=rp.updated_at
              JOIN group_policies cfg ON cfg.repo_id=r.repo_id AND cfg.workflow_path=r.workflow_path
              LEFT JOIN run_resources rr ON rr.run_id=p.run_id
+             LEFT JOIN graph_runs g ON g.parent=p.run_id
             WHERE a.execution_id=? AND p.deadline>? AND p.version=?
               AND r.status='running' AND r.cancel_requested=0 AND COALESCE(rr.reservation_active,0)=0""",
         (row["id"], now, VERSION),
     ).fetchone()
     if not policy or policy["ready_at"] > now:
+        return False
+    if policy["local_only"] is not None and (not policy["dependencies"] or (remote and policy["local_only"])):
         return False
     usage = conn.execute(
         """SELECT SUM(a.rented) AS rented, SUM(r.status='running') AS active,
@@ -264,18 +288,21 @@ def execution(db: Database, run: dict[str, Any]) -> Execution | None:
 
 def authorized(conn: sqlite3.Connection, run_id: str, now: str, remote: bool) -> bool:
     row = conn.execute(
-        """SELECT p.rentals, cfg.rentals AS current_limit,
+        """SELECT p.rentals, cfg.rentals AS current_limit, g.local_only,
                   (SELECT SUM(rented) FROM group_attempts WHERE parent_id=p.run_id) AS starts
            FROM group_attempts a JOIN group_plans p ON p.run_id=a.parent_id
            JOIN runs parent ON parent.id=p.run_id JOIN runs child ON child.id=a.execution_id
            JOIN group_policies cfg ON cfg.repo_id=parent.repo_id AND cfg.workflow_path=parent.workflow_path
            JOIN repos rp ON rp.id=parent.repo_id
-           WHERE a.execution_id=? AND p.version=? AND p.deadline>? AND p.repo_version=rp.updated_at
+           LEFT JOIN graph_runs g ON g.parent=p.run_id
+           WHERE (g.parent IS NULL OR cfg.dependencies=1) AND a.execution_id=? AND p.version=? AND p.deadline>? AND p.repo_version=rp.updated_at
              AND parent.status='running' AND parent.cancel_requested=0
              AND child.status='running' AND child.cancel_requested=0 AND child.commit_sha=parent.commit_sha""",
         (run_id, VERSION, now),
     ).fetchone()
-    return bool(row and (not remote or 0 < row["starts"] <= min(row["rentals"], row["current_limit"])))
+    return bool(row and (not remote or (
+        not row["local_only"] and 0 < row["starts"] <= min(row["rentals"], row["current_limit"])
+    )))
 
 
 def before_execution(db: Database, run_id: str, *, remote: bool, starting: bool) -> bool:
@@ -307,8 +334,9 @@ def reconcile(db: Database, now: str | None = None) -> list[dict[str, Any]]:
     with db.connection(write=True) as conn:
         parents = conn.execute(
             """SELECT r.id, r.cancel_requested, p.deadline, p.timed_out, p.version, cfg.parallel,
-                      p.repo_version=rp.updated_at AS current_repo
+                      p.repo_version=rp.updated_at AS current_repo, g.parent AS graph, cfg.dependencies
                FROM runs r JOIN group_plans p ON p.run_id=r.id JOIN repos rp ON rp.id=r.repo_id
+               LEFT JOIN graph_runs g ON g.parent=p.run_id
                LEFT JOIN group_policies cfg ON cfg.repo_id=r.repo_id AND cfg.workflow_path=r.workflow_path
                WHERE r.status='running'"""
         ).fetchall()
@@ -317,9 +345,26 @@ def reconcile(db: Database, now: str | None = None) -> list[dict[str, Any]]:
             active = bool(conn.execute(
                 "SELECT 1 FROM runs WHERE plan_run_id=? AND status IN ('queued','running') LIMIT 1", (parent,)
             ).fetchone())
+            if row["graph"]:
+                if not active and not row["cancel_requested"]:
+                    # Settle the completed frontier and any conditional skips before
+                    # applying a policy change or deadline to still-unfinished work.
+                    graph_store.advance(conn, parent, now, publish=False)
+                active = active or bool(conn.execute(
+                    "SELECT 1 FROM graph_jobs WHERE parent=? AND state='waiting'", (parent,)
+                ).fetchone())
             expired = row["timed_out"] or (active and now >= row["deadline"] and not row["cancel_requested"])
-            disabled = active and (not row["parallel"] or row["version"] != VERSION or not row["current_repo"])
+            disabled = active and (
+                not row["parallel"] or row["version"] != VERSION or not row["current_repo"]
+                or (row["graph"] and not row["dependencies"])
+            )
+            nodes = []
             if row["cancel_requested"] or expired or disabled:
+                if row["graph"]:
+                    conn.execute(
+                        "UPDATE graph_jobs SET state='cancelled' WHERE parent=? AND state IN ('waiting','active')",
+                        (parent,),
+                    )
                 if expired:
                     conn.execute("UPDATE group_plans SET timed_out=1 WHERE run_id=?", (parent,))
                 conn.execute(
@@ -328,6 +373,8 @@ def reconcile(db: Database, now: str | None = None) -> list[dict[str, Any]]:
                            finished_at=CASE WHEN status='queued' THEN ? ELSE finished_at END
                        WHERE plan_run_id=? AND status IN ('queued','running')""", (now, parent)
                 )
+            elif row["graph"]:
+                nodes = graph_store.advance(conn, parent, now)
             states = [r[0] for r in conn.execute("SELECT status FROM runs WHERE plan_run_id=?", (parent,))]
             if "running" in states or "queued" in states:
                 continue
@@ -337,6 +384,12 @@ def reconcile(db: Database, now: str | None = None) -> list[dict[str, Any]]:
                 status, reason = "cancelled", "Test groups cancelled."
             elif disabled:
                 status, reason = "failed", "Parallel execution was disabled or the plan is unsupported."
+            elif nodes:
+                first_error = next((node["reason"] for node in nodes if node["reason"]), None)
+                if not states or any(node["state"] not in ("success", "skipped") for node in nodes):
+                    status, reason = "failed", first_error or "One or more dependent jobs failed."
+                else:
+                    status, reason = "passed", None
             elif not states or any(s != "passed" for s in states):
                 status, reason = "failed", "One or more test groups failed or did not finish."
             else:
@@ -357,9 +410,11 @@ def reconcile(db: Database, now: str | None = None) -> list[dict[str, Any]]:
     return finished
 
 
-def job_states(db: Database, run_id: str) -> dict[str, str]:
+def job_states(db: Database, run_id: str, *, github: bool = False) -> dict[str, str]:
     """Combine sibling states before emitting job contexts or choosing failed jobs."""
     with db.connection() as conn:
+        if states := graph_store.job_states(conn, run_id, github=github):
+            return states
         rows = conn.execute(
             """SELECT a.job,r.status FROM group_attempts a JOIN runs r ON r.id=a.execution_id
                WHERE a.parent_id=? ORDER BY a.position""", (run_id,)
@@ -384,6 +439,9 @@ def copy_retry(
            WHERE a.parent_id=? AND (? IS NULL OR a.job=?) ORDER BY a.position""",
         (original, job, job),
     ).fetchall()
+    if not rows and conn.execute("SELECT 1 FROM graph_runs WHERE parent=?", (original,)).fetchone():
+        from act_ci.models import ValidationApiError
+        raise ValidationApiError("This job never became ready. Repeat the full workflow.")
     if rows:
         groups = [json.loads(row["group_json"]) for row in rows if not failed_only or row["status"] != "passed"]
         if not groups:
@@ -417,6 +475,7 @@ def public_groups(db: Database, run_id: str, mask: Any) -> list[dict[str, Any]]:
         result.append(dict(
             position=row["position"], attempt=row["attempt"], job=mask(group.job),
             index=group.index, total=group.total, axis=mask(group.axis), value=mask(group.value),
+            matrix={mask(k): mask(v) for k, v in group.values().items()},
             status=row["status"], slot=row["last_slot"],
             queued_at=row["ready_at"], started_at=row["started_at"], finished_at=row["finished_at"],
             queue_seconds=compute_duration_seconds(row["ready_at"], row["started_at"]),

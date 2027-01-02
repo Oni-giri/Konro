@@ -499,7 +499,9 @@ async def admin_group_policy(repo_id: int, body: GroupPolicy, request: Request) 
     """Only administrators can authorize additional capacity and total rental starts."""
     svc = _svc(request)
     row = await run_in_threadpool(_repo_or_404, svc, repo_id)
-    await run_in_threadpool(group_store.set_policy, svc.db, repo_id, body.workflow_path, body.parallel, body.rentals)
+    await run_in_threadpool(
+        group_store.set_policy, svc.db, repo_id, body.workflow_path, body.parallel, body.rentals, body.dependencies,
+    )
     if svc.on_run_enqueued:
         svc.on_run_enqueued()
     return await run_in_threadpool(_limits, svc, row)
@@ -513,10 +515,14 @@ def admin_preview_groups(repo_id: int, body: GroupPreviewInput, request: Request
     svc = _svc(request)
     _repo_or_404(svc, repo_id)
     try:
-        plan = group_plan.plan_text(body.workflow, body.event, body.branch)
+        plan = group_plan.plan_text(body.workflow, body.event, body.branch, dependencies=body.dependencies)
     except WorkflowRefused as exc:
         raise ValidationApiError(str(exc)) from None
-    return GroupPreview(groups=[PreviewGroup(**asdict(g)) for g in plan.groups], reason=plan.reason)
+    return GroupPreview(
+        groups=[PreviewGroup(**asdict(g), matrix=g.values()) for g in plan.groups], reason=plan.reason,
+        dependencies={node.job: list(node.needs) for node in plan.graph},
+        dynamic_jobs=[node.job for node in plan.graph if node.splitter],
+    )
 
 
 @router.put("/repos/{repo_id}/limits", response_model=AdminRepoLimits)

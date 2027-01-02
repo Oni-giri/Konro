@@ -447,11 +447,24 @@ export function GroupsCard({ run }: { run: Run }) {
         <h2 className="om-card-t" id="test-groups-title">Test groups</h2>
         <span className="om-hint">{completed} of {run.groups.length} finished</span>
       </div>
+      {run.dependency_jobs?.length ? (
+        <ul className="om-card-b act-group-list" aria-label="Job dependencies">
+          {run.dependency_jobs.map((job, i) => (
+            <li className="act-stack" key={i}>
+              <strong>{job.job} · {job.state}</strong>
+              {job.needs.length ? <span className="om-hint">Needs {job.needs.join(", ")}</span> : null}
+              {job.reason ? <span>{job.reason}</span> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <ol className="om-card-b act-group-list">
         {run.groups.map((g) => (
           <li key={`${g.position}-${g.attempt}`} className="act-stack">
             <div className="act-group-row">
-              <strong>Group {g.position} · {g.job}{g.axis ? ` · ${g.axis} = ${g.value}` : ""}</strong>
+              <strong>Group {g.position} · {g.job}{Object.entries(g.matrix ?? {}).map(
+                ([axis, value]) => ` · ${axis} = ${value}`,
+              )}</strong>
               <Glyph status={g.status} />
             </div>
             <span className="om-hint">

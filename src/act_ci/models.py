@@ -224,7 +224,15 @@ class PullRequestRevision(BaseModel):
     tested_sha: str
 
 
+class DependencyJobView(BaseModel):
+    job: str
+    needs: list[str]
+    state: str
+    reason: str | None
+
+
 class RunGroupView(BaseModel):
+    matrix: dict[str, str] = Field(default_factory=dict)
     position: int
     attempt: int
     job: str
@@ -246,6 +254,7 @@ class RunGroupView(BaseModel):
 
 
 class RunPublicView(BaseModel):
+    dependency_jobs: list[DependencyJobView] | None = None
     groups: list[RunGroupView] | None = None
     pull_request: PullRequestRevision | None = None
     id: str
