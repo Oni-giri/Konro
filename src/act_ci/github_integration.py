@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
+from act_ci import github_merge
 from act_ci import github_store as store
 from act_ci.config import Settings
 from act_ci.db import Database, utc_now_iso
@@ -83,6 +84,8 @@ def status_context(run: dict[str, Any], is_pr: bool) -> str:
     job = run.get("job_filter")
     if job:
         name = f"{name}/{job}"
+    if is_pr and run.get("pr_mode") == "merge":
+        return f"konro/merge/{name}"
     return f"act-ci/pr/{name}" if is_pr else f"act-ci/{name}"
 
 
@@ -178,7 +181,7 @@ def build_pr_event(commit: dict[str, Any], owner_repo: tuple[str, str] | None) -
     """A minimal pull_request event for act, so ``github.event`` and ``GITHUB_HEAD_REF`` work."""
     repo_name = full_name(owner_repo) if owner_repo else ""
     number = int(commit["pr_number"])
-    return {
+    event = {
         "action": "synchronize",
         "number": number,
         "pull_request": {
@@ -192,6 +195,12 @@ def build_pr_event(commit: dict[str, Any], owner_repo: tuple[str, str] | None) -
         },
         "repository": {"full_name": repo_name},
     }
+    if commit.get("mode") == "merge":
+        event["ref"] = f"refs/pull/{number}/merge"
+        event["after"] = commit["merge_sha"]
+        event["pull_request"]["base"]["sha"] = commit["base_sha"]
+        event["pull_request"]["merge_commit_sha"] = commit["merge_sha"]
+    return event
 
 
 class GitHubIntegration:
@@ -211,6 +220,8 @@ class GitHubIntegration:
         self.client = client or GitHubClient()
         self._tasks: list[asyncio.Task[None]] = []
         self._stop = asyncio.Event()
+        self._poll_now = asyncio.Event()
+        self._poll_lock = asyncio.Lock()
         self._read_retry_at = 0.0
         self._status_retry_at = 0.0
         self._warned_urls: set[str] = set()
@@ -307,6 +318,7 @@ class GitHubIntegration:
         push_auto_run: bool | None = None,
         push_branches: str | None = None,
         pr_workflow: str | None = None,
+        test_merge: bool | None = None,
         push_workflow: str | None = None,
         post_job_statuses: bool | None = None,
     ) -> dict[str, Any]:
@@ -316,12 +328,12 @@ class GitHubIntegration:
         pr_workflow = clean_selection(pr_workflow)
         push_workflow = clean_selection(push_workflow)
         enabling = pr_auto_run or post_statuses or push_auto_run or post_job_statuses
-        enabling = enabling or bool(pr_workflow or push_workflow)
+        enabling = enabling or bool(pr_workflow or push_workflow or test_merge)
         if enabling and parse_github_repo(repo["git_url"]) is None:
             raise ValidationApiError(
                 f"'{repo['name']}' isn't a github.com repository, so GitHub features can't be used"
             )
-        return store.set_repo_settings(
+        saved = store.set_repo_settings(
             self.db,
             repo_id,
             pr_auto_run=pr_auto_run,
@@ -329,9 +341,21 @@ class GitHubIntegration:
             push_auto_run=push_auto_run,
             push_branches=clean_branch_list(push_branches) if push_branches is not None else None,
             pr_workflow=pr_workflow,
+            test_merge=test_merge,
             push_workflow=push_workflow,
             post_job_statuses=post_job_statuses,
         )
+
+        self._cancel_obsolete(repo_id)
+        return saved
+
+    def _cancel_obsolete(self, repo_id: int) -> None:
+        for run_id in github_merge.obsolete_runs(self.db, repo_id):
+            _, changed = self.db.request_cancel_run(run_id)
+            if changed:
+                self.service.run_waiters.notify(run_id)
+                if self.service.on_run_cancel_requested:
+                    self.service.on_run_cancel_requested(run_id)
 
     # ---- PR commits ----
 
@@ -352,6 +376,11 @@ class GitHubIntegration:
         if owner_repo is None:
             return "not_github"
         repo_id = int(repo["id"])
+        if repo.get("test_merge") or (
+            "test_merge" not in repo and store.get_repo_settings(self.db, repo_id)["test_merge"]
+        ):
+            self._poll_now.set()
+            return "checking_merge"
         if store.pr_commit_exists(self.db, repo_id, head.number, head.head_sha):
             return "seen"
         is_fork = head.is_fork_of(owner_repo) or store.pr_was_fork(self.db, repo_id, head.number)
@@ -361,6 +390,7 @@ class GitHubIntegration:
             "head_sha": head.head_sha,
             "head_ref": head.head_ref,
             "base_ref": head.base_ref,
+            "base_sha": head.base_sha,
             "head_repo": head.head_repo,
             "is_fork": is_fork,
             "source": source,
@@ -427,6 +457,7 @@ class GitHubIntegration:
             run = self._queue_pr_run(
                 repo, int(commit["pr_number"]), commit["head_sha"], untrusted=True,
                 triggered_by=f"github-fork-pr (approved by {name})", in_transaction=approve,
+                snapshot=commit if commit["mode"] == "merge" else None,
             )
         except _AlreadyHandled:
             raise ValidationApiError("That commit was already approved or replaced") from None
@@ -445,6 +476,7 @@ class GitHubIntegration:
         untrusted: bool,
         triggered_by: str,
         in_transaction: Any,
+        snapshot: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Queue a run of exactly ``head_sha``, replacing older runs of the same PR."""
         if not SHA_RE.match(head_sha):
@@ -452,10 +484,19 @@ class GitHubIntegration:
         selection = repo.get("pr_workflow")
         if selection is None:
             selection = store.get_repo_settings(self.db, int(repo["id"]))["pr_workflow"]
+        if snapshot is not None:
+            selection = snapshot["workflow_path"]
+            identity = parse_github_repo(repo["git_url"])
+            if not identity or full_name(identity).lower() != snapshot["base_repo"].lower():
+                raise ValidationApiError("The PR repository changed. Refresh the GitHub page.")
+            if not SHA_RE.fullmatch(snapshot["merge_sha"]) or not SHA_RE.fullmatch(snapshot["base_sha"]):
+                raise ValidationApiError("No current test merge. Wait for the next PR check.")
         workflow = clean_selection(selection) or None
 
         def claim_selected(conn: sqlite3.Connection, run: dict[str, Any]) -> None:
-            if not store.claim_pr_workflow(conn, repo, selection, approved=untrusted):
+            if not store.claim_pr_workflow(
+                conn, repo, selection, approved=untrusted, merge=snapshot is not None
+            ):
                 raise ValidationApiError("Pull request settings changed during delivery. Try again.")
             in_transaction(conn, run)
             store.audit_workflow(conn, run, triggered_by)
@@ -469,7 +510,7 @@ class GitHubIntegration:
         run_row, replaced = self.db.create_run_and_cancel_outdated(
             repo_id=int(repo["id"]),
             repo_name=repo["name"],
-            requested_ref=head_sha,
+            requested_ref=snapshot["merge_sha"] if snapshot else head_sha,
             workflow_path=workflow,
             event_name=PR_EVENT_NAME,
             is_private=False,
@@ -510,7 +551,54 @@ class GitHubIntegration:
     def poll_seconds(self) -> int:
         return max(MIN_POLL_SECONDS, int(getattr(self.settings, "github_poll_seconds", 60)))
 
+    async def _observe_merge(
+        self, repo: dict[str, Any], owner_repo: tuple[str, str], listed: PullRequestHead,
+        token: str, *, baseline: bool,
+    ) -> None:
+        repo_id = int(repo["id"])
+        previous = github_merge.current(self.db, repo_id, listed.number)
+        now = int(time.time())
+        if (
+            previous and previous["retry_at"] > now
+            and previous["base_sha"] == listed.base_sha and previous["head_sha"] == listed.head_sha
+        ):
+            return
+        try:
+            head, state, merge = await self.client.get_test_merge(owner_repo, listed.number, token)
+        except GitHubRateLimited:
+            raise
+        except GitHubError:
+            head, state, merge = listed, "inaccessible", ""
+        fork = head.is_fork_of(owner_repo) or store.pr_was_fork(self.db, repo_id, head.number)
+        snapshot = github_merge.remember(
+            self.db, repo, head, merge=merge, state=state, is_fork=fork,
+            baseline=baseline, previous=previous, now=now,
+        )
+        if not snapshot or snapshot["state"] != "ready":
+            return
+
+        def reserve(conn: sqlite3.Connection, run: dict[str, Any]) -> None:
+            claimed = conn.execute(
+                """UPDATE github_pr_commits SET state='started',run_id=?,updated_at=?
+                    WHERE id=? AND mode='merge' AND state='ready' AND is_fork=0""",
+                (run["id"], utc_now_iso(), snapshot["id"]),
+            )
+            if claimed.rowcount != 1:
+                raise _AlreadyHandled()
+
+        with contextlib.suppress(_AlreadyHandled):
+            self._queue_pr_run(
+                repo, head.number, head.head_sha, untrusted=False, snapshot=snapshot,
+                triggered_by="github-pr (merge)", in_transaction=reserve,
+            )
+
     async def poll_once(self) -> dict[str, str]:
+        # A webhook wakes the poller. Only one authoritative read can update
+        # a PR at a time, so delayed webhook payloads cannot move a base back.
+        async with self._poll_lock:
+            return await self._poll_open()
+
+    async def _poll_open(self) -> dict[str, str]:
         """Check every opted-in repository for new PR head commits once.
 
         Returns {repo name: result}. Errors are logged and never raised.
@@ -548,17 +636,35 @@ class GitHubIntegration:
             outcome = "ok"
             for head in heads:
                 try:
-                    self.record_pr_head(repo, head, source="poll", baseline=baseline)
+                    if repo["test_merge"]:
+                        await self._observe_merge(repo, owner_repo, head, token, baseline=baseline)
+                    else:
+                        self.record_pr_head(repo, head, source="poll", baseline=baseline)
+                except GitHubRateLimited as exc:
+                    self._read_retry_at = exc.retry_at
+                    outcome = "rate_limited"
+                    break
                 except Exception as exc:
                     outcome = "partial"
                     logger.warning(
                         "Could not handle PR #%s of %s: %s",
                         head.number, repo["name"], masker.mask(str(exc)),
                     )
-            if complete:
+            if repo["test_merge"]:
+                if complete:
+                    with self.db.connection(write=True) as conn:
+                        github_merge.retire(
+                            conn, int(repo["id"]), utc_now_iso(), closed=True,
+                            keep_open=[h.number for h in heads],
+                        )
+                self._cancel_obsolete(int(repo["id"]))
+            if outcome == "rate_limited":
+                results[repo["name"]] = outcome
+                break
+            if complete and not repo["test_merge"]:
                 store.close_prs(self.db, int(repo["id"]), keep_open=[h.number for h in heads])
-                if baseline and outcome == "ok":
-                    store.mark_baseline_done(self.db, int(repo["id"]))
+            if complete and baseline and outcome == "ok":
+                store.mark_baseline_done(self.db, int(repo["id"]))
             results[repo["name"]] = "baseline" if baseline else outcome
         return results
 
@@ -626,6 +732,14 @@ class GitHubIntegration:
         branch = ref.removeprefix("refs/heads/")
         if ref == branch or not is_push_branch(branch):
             return {"result": "invalid_payload"}
+        # A base push can change a merge ref without a PR webhook.
+        for watched in store.list_auto_run_repos(self.db):
+            identity = parse_github_repo(watched["git_url"])
+            if watched["test_merge"] and identity and (
+                full_name(identity).lower() == repository["full_name"].lower()
+            ):
+                self._poll_now.set()
+                break
         if deleted or after == "0" * 40:
             return {"result": "ignored_deletion"}
         outcomes: dict[str, str] = {}
@@ -712,7 +826,10 @@ class GitHubIntegration:
         outcomes: dict[str, str] = {}
         for repo in matches:
             try:
-                if action == "closed":
+                if repo["test_merge"]:
+                    self._poll_now.set()
+                    outcomes[repo["name"]] = "checking_merge"
+                elif action == "closed":
                     store.close_prs(self.db, int(repo["id"]), pr_number=head.number)
                     outcomes[repo["name"]] = "closed"
                 elif action in WEBHOOK_PR_ACTIONS:
@@ -750,6 +867,19 @@ class GitHubIntegration:
             repo = repos[repo_id]
             owner_repo = parse_github_repo(repo["git_url"]) if repo else None
             sha = (run.get("commit_sha") or run.get("pr_head_sha") or "").lower()
+            if run.get("pr_mode") == "merge":
+                sha = run["pr_merge_sha"]
+                if not owner_repo or full_name(owner_repo).lower() != run["pr_base_repo"].lower():
+                    # Never deliver a frozen result to a reconfigured repository.
+                    owner_repo = None
+                # Historical and superseded results cannot satisfy a current check.
+                if (
+                    not repo or run["pr_state"] not in ("started", "approved")
+                    or run["requested_ref"] != sha
+                    or (run.get("commit_sha") and run["commit_sha"] != sha)
+                    or (run["status"] == "passed" and run["commit_sha"] != sha)
+                ):
+                    continue
             terminal = run["status"] not in ("queued", "running")
             target_url = f"{base_url}/runs/{run['id']}" if base_url else None
             if run["report_run"]:
@@ -871,6 +1001,8 @@ class GitHubIntegration:
 
     async def _loop(self, name: str, interval: float, step: Any) -> None:
         while not self._stop.is_set():
+            if name == "poll":
+                self._poll_now.clear()
             try:
                 await step()
             except asyncio.CancelledError:
@@ -878,7 +1010,8 @@ class GitHubIntegration:
             except Exception:
                 logger.exception("GitHub %s loop error; trying again later", name)
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._stop.wait(), timeout=interval)
+                wake = self._poll_now if name == "poll" else self._stop
+                await asyncio.wait_for(wake.wait(), timeout=interval)
 
     async def start(self) -> None:
         self._stop.clear()
@@ -894,6 +1027,7 @@ class GitHubIntegration:
 
     async def stop(self) -> None:
         self._stop.set()
+        self._poll_now.set()
         for task in self._tasks:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

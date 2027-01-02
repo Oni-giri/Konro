@@ -271,3 +271,63 @@ async def test_queued_jobs_cannot_starve_finished_statuses(tmp_path: Path):
     _step(state, done, "lint", "success")
     state.db.finish_run(done, status="passed")
     assert [r["id"] for r in store.list_status_candidates(state.db, limit=1)] == [done]
+
+
+async def test_partial_merge_rerun_cannot_pass_the_whole_revision(tmp_path):
+    from tests.test_github_merge import merge_app, snapshot
+
+    state, fake, repo = await merge_app(tmp_path)
+    gh, db = state.github, state.db
+    gh.set_repo_options_admin(repo["id"], post_job_statuses=True)
+    pr = snapshot()
+    fake.pulls["example/app"] = [pr]
+    await gh.poll_once()
+    original = db.list_runs()[0]["id"]
+    db.set_run_commit_sha(original, pr["merge_commit_sha"])
+    _step(state, original, "build", "failure")
+    db.finish_run(original, status="failed", exit_code=1)
+    await gh.publish_statuses_once()
+    rerun, = state.service.rerun_failed_jobs(ADMIN, original).runs
+    db.set_run_commit_sha(rerun.id, pr["merge_commit_sha"])
+    _step(state, rerun.id, "build", "success")
+    db.finish_run(rerun.id, status="passed", exit_code=0)
+    await gh.publish_statuses_once()
+    assert all(s["sha"] == pr["merge_commit_sha"] for s in fake.statuses)
+    assert ("konro/merge/tests.yml/build", "success") in _posted(fake)
+    assert ("konro/merge/tests.yml", "failure") in _posted(fake)
+    assert ("konro/merge/tests.yml", "success") not in _posted(fake)
+
+
+async def test_discarded_merge_retries_neither_run_nor_starve_live_statuses(tmp_path):
+    from tests.test_github_merge import merge_app, snapshot
+
+    state, fake, repo = await merge_app(tmp_path)
+    gh, db = state.github, state.db
+    pr = snapshot()
+    fake.pulls["example/app"] = [pr]
+    await gh.poll_once()
+    original = db.list_runs()[0]["id"]
+    db.set_run_commit_sha(original, pr["merge_commit_sha"])
+    _step(state, original, "build", "failure")
+    db.finish_run(original, status="failed", exit_code=1)
+    partial, = state.service.rerun_failed_jobs(ADMIN, original).runs
+    full = state.service.run_again(ADMIN, original)
+    for retry in [partial, full]:
+        assert db.get_run(retry.id)["pr_origin_run_id"] == original
+        assert retry.pull_request.merge_sha == pr["merge_commit_sha"]
+    fake.pulls["example/app"] = []
+    await gh.poll_once()
+    assert not store.list_status_candidates(db)
+    for retry in [partial, full]:
+        assert db.get_run(retry.id)["status"] == "cancelled"
+    later = state.service.run_again(ADMIN, original)
+    fresh = snapshot(n=2, head=sha("another"), merge=sha("second"))
+    fake.pulls["example/app"] = [fresh]
+    await gh.poll_once()
+    assert db.get_run(later.id)["status"] == "queued"
+    candidate, = store.list_status_candidates(db, limit=1)
+    assert candidate["pr_number"] == 2
+    await gh.publish_statuses_once()
+    assert [s["sha"] for s in fake.statuses] == [fresh["merge_commit_sha"]]
+    gh.set_repo_options_admin(repo["id"], test_merge=False)
+    assert db.get_run(later.id)["status"] == "cancelled"

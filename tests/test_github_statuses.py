@@ -289,3 +289,35 @@ def test_github_settings_save_through_the_admin_api(tmp_path: Path) -> None:
     opts = store.get_repo_settings(app.state.db, repo["id"])
     assert opts["post_statuses"] == 1 and opts["pr_auto_run"] == 0
     assert app.state.github.status_token() == STATUS_TOKEN
+
+
+async def test_late_merge_and_head_results_do_not_satisfy_the_new_context(tmp_path):
+    from tests.test_github_merge import merge_app, snapshot
+
+    state, fake, repo = await merge_app(tmp_path)
+    gh, db = state.github, state.db
+    first = snapshot()
+    fake.pulls["example/app"] = [first]
+    await gh.poll_once()
+    old, = db.list_runs()
+    db.set_run_commit_sha(old["id"], first["merge_commit_sha"])
+    db.finish_run(old["id"], status="passed", exit_code=0)
+    fake.status_fail = True
+    assert await gh.publish_statuses_once() == 0
+    fake.status_fail = False
+    second = snapshot(base=sha("base-b"), merge=sha("merge-b"))
+    fake.pulls["example/app"] = [second]
+    await gh.poll_once()
+    with db.connection(write=True) as conn:
+        conn.execute("UPDATE github_commit_statuses SET next_attempt_at=NULL")
+    assert await gh.publish_statuses_once() == 1
+    assert [(s["state"], s["sha"]) for s in fake.statuses] == [("pending", sha("merge-b"))]
+    assert fake.statuses[0]["context"] == "konro/merge/tests.yml"
+    gh.set_repo_options_admin(repo["id"], test_merge=False)
+    await gh.poll_once()
+    head, = [r for r in db.list_runs() if r["requested_ref"] == first["head"]["sha"]]
+    db.set_run_commit_sha(head["id"], head["requested_ref"])
+    db.finish_run(head["id"], status="passed", exit_code=0)
+    await gh.publish_statuses_once()
+    assert fake.statuses[-1]["context"] == "act-ci/pr/tests.yml"
+    assert fake.statuses[-1]["sha"] == first["head"]["sha"]

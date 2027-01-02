@@ -462,3 +462,41 @@ def test_a_different_checked_out_commit_is_never_run(tmp_path: Path) -> None:
             pr_commit=commit, repo_row={"git_url": "https://github.com/example/app.git"},
             commit_sha=sha("force-pushed"), untrusted=True, workspace_dir=ws, run_tmp_dir=tmp,
         )
+
+
+async def test_fork_merge_reapproval_covers_both_parents_and_merge_object(tmp_path):
+    from act_ci.github_merge import current
+    from act_ci.ui_routes import ADMIN_PRINCIPAL
+    from tests.test_github_merge import merge_app, snapshot
+
+    state, fake, repo = await merge_app(tmp_path)
+    db, gh = state.db, state.github
+    pr = snapshot(fork=True)
+    fake.pulls["example/app"] = [pr]
+    await gh.poll_once()
+    waiting = current(db, repo["id"], 1)
+    assert waiting["state"] == "awaiting_approval" and not db.list_runs()
+    assert waiting["merge_sha"] == pr["merge_commit_sha"]
+    assert store.fork_ref_reason(db, repo["id"], waiting["merge_sha"][:10])
+    assert store.is_fork_head_sha(db, repo["id"], waiting["merge_sha"])
+    run = gh.approve_commit_admin(waiting["id"], "Alice")
+    assert run["requested_ref"] == pr["merge_commit_sha"]
+    assert store.pr_commit_for_run(db, run["id"])["is_fork"]
+    with pytest.raises(ValidationApiError):
+        state.service.run_again(ADMIN_PRINCIPAL, run["id"])
+    pr["base"]["sha"] = sha("other-base")
+    pr["merge_commit_sha"] = sha("other-merge")
+    await gh.poll_once()
+    second = current(db, repo["id"], 1)
+    assert second["state"] == "awaiting_approval" and second["id"] != waiting["id"]
+    assert db.get_run(run["id"])["status"] == "cancelled"
+    with pytest.raises(ValidationApiError):
+        gh.approve_commit_admin(waiting["id"], "Alice")
+    pr["merge_commit_sha"] = sha("third-merge")
+    await gh.poll_once()
+    third = current(db, repo["id"], 1)
+    assert third["state"] == "awaiting_approval" and third["id"] != second["id"]
+    gh.set_repo_options_admin(repo["id"], test_merge=False)
+    with pytest.raises(ValidationApiError):
+        gh.approve_commit_admin(third["id"], "Alice")
+    assert len(db.list_runs()) == 1

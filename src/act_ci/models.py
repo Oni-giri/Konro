@@ -215,7 +215,17 @@ class RerunLinkView(BaseModel):
     status: str
 
 
+class PullRequestRevision(BaseModel):
+    number: int
+    mode: Literal["head", "merge"]
+    base_sha: str | None
+    head_sha: str
+    merge_sha: str | None
+    tested_sha: str
+
+
 class RunPublicView(BaseModel):
+    pull_request: PullRequestRevision | None = None
     id: str
     repo: str
     ref: str

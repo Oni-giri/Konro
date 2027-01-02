@@ -396,7 +396,7 @@ def test_github_repo_options(gh: TestClient, gh_app: FastAPI) -> None:
     assert saved.json() == {"id": repo["id"], "name": "app", "github_repo": "example/app",
                             "pr_auto_run": True, "post_statuses": True, "push_auto_run": False,
                             "push_branches": "", "post_job_statuses": False,
-                            "pr_workflow": "", "push_workflow": ""}
+                            "pr_workflow": "", "push_workflow": "", "test_merge": False}
     refused = _send(gh, "PUT", f"/admin/api/github/repos/{other['id']}",
                     {"pr_auto_run": True, "post_statuses": False})
     assert refused.status_code == 422 and "isn't a github.com repository" in refused.json()["detail"]
