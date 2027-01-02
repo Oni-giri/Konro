@@ -33,28 +33,13 @@ function useScrolls(box: RefObject<HTMLDivElement | null>): boolean {
   const [scrolls, setScrolls] = useState(false);
   useLayoutEffect(() => {
     const el = box.current;
-    if (!el) return;
+    if (!el || typeof ResizeObserver === "undefined") return;
     const check = () => setScrolls(el.scrollWidth > el.clientWidth + 1);
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(check) : null;
-    observer?.observe(el);
-    if (el.firstElementChild) observer?.observe(el.firstElementChild);
-    // A rapid change across a layout breakpoint can leave the tab stop stale
-    // if the last observer notification is missed. Measure the settled viewport too.
-    let frame: number | null = null;
-    const onResize = () => {
-      if (frame !== null) return;
-      frame = window.requestAnimationFrame(() => {
-        frame = null;
-        check();
-      });
-    };
-    window.addEventListener("resize", onResize);
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
     check();
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", onResize);
-      if (frame !== null) window.cancelAnimationFrame(frame);
-    };
+    return () => observer.disconnect();
   }, [box]);
   return scrolls;
 }

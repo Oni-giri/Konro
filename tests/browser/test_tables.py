@@ -230,13 +230,33 @@ _CHECK_JS = r"""() => {
 }"""
 
 
+def _wait_for_table_frame(page: Any, width: int) -> None:
+    # WebKit reported the new dimensions immediately but took over three seconds to
+    # deliver a frame and notify ResizeObserver on CI. Give the browser a frame at this
+    # width before starting the separate deadline for the app's keyboard behavior.
+    rendered = page.evaluate("""width => new Promise(resolve => {
+      const timeout = setTimeout(() => {
+        cancelAnimationFrame(frame);
+        resolve(false);
+      }, 10000);
+      let frame = requestAnimationFrame(function check() {
+        if (innerWidth !== width) {
+          frame = requestAnimationFrame(check);
+          return;
+        }
+        clearTimeout(timeout);
+        resolve(true);
+      });
+    })""", width)
+    assert rendered, f"Browser did not deliver a frame at {width} px within 10 seconds"
+
+
 def _problems_at_every_width(page: Any) -> dict[int, list[str]]:
     found: dict[int, list[str]] = {}
     page.evaluate("() => document.fonts.ready.then(() => true)")
     for width in WIDTHS:
         page.set_viewport_size({"width": width, "height": 900})
-        # Layout can precede both TableBox's ResizeObserver and React's update
-        # of the tab stop, especially when another browser is sharing the CPU.
+        _wait_for_table_frame(page, width)
         try:
             test_shell.wait_js(page, """(width) => {
               const boxes = [...document.querySelectorAll('main .act-tw')];
