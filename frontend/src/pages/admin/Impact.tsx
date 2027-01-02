@@ -72,9 +72,11 @@ export function Component() {
       {data ? (
         <>
           <RefreshNote error={refreshError} />
-          <p className="om-sr" role="status">
-            {impact.isPlaceholderData ? "Loading…" : `Showing the last ${data.days} days.`}
-          </p>
+          <span className={impact.isPlaceholderData ? "om-hint" : "om-sr"} role="status">
+            {impact.isPlaceholderData
+              ? `Loading the last ${days} days. Still showing the last ${data.days} days.`
+              : `Showing the last ${data.days} days.`}
+          </span>
           <div className="act-adm-loadable" aria-busy={impact.isPlaceholderData}>
             <Capacity data={data} />
             <Cost data={data} />

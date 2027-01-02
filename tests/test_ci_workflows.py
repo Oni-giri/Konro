@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -94,7 +95,22 @@ def test_manual_dispatch_needs_only_read_access_and_never_uses_automatic_workflo
     browser = regular["jobs"]["browser"]["steps"][-1]
     assert browser["env"]["KONRO_REQUIRE_BROWSER_TESTS"] == "1"
     assert "--browser-name ${{ matrix.browser }}" in browser["run"]
-    assert "busybox sh" in regular["jobs"]["level1-tests"]["steps"][-1]["run"]
+    for doc in (regular, manual):
+        assert doc["jobs"]["level1-tests"]["timeout-minutes"] == "20"
+        assert doc["jobs"]["frontend"]["timeout-minutes"] == "15"
+        assert doc["jobs"]["browser"]["timeout-minutes"] == "25"
+        install, run = doc["jobs"]["level1-tests"]["steps"][-2:]
+        assert "pytest-xdist==" in install["run"]
+        assert 'pytest -m "not docker"' in run["run"]
+        assert '-n 2 --dist loadfile --max-worker-restart 0 --junitxml="$report"' in run["run"]
+        assert "busybox sh" in run["run"]
+        browser = doc["jobs"]["browser"]["steps"]
+        packages = next(s["run"] for s in browser if "pip install -e" in s.get("run", ""))
+        pinned = re.search(r'"pytest-xdist==[0-9.]+"', install["run"])
+        assert pinned and pinned[0] in packages
+        assert 'pytest -m browser -v -n 2 --dist loadfile --max-worker-restart 0 ' in browser[-1]["run"]
+    assert workflow("frontend.yml")["jobs"]["browser"]["timeout-minutes"] == "15"
+    assert "-n " not in workflow("frontend.yml")["jobs"]["browser"]["steps"][-1]["run"]
 
 
 @pytest.mark.parametrize("ref,valid", [
@@ -144,13 +160,36 @@ def test_checkout_proof_rejects_wrong_revision_and_changed_files(tmp_path):
                       '<testcase name="second[sh]"/><testcase name="second[busybox sh]"><skipped/></testcase>'), False),
 ])
 def test_missing_browser_or_shell_coverage_cannot_pass(tmp_path: Path, job, body, ok):
+    result = run_pytest_summary(tmp_path, job, body)
+    assert (result.returncode == 0) == ok, result.stderr
+    if ok:
+        count = 2 if job == "level1-tests" else 1
+        digest, totals = result.stdout.splitlines()
+        assert re.fullmatch(r"ci-cases sha256=[0-9a-f]{64}", digest)
+        assert totals == f"ci-tests passed={count} skipped=0"
+
+
+def run_pytest_summary(tmp_path, job, body):
     script = workflow("tests.yml")["jobs"][job]["steps"][-1]["run"]
     _, _, check = script.partition("<<'PY'\n")
     report = tmp_path / "report.xml"
     report.write_text(f"<testsuites><testsuite>{body}</testsuite></testsuites>")
-    result = subprocess.run([sys.executable, "-I", "-", str(report)], text=True, check=False,
-                            input=check.removesuffix("PY\n"), capture_output=True)
-    assert (result.returncode == 0) == ok, result.stderr
-    if ok:
-        count = 2 if job == "level1-tests" else 1
-        assert result.stdout == f"ci-tests passed={count} skipped=0\n"
+    return subprocess.run([sys.executable, "-I", "-", str(report)], text=True, check=False,
+                          input=check.removesuffix("PY\n"), capture_output=True)
+
+
+def test_comparison_ignores_order_and_timing_but_detects_substitutions(tmp_path):
+    pair = '<testcase name="first[sh]"/><testcase name="first[busybox sh]"/>'
+    case = '<testcase name="synthetic-1" time="0.1"/>'
+    skipped = '<testcase name="synthetic-2"><skipped/></testcase>'
+
+    def digest(xml):
+        result = run_pytest_summary(tmp_path, "level1-tests", pair + xml)
+        assert result.returncode == 0 and "synthetic" not in result.stdout
+        return result.stdout.splitlines()[0]
+
+    original = digest(case + skipped)
+    assert original == digest(skipped + case.replace("0.1", "1.0"))
+    assert original != digest(case.replace("synthetic-1", "other") + skipped)
+    assert original != digest(case.replace("synthetic-1", "synthetic-2") + skipped.replace("synthetic-2", "synthetic-1"))
+    assert original != digest(case + case + skipped)

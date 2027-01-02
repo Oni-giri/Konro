@@ -211,23 +211,32 @@ def test_search_starts_empty_each_time_it_opens(state_app: LiveApp, new_page: An
     page.get_by_role("heading", name="Repositories", exact=True).wait_for()
     box = page.get_by_role("combobox", name="Command")
     results = page.get_by_role("listbox", name="Results")
+    options = results.get_by_role("option")
+    # count() takes an immediate snapshot. Wait for the seeded repository
+    # to appear with the commands or disappear when the filter takes effect.
+    repo = results.get_by_role("option", name=re.compile("^periscope"))
     page.keyboard.press("/")
-    every = results.get_by_role("option").count()
+    repo.wait_for()
+    every = options.count()
     assert every > 5
     box.fill("tokens")
-    filtered = results.get_by_role("option").count()
+    repo.wait_for(state="detached")
+    filtered = options.count()
     assert 0 < filtered < every
     page.keyboard.press("Escape")
     box.wait_for(state="detached")
     page.keyboard.press("/")
     assert box.input_value() == ""
-    assert results.get_by_role("option").count() == every
+    repo.wait_for()
+    assert options.count() == every
     box.fill("tokens")
+    repo.wait_for(state="detached")
     page.keyboard.press("Enter")
     page.get_by_role("heading", name="API tokens", exact=True).wait_for()
     page.keyboard.press("Control+K")
     assert box.input_value() == ""
-    assert results.get_by_role("option").count() == every
+    repo.wait_for()
+    assert options.count() == every
 
 
 # ---- A token created after leaving its page ----

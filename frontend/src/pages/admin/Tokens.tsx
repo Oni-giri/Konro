@@ -1,9 +1,9 @@
 // API tokens: create operator and viewer tokens (the new token is shown once, in this page's
 // state only), edit per-token queue limits, and hold to revoke.
 
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
-import { useNavigation } from "react-router";
+import { useIsCurrentPage } from "../../lib/nav";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
 import { AdminHeader, AdminPage, RoleLabel } from "../../components/AdminParts";
@@ -110,10 +110,7 @@ function CreateTokenForm({
 }) {
   const create = useCreateToken();
   const toast = useToast();
-  // False once a navigation away has started: this page is on its way out.
-  const navigation = useNavigation();
-  const staying = useRef(true);
-  staying.current = navigation.state === "idle";
+  const isCurrentPage = useIsCurrentPage();
   // What's typed stays when creating fails.
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [problems, setProblems] = useState<FieldProblems<"name" | "maxActive" | "priority">>({});
@@ -165,7 +162,7 @@ function CreateTokenForm({
       onSuccess: (result) => {
         handled = true;
         setDraft(EMPTY_DRAFT);
-        if (!staying.current) {
+        if (!isCurrentPage()) {
           showNewTokenElsewhere(result);
           return;
         }
@@ -337,7 +334,7 @@ function IssuedTokens({ data }: { data: AdminTokens }) {
           </thead>
           <tbody>
             {data.tokens.map((token) => (
-              <TokenRow key={token.id} token={token} limits={data.limits} />
+              <TokenRow key={`${token.id}:${token.created_at}:${token.token_prefix}`} token={token} limits={data.limits} />
             ))}
           </tbody>
         </TableBox>
@@ -358,11 +355,21 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
   const save = useSaveTokenQueue(token.id);
   const revoke = useRevokeToken(token.id);
   const status = useRef<HTMLSpanElement>(null);
-  const active = !token.revoked_at;
+  // A confirmed revocation is permanent for this token. The list observer
+  // can still be showing the previous status when the server responds.
+  const [revokedHere, setRevokedHere] = useState<string | null>(null);
+  const revokedAt = token.revoked_at ?? revokedHere;
+  const active = !revokedAt;
   // Each field shows the server's value until edited (a refresh updates the others), and a save
   // sends only the edited ones. A failed save keeps what's typed.
-  const maxRuns = useDraft(String(token.max_active_runs ?? ""));
-  const priority = useDraft(String(token.queue_priority));
+  // A save updates the cache immediately, but the list may render its new data
+  // a tick later. Clear the submitted edits against the confirmed values so
+  // the old limits never reappear after the success message.
+  const [confirmed, setConfirmed] = useState<Pick<AdminToken, "max_active_runs" | "queue_priority"> | null>(null);
+  useLayoutEffect(() => setConfirmed(null), [token]);
+  const limitsShown = confirmed ?? token;
+  const maxRuns = useDraft(String(limitsShown.max_active_runs ?? ""));
+  const priority = useDraft(String(limitsShown.queue_priority));
   const [problems, setProblems] = useState<FieldProblems<"maxRuns" | "priority">>({});
   const saveLimits = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -396,7 +403,8 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
       ...(priority.dirty ? { queue_priority: wholeOrBlank(priority.value) ?? 0 } : {}),
     };
     void save.run(body, {
-      onSuccess: () => {
+      onSuccess: ({ max_active_runs, queue_priority }) => {
+        setConfirmed({ max_active_runs, queue_priority });
         maxRuns.settle(sent[0]);
         priority.settle(sent[1]);
         toast.success(`Queue settings saved for ${token.name}`);
@@ -407,7 +415,8 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
     save.reset();
     setProblems({});
     void revoke.run(undefined, {
-      onSuccess: () => {
+      onSuccess: ({ revoked_at }) => {
+        flushSync(() => setRevokedHere(revoked_at));
         toast.success(`Token ${token.name} revoked`);
         // The button is gone: keep keyboard focus in the row, on its new status (or, if the row has
         // gone too, on the table's heading).
@@ -515,7 +524,7 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
             />
           ) : (
             <span className="act-adm-time">
-              <UtcTime iso={token.revoked_at} />
+              <UtcTime iso={revokedAt} />
             </span>
           )}
         </td>

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router";
@@ -24,7 +24,10 @@ import {
 } from "./admin";
 import { resetCsrfState } from "./api";
 import { resetAppBlock } from "./auth";
-import { resetToasts } from "./toasts";
+import { resetToasts, toastItems } from "./toasts";
+import { NewTokenElsewhere } from "../components/NewToken";
+import { LiveRouter } from "./nav";
+import { doneWithNewToken, forgetNewTokens } from "./newToken";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -153,6 +156,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
+  forgetNewTokens();
   root = null;
   container?.remove();
   container = null;
@@ -188,12 +192,19 @@ async function flush(times = 6) {
   }
 }
 
-async function mount(path: string, Page: () => React.ReactNode) {
+/** A server answer that waits until `open` is called. */
+const gate = () => {
+  let open!: (r: Response) => void;
+  const promise = new Promise<Response>((resolve) => (open = resolve));
+  return { promise, open };
+};
+
+async function mount(path: string, Page: () => React.ReactNode, awayLoader?: () => Promise<Response>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
     [
       { path, Component: Page },
-      { path: "/away", element: <p>Somewhere else</p> },
+      { path: "/away", element: <p>Somewhere else</p>, ...(awayLoader && { loader: awayLoader }) },
     ],
     { initialEntries: [path] },
   );
@@ -203,7 +214,10 @@ async function mount(path: string, Page: () => React.ReactNode) {
   await act(async () =>
     root!.render(
       <QueryClientProvider client={client}>
-        <RouterProvider router={router} />
+        <LiveRouter value={router}>
+          <RouterProvider router={router} />
+        </LiveRouter>
+        <NewTokenElsewhere />
       </QueryClientProvider>,
     ),
   );
@@ -273,6 +287,52 @@ describe("a new API token", () => {
     expect(el.textContent).not.toContain(NEW_TOKEN);
     expect(el.querySelector("#new-token-value")).toBeNull();
     expect(kept(client)).not.toContain(NEW_TOKEN);
+  });
+
+  it.each(["loading", "committed"])("hands the reply to the dialog before a %s navigation renders", async (phase) => {
+    const post = gate();
+    const away = gate();
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") return json({ tokens: [], limits: LIMITS });
+      if (method === "POST" && url === "/admin/api/tokens") return post.promise as unknown as Response;
+      return json({}, 404);
+    });
+    const { client, el, router } = await mount("/tokens", TokensPage, () => away.promise);
+    act(() => type(el.querySelector("#tok-name"), "ci-bot"));
+    await submit(el.querySelector("form"));
+    expect(sent.filter((r) => r.method === "POST")).toHaveLength(1);
+    let leaving!: Promise<void>;
+    // Keep React's view on the old form until after the server replies.
+    await act(async () => {
+      leaving = router.navigate("/away");
+      if (phase === "committed") {
+        away.open(json({}));
+        await leaving;
+        expect(router.state.location.pathname).toBe("/away");
+      } else {
+        expect(router.state.navigation.state).toBe("loading");
+      }
+      post.open(json({ token: TOKEN_ROW, value: NEW_TOKEN }, 201));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(el.querySelector("#tok-name")).not.toBeNull();
+    });
+    await flush();
+    const dialog = () => document.querySelector(".act-token-dialog #new-token-value");
+    expect(dialog()?.textContent === NEW_TOKEN).toBe(true);
+    expect(el.querySelector("#new-token-title")).toBeNull();
+    expect(toastItems().some((t) => t.message.includes("created"))).toBe(false);
+    if (phase === "loading") {
+      await act(async () => {
+        away.open(json({}));
+        await leaving;
+      });
+    }
+    await flush();
+    expect(el.textContent).toContain("Somewhere else");
+    expect(dialog()?.textContent === NEW_TOKEN).toBe(true);
+    expect(kept(client)).not.toContain(NEW_TOKEN);
+    await act(async () => doneWithNewToken());
+    expect(dialog()).toBeNull();
   });
 
   it("keeps what was typed when creating fails, and shows why", async () => {
@@ -549,12 +609,6 @@ describe("focus after an action", () => {
         ? b.textContent?.trim() === text || b.getAttribute("aria-label") === text
         : text.test(b.getAttribute("aria-label") ?? b.textContent ?? ""),
     )!;
-  /** A server answer that waits until `open` is called. */
-  const gate = () => {
-    let open!: (r: Response) => void;
-    const promise = new Promise<Response>((resolve) => (open = resolve));
-    return { promise, open };
-  };
   const press = async (b: HTMLButtonElement) => {
     b.focus();
     await act(async () => b.click());
@@ -584,6 +638,73 @@ describe("focus after an action", () => {
     expect(el.querySelector('[role="alert"]')?.textContent).toContain("Token name taken");
   });
 
+  it("shows confirmed queue limits before the list refreshes and preserves newer typing", async () => {
+    const save = gate();
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") return json({ tokens: [TOKEN_ROW], limits: LIMITS });
+      if (method === "PUT" && url === "/admin/api/tokens/7/queue") return save.promise as unknown as Response;
+      return json({}, 404);
+    });
+    const { client, el } = await mount("/tokens", TokensPage);
+    const priority = field(el, 'table input[name="queue_priority"]');
+    const max = field(el, 'table input[name="max_active_runs"]');
+    act(() => {
+      type(priority, "5");
+      type(max, "3");
+    });
+    const button = byText(el, "Save queue limits for ci-bot");
+    await press(button);
+    expect(isOff(button)).toBe(true);
+    act(() => type(max, "4"));
+    const callbacks: (() => void)[] = [];
+    notifyManager.setScheduler((fn) => callbacks.push(fn));
+    try {
+      await act(async () => save.open(json({ ...TOKEN_ROW, queue_priority: 5, max_active_runs: 3 })));
+      await flush();
+      expect(callbacks.length).toBeGreaterThan(0);
+      expect(isOff(button)).toBe(false);
+      expect([priority.value, max.value]).toEqual(["5", "4"]);
+    } finally {
+      notifyManager.setScheduler(defaultScheduler);
+      await act(async () => callbacks.forEach((fn) => fn()));
+    }
+    await serverSays(client, tokensQuery.queryKey, {
+      tokens: [{ ...TOKEN_ROW, queue_priority: 7, max_active_runs: null }],
+      limits: LIMITS,
+    });
+    expect([priority.value, max.value]).toEqual(["7", "4"]);
+  });
+
+  it("ignores an older list response that returns after a queue save", async () => {
+    const stale = gate();
+    let reads = 0;
+    const list = (priority: number) => json({ tokens: [{ ...TOKEN_ROW, queue_priority: priority }], limits: LIMITS });
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") {
+        reads += 1;
+        if (reads === 2) return stale.promise as unknown as Response;
+        return list(reads === 1 ? 1 : 5);
+      }
+      if (method === "PUT" && url === "/admin/api/tokens/7/queue") return json({ ...TOKEN_ROW, queue_priority: 5 });
+      return json({}, 404);
+    });
+    const { client, el } = await mount("/tokens", TokensPage);
+    const priority = field(el, 'table input[name="queue_priority"]');
+    const pending = client.refetchQueries({ queryKey: tokensQuery.queryKey });
+    await flush();
+    expect(reads).toBe(2);
+    act(() => type(priority, "5"));
+    await submit(priority.closest("form"));
+    expect(priority.value).toBe("5");
+    await act(async () => {
+      stale.open(list(1));
+      await pending;
+    });
+    await flush();
+    expect(priority.value).toBe("5");
+    expect(reads).toBe(3);
+  });
+
   it("Save queue limits keeps the focus while saving and after", async () => {
     const g = gate();
     stubServer((method, url) => {
@@ -600,6 +721,70 @@ describe("focus after an action", () => {
     await flush();
     expect(active()).toBe(btn);
     expect(isOff(btn)).toBe(false);
+  });
+
+  it("shows a confirmed revocation before the token list delivers its update", async () => {
+    const post = gate();
+    const revoked = { ...TOKEN_ROW, revoked_at: "2026-12-10T01:00:00Z" };
+    let done = false;
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") return json({ tokens: [done ? revoked : TOKEN_ROW], limits: LIMITS });
+      if (method === "POST" && url === "/admin/api/tokens/7/revoke") return post.promise as unknown as Response;
+      return json({}, 404);
+    });
+    const { el, client } = await mount("/tokens", TokensPage);
+    await press(byText(el, "ci-bot: Hold to revoke"));
+    await press(byText(document.body, "Revoke"));
+    const status = () => el.querySelector('td[data-label="Status"]')?.textContent;
+    expect(status()).toBe("Active");
+    const callbacks: (() => void)[] = [];
+    notifyManager.setScheduler((fn) => callbacks.push(fn));
+    try {
+      done = true;
+      await act(async () => post.open(json(revoked)));
+      await flush();
+      expect(callbacks.length).toBeGreaterThan(0);
+      expect(toastItems().some((t) => t.message === "Token ci-bot revoked")).toBe(true);
+      expect(status()).toBe("Revoked");
+      expect(el.querySelector("tbody form, tbody button.om-hold")).toBeNull();
+      await frame();
+      expect(active()?.textContent).toBe("Revoked");
+    } finally {
+      notifyManager.setScheduler(defaultScheduler);
+      await act(async () => callbacks.forEach((fn) => fn()));
+    }
+    expect(status()).toBe("Revoked");
+    await serverSays(client, tokensQuery.queryKey, {
+      tokens: [{ ...TOKEN_ROW, token_prefix: "other", created_at: "2026-12-20T01:00:00Z" }], limits: LIMITS,
+    });
+    expect(status()).toBe("Active");
+  });
+
+  it("a late queue save cannot make a revoked token active again", async () => {
+    const save = gate();
+    const revoked = { ...TOKEN_ROW, revoked_at: "2026-12-10T01:00:00Z", queue_priority: 4 };
+    let done = false;
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") return json({ tokens: [done ? revoked : TOKEN_ROW], limits: LIMITS });
+      if (method === "PUT" && url === "/admin/api/tokens/7/queue") return save.promise as unknown as Response;
+      if (method === "POST" && url === "/admin/api/tokens/7/revoke") {
+        done = true;
+        return json(revoked);
+      }
+      return json({}, 404);
+    });
+    const { el, client } = await mount("/tokens", TokensPage);
+    act(() => type(field(el, 'table input[name="queue_priority"]'), "4"));
+    await press(byText(el, "Save queue limits for ci-bot"));
+    await press(byText(el, "ci-bot: Hold to revoke"));
+    await press(byText(document.body, "Revoke"));
+    await flush();
+    expect(el.querySelector('td[data-label="Status"]')?.textContent).toBe("Revoked");
+    await act(async () => save.open(json({ ...TOKEN_ROW, queue_priority: 4 })));
+    await flush();
+    expect(client.getQueryData(tokensQuery.queryKey)?.tokens[0]?.revoked_at).toBe(revoked.revoked_at);
+    expect(el.querySelector('td[data-label="Status"]')?.textContent).toBe("Revoked");
+    expect(el.querySelector("tbody form, tbody button.om-hold")).toBeNull();
   });
 
   it("Hold to revoke names its token, keeps the focus while revoking, then hands it to the row's new status", async () => {

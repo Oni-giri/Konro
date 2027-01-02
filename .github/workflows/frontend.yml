@@ -30,7 +30,26 @@ jobs:
       - name: API types match the admin API's schema
         run: npm run api-types -- --check
       - name: Unit tests
-        run: npm test
+        run: |
+          report=$(mktemp)
+          trap 'unlink -- "$report"' EXIT
+          npm test -- --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$report"
+          node - "$report" <<'JS'
+          const {createHash} = require('node:crypto')
+          const {readFileSync} = require('node:fs')
+          const {relative} = require('node:path')
+          const report = JSON.parse(readFileSync(process.argv[2], 'utf8'))
+          const cases = report.testResults.flatMap(file =>
+            file.assertionResults.map(test => {
+              if (!file.name || !test.fullName || test.status !== 'passed') throw Error('Unexpected test result')
+              return JSON.stringify([relative(process.cwd(), file.name), test.fullName, test.status])
+            })
+          ).sort()
+          if (!cases.length || cases.length !== report.numTotalTests || cases.length !== report.numPassedTests) {
+            throw Error('Incomplete Vitest report')
+          }
+          console.log('ci-cases sha256=' + createHash('sha256').update(JSON.stringify(cases)).digest('hex'))
+          JS
       - name: Build
         run: npm run build
       - name: Size check (first load and each page chunk, gzipped)
@@ -95,5 +114,11 @@ jobs:
           tests = ET.parse(sys.argv[1]).findall(".//testcase")
           if not tests or any(case.find(tag) is not None for case in tests for tag in ("skipped", "failure", "error")):
               raise SystemExit("Every selected browser test must run")
+          import hashlib
+          import json
+          if any(not t.get("name") or t.find("error") is not None or t.find("failure") is not None for t in tests):
+              raise SystemExit("Unexpected or failed test case")
+          cases = sorted((t.get("classname", ""), t.get("name"), t.find("skipped") is not None) for t in tests)
+          print("ci-cases sha256=" + hashlib.sha256(json.dumps(cases, separators=(",", ":")).encode()).hexdigest())
           print(f"ci-tests passed={len(tests)} skipped=0")
           PY

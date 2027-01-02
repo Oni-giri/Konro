@@ -178,7 +178,7 @@ def test_cancel_outdated_replaces_only_same_repo_and_group(tmp_path: Path) -> No
 def test_cancel_outdated_running_run_notifies_worker_and_preserves_reason(
     tmp_path: Path, monkeypatch
 ) -> None:
-    app, op_token, _ = _setup_app_with_repos(tmp_path)
+    app, _, _ = _setup_app_with_repos(tmp_path)
     cancelled_notifications: list[str] = []
     app.state.service.on_run_cancel_requested = cancelled_notifications.append
 
@@ -274,8 +274,22 @@ def test_cancel_outdated_delivers_callback_for_queued_run_once(tmp_path: Path) -
 
             assert done_event.wait(timeout=5.0), "Callback was not delivered for replaced queued run"
 
-        # Running deliver_pending_callbacks again must NOT send a duplicate callback
-        asyncio.run(app.state.worker.deliver_pending_callbacks())
+            async def finish_deliveries() -> None:
+                # The handler signalled after sending headers. The worker must
+                # also finish reading the response and commit its delivery state
+                # before TestClient shuts down the event loop.
+                pending = tuple(app.state.worker._callback_tasks)
+                if pending:
+                    await asyncio.wait_for(asyncio.gather(*pending), timeout=5.0)
+
+            client.portal.call(finish_deliveries)
+            row = app.state.db.get_run(old_id)
+            assert row is not None and row["callback_status"] == "http_200"
+
+            # A second scan must finish without sending another callback.
+            client.portal.call(app.state.worker.deliver_pending_callbacks)
+            client.portal.call(finish_deliveries)
+
         assert received == [{"run_id": old_id, "status": "cancelled"}]
         row = app.state.db.get_run(old_id)
         assert row is not None and row["callback_status"] == "http_200"
