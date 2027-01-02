@@ -5,7 +5,7 @@
 // Responses never include a secret except the new token's value, which only the page that created
 // it holds.
 
-import { useQuery, type QueryClient } from "@tanstack/react-query";
+import { useQuery, type Query, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 import { useAction } from "./action";
 import { apiPath, apiRequest, loadSession, type ApiBody, type ApiOk, type ApiSchema } from "./api";
@@ -269,14 +269,22 @@ export function useSaveImpactSettings(days: number) {
         body,
       }),
     (summary, _v, client) => {
-      // The answer is this period's summary with the new settings; other periods' estimates
-      // changed too, and refresh when shown again.
-      const current = impactQuery(days).queryKey;
+      // A pending save can finish after the user switches periods. Cache the
+      // answer under the period the server returned, and replace any older
+      // reads before they can put the previous settings back.
+      const current = impactQuery(summary.days).queryKey;
+      const isImpact = (q: Query) => q.queryKey[0] === "admin-api" && String(q.queryKey[1]).startsWith("/impact?");
+      void client.cancelQueries({ predicate: isImpact });
       client.setQueryData(current, summary);
-      void client.invalidateQueries({
-        predicate: (q) => q.queryKey[0] === "admin-api" && String(q.queryKey[1]).startsWith("/impact?") && q.queryKey[1] !== current[1],
-        refetchType: "none",
-      });
+      // An unsupported URL period also shows the server's default window.
+      const samePeriod = (q: Query) =>
+        q.queryKey[1] === current[1] || (q.state.data as ImpactPage | undefined)?.days === summary.days;
+      client.setQueriesData({ predicate: (q) => isImpact(q) && samePeriod(q) }, summary);
+      // Another period's estimate is now stale. Don't show it on Back or
+      // combine its totals with the new rate while refreshing a visible one.
+      const other = (q: Query) => isImpact(q) && !samePeriod(q);
+      client.removeQueries({ predicate: other, type: "inactive" });
+      void client.resetQueries({ predicate: other });
     },
   );
 }
