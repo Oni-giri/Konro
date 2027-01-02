@@ -230,6 +230,50 @@ _CHECK_JS = r"""() => {
 }"""
 
 
+def _viewport_trace(page: Any) -> None:
+    page.evaluate("""() => {
+        const el=document.querySelector('main .act-tw');
+        const started=performance.now();
+        const trace=window.__testViewport=[];
+        const stamp=window.__testMark=label=>{
+          if(trace.length>=64) return;
+          trace.push([label,Math.round(performance.now()-started),innerWidth,
+              el.clientWidth,el.scrollWidth,el.firstElementChild.clientWidth,
+              el.tabIndex,document.visibilityState,el.isConnected]);
+        };
+        stamp("start");
+        addEventListener("resize",()=>{stamp("resize");requestAnimationFrame(()=>stamp("resize-frame"))});
+        visualViewport?.addEventListener("resize",()=>stamp("visual"));
+        matchMedia("(min-width: 900px)").addEventListener("change",()=>stamp("media"));
+        document.addEventListener("visibilitychange",()=>stamp("visible"));
+        const obs=new ResizeObserver(()=>stamp("observer"));
+        obs.observe(el);
+        obs.observe(el.firstElementChild);
+        new MutationObserver(()=>stamp("tab")).observe(el,{attributes:true,attributeFilter:["tabindex"]});
+        requestAnimationFrame(()=>stamp("frame"));
+        [125,500,1400,2700].forEach(t=>setTimeout(()=>stamp("timer"),t));
+    }""")
+
+
+def _viewport_timing(page: Any, trial: int) -> None:
+    import warnings
+    _viewport_trace(page)
+    try:
+        problems = _problems_at_every_width(page)
+        assert not problems
+    except AssertionError:
+        page.evaluate("()=>{window.__testMark('stuck');window.dispatchEvent(new Event('resize'));}")
+        page.wait_for_timeout(180)
+        page.evaluate("()=>{window.__testMark('dispatch');}")
+        page.bring_to_front()
+        page.wait_for_timeout(180)
+        page.evaluate("()=>{window.__testMark('bring');}")
+        raise
+    finally:
+        trace = page.evaluate("()=>window.__testViewport")
+        warnings.warn(f"TABLE_EVENTS {trial} {trace}", stacklevel=1)
+
+
 def _problems_at_every_width(page: Any) -> dict[int, list[str]]:
     found: dict[int, list[str]] = {}
     page.evaluate("() => document.fonts.ready.then(() => true)")
@@ -271,7 +315,18 @@ def test_every_table_fits_at_every_width(tables_app: LiveApp, open_page: Any, pa
     page, _ = open_page(url, scheme=scheme, wait=None)
     page.get_by_role("heading", name=title, level=1).first.wait_for()
     page.locator("main .act-tw tbody tr").first.wait_for()
-    assert _problems_at_every_width(page) == {}
+    if path == "/tokens" and scheme == "light" and page.context.browser.browser_type.name == "webkit":
+        _viewport_timing(page, 0)
+    else:
+        assert _problems_at_every_width(page) == {}
+
+
+@pytest.mark.parametrize("trial", range(1, 21))
+def test_extra_viewport_observations(tables_app: LiveApp, open_page: Any, trial: int) -> None:
+    page, _ = open_page(tables_app.url + "/tokens", wait=None)
+    page.get_by_role("heading", name="API tokens", level=1).first.wait_for()
+    page.locator("main .act-tw tbody tr").first.wait_for()
+    _viewport_timing(page, trial)
 
 
 def test_a_long_name_is_cut_with_an_ellipsis_and_kept_whole(tables_app: LiveApp, open_page: Any) -> None:
