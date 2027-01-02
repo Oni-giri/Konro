@@ -13,10 +13,10 @@ from pathlib import Path
 DIRECTORY = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 MARKER = "  # Generated from frontend.yml by scripts/sync_test_workflows.py\n"
 JOBS = "\njobs:\n"
-# act's artifact API currently rejects upload v7 (nektos/act#6114).
+# act's artifact API rejects upload v7 and fails the v6 blob upload (nektos/act#6114).
 # The release-only reusable workflow keeps GitHub's native transport.
-UPLOAD = "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f"  # v6.0.0
-DOWNLOAD = "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"  # v7.0.0
+UPLOAD = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"  # v4.6.2
+DOWNLOAD = "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"  # v4.3.0
 CHECKOUT = re.compile(r"^      - uses: actions/checkout@v[0-9]+\n", re.MULTILINE)
 
 # Keep the caller's check names, even though act needs the project jobs in one file.
@@ -74,8 +74,8 @@ def generated(directory: Path = DIRECTORY) -> dict[Path, str]:
     if count != 2 or jobs.count("Frontend / Frontend: ") != 2:
         raise ValueError("Check the two shared job names and checkout steps")
     for action, replacement, version in (
-        ("actions/upload-artifact", UPLOAD, "v6.0.0"),
-        ("actions/download-artifact", DOWNLOAD, "v7.0.0"),
+        ("actions/upload-artifact", UPLOAD, "v4.6.2"),
+        ("actions/download-artifact", DOWNLOAD, "v4.3.0"),
     ):
         jobs, count = re.subn(rf"(?m)^(      (?:- |  )uses: ){action}@v[0-9]+$", rf"\g<1>{replacement} # {version}", jobs)
         if count != 1:
