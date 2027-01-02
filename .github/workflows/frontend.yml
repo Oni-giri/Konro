@@ -86,8 +86,10 @@ jobs:
         env:
           KONRO_REQUIRE_BROWSER_TESTS: "1"
         run: |
-          pytest -m browser -v --browser-name ${{ matrix.browser }} --junitxml="$RUNNER_TEMP/browser.xml"
-          python - "$RUNNER_TEMP/browser.xml" <<'PY'
+          report=$(mktemp)
+          trap 'rm -f -- "$report"' EXIT
+          pytest -m browser -v --browser-name ${{ matrix.browser }} --junitxml="$report"
+          python - "$report" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
           tests = ET.parse(sys.argv[1]).findall(".//testcase")

@@ -32,7 +32,8 @@ jobs:
           revision=$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)
           tree=$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse 'HEAD^{tree}')
           test "$revision" = "$EXPECTED_REVISION"
-          git -c safe.directory="$GITHUB_WORKSPACE" diff --quiet HEAD --
+          changes=$(git -c safe.directory="$GITHUB_WORKSPACE" status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$changes"
           echo "ci-checkout revision=$revision tree=$tree"
       - uses: actions/setup-python@v7
         with:
@@ -53,15 +54,19 @@ jobs:
           pip install -e ".[dev]"
       - name: Run Level 1 suite
         run: |
-          pytest -m "not docker" -v --junitxml="$RUNNER_TEMP/level1.xml"
-          python - "$RUNNER_TEMP/level1.xml" <<'PY'
+          report=$(mktemp)
+          trap 'rm -f -- "$report"' EXIT
+          pytest -m "not docker" -v --junitxml="$report"
+          python - "$report" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
           tests = ET.parse(sys.argv[1]).findall(".//testcase")
           passed = [case for case in tests if not any(case.find(tag) is not None for tag in ("skipped", "failure", "error"))]
-          names = {case.get("name", "") for case in passed}
-          busybox = {name.removesuffix("[busybox sh]") for name in names if name.endswith("[busybox sh]")}
-          if not busybox or not all(f"{base}[sh]" in names for base in busybox):
+          def variants(cases, suffix):
+              return {(case.get("classname", ""), case.get("name", "").removesuffix(suffix))
+                      for case in cases if case.get("name", "").endswith(suffix)}
+          all_ash = variants(tests, "[busybox sh]")
+          if not all_ash or all_ash != variants(passed, "[busybox sh]") or not all_ash <= variants(passed, "[sh]"):
               raise SystemExit("Level 1 must exercise both firewall shells")
           print(f"ci-tests passed={len(passed)} skipped={len(tests) - len(passed)}")
           PY
@@ -86,7 +91,8 @@ jobs:
           revision=$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)
           tree=$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse 'HEAD^{tree}')
           test "$revision" = "$EXPECTED_REVISION"
-          git -c safe.directory="$GITHUB_WORKSPACE" diff --quiet HEAD --
+          changes=$(git -c safe.directory="$GITHUB_WORKSPACE" status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$changes"
           echo "ci-checkout revision=$revision tree=$tree"
       - uses: actions/setup-node@v4
         with:
@@ -110,7 +116,7 @@ jobs:
       - name: Identify the build
         run: sha256sum dist/index.html
       - name: Keep the build for the browser tests
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: frontend-dist
           path: frontend/dist
@@ -138,12 +144,13 @@ jobs:
           revision=$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)
           tree=$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse 'HEAD^{tree}')
           test "$revision" = "$EXPECTED_REVISION"
-          git -c safe.directory="$GITHUB_WORKSPACE" diff --quiet HEAD --
+          changes=$(git -c safe.directory="$GITHUB_WORKSPACE" status --porcelain=v1 --untracked-files=all --ignored=matching)
+          test -z "$changes"
           echo "ci-checkout revision=$revision tree=$tree"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: frontend-dist
           path: frontend/dist
@@ -168,8 +175,10 @@ jobs:
         env:
           KONRO_REQUIRE_BROWSER_TESTS: "1"
         run: |
-          pytest -m browser -v --browser-name ${{ matrix.browser }} --junitxml="$RUNNER_TEMP/browser.xml"
-          python - "$RUNNER_TEMP/browser.xml" <<'PY'
+          report=$(mktemp)
+          trap 'rm -f -- "$report"' EXIT
+          pytest -m browser -v --browser-name ${{ matrix.browser }} --junitxml="$report"
+          python - "$report" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
           tests = ET.parse(sys.argv[1]).findall(".//testcase")

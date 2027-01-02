@@ -13,7 +13,7 @@ from act_ci import group_plan
 from act_ci.docker_off import check_docker_off_workspace
 from act_ci.github_workflows import selected_documents
 from act_ci.workflow_yaml import load_workflow_yaml
-from scripts.sync_test_workflows import DIRECTORY, generated
+from scripts.sync_test_workflows import DIRECTORY, DOWNLOAD, UPLOAD, generated
 from tests.conftest import init_local_git_fixture
 
 ENTRY = ".github/workflows/tests.yml"
@@ -61,6 +61,8 @@ def test_manual_dispatch_needs_only_read_access_and_never_uses_automatic_workflo
     for doc in (regular, manual):
         assert doc["permissions"] == {"contents": "read"}
         assert set(doc["jobs"]) == {"level1-tests", "frontend", "browser"}
+        assert any(s.get("uses") == UPLOAD for s in doc["jobs"]["frontend"]["steps"])
+        assert any(s.get("uses") == DOWNLOAD for s in doc["jobs"]["browser"]["steps"])
         assert doc["jobs"]["browser"]["strategy"]["matrix"] == {"browser": ENGINES}
         for job in doc["jobs"].values():
             assert job["runs-on"] == "ubuntu-latest"
@@ -121,6 +123,10 @@ def test_checkout_proof_rejects_wrong_revision_and_changed_files(tmp_path):
     tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=tmp_path, text=True).strip()
     assert result.stdout == f"ci-checkout revision={sha} tree={tree}\n"
     assert prove("a" * 40).returncode != 0
+    extra = tmp_path / "test_stray.py"
+    extra.write_text("pass")
+    assert prove(sha).returncode != 0
+    extra.unlink()
     (tmp_path / "file").write_text("different")
     assert prove(sha).returncode != 0
 
@@ -133,6 +139,9 @@ def test_checkout_proof_rejects_wrong_revision_and_changed_files(tmp_path):
     ("level1-tests", '<testcase name="first[sh]"/><testcase name="first[busybox sh]"/>', True),
     ("level1-tests", '<testcase name="first[busybox sh]"/>', False),
     ("level1-tests", '<testcase name="first[sh]"/>', False),
+    ("level1-tests", '<testcase classname="a" name="first[sh]"/><testcase classname="b" name="first[busybox sh]"/>', False),
+    ("level1-tests", ('<testcase name="first[sh]"/><testcase name="first[busybox sh]"/>'
+                      '<testcase name="second[sh]"/><testcase name="second[busybox sh]"><skipped/></testcase>'), False),
 ])
 def test_missing_browser_or_shell_coverage_cannot_pass(tmp_path: Path, job, body, ok):
     script = workflow("tests.yml")["jobs"][job]["steps"][-1]["run"]
