@@ -26,7 +26,7 @@ from typing import Any
 from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 
-from act_ci import failure_alerts, group_plan, group_store, insights, schedules
+from act_ci import bindings, failure_alerts, group_plan, group_store, insights, schedules
 from act_ci.workflow_yaml import WorkflowRefused
 from act_ci.admin_api import new_admin_api_router
 from act_ci.admin_api_repos_models import (
@@ -37,6 +37,9 @@ from act_ci.admin_api_repos_models import (
     AlertRule,
     AlertTest,
     AlertUpdate,
+    BindingChange,
+    BindingCheck,
+    BindingResult,
     CacheCleared,
     DependencyCache,
     GitConnection,
@@ -124,7 +127,7 @@ def repo_view(row: dict[str, Any], settings: Settings, index: int) -> AdminRepo:
         color=project_color(index),
         git_url=row["git_url"],
         credential_type=row["credential_type"],
-        has_credential=bool(row["encrypted_credential"]),
+        has_credential=bool(row["encrypted_credential"] or row.get("credential_alias")),
         default_image=row["default_image"],
         timeout_seconds=int(row["timeout_seconds"]),
         allow_overflow=bool(row.get("allow_overflow")),
@@ -259,13 +262,14 @@ def admin_repos(request: Request) -> AdminRepos:
     cfg: Settings = request.app.state.settings
     worker = request.app.state.worker
     dep_cache = worker.dep_cache
-    status = svc.get_global_git_credential_status()
+    repos, shared, rows = bindings.snapshot(svc.db, cfg.infisical)
     return AdminRepos(
-        repos=[repo_view(r, cfg, idx) for idx, r in enumerate(svc.db.list_repos())],
+        repos=[repo_view(r, cfg, idx) for idx, r in enumerate(repos)],
+        bindings=rows,
         git_connection=GitConnection(
-            configured=bool(status["configured"]),
-            type=status["type"],
-            updated_at=status.get("updated_at"),
+            configured=shared["git_credential_type"] != "none",
+            type=shared["git_credential_type"],
+            updated_at=shared["updated_at"],
         ),
         slots=[RunnerSlot(**s) for s in worker.slot_statuses()],
         defaults=RepoFormDefaults(
@@ -352,7 +356,8 @@ async def admin_update_repo(repo_id: int, body: RepoUpdate, request: Request) ->
     credential_type = pick("credential_type")
     value = (body.credential_value or "").strip()
     _check_credential(
-        credential_type, value, existing["credential_type"], bool(existing["encrypted_credential"])
+        credential_type, value, existing["credential_type"],
+        bool(existing["encrypted_credential"] or existing["credential_alias"]),
     )
     networks_text = (
         _networks_text(body.job_allowed_networks) if "job_allowed_networks" in given else None
@@ -389,6 +394,7 @@ async def admin_update_repo(repo_id: int, body: RepoUpdate, request: Request) ->
 
     svc.update_repo_admin(
         repo_id,
+        expected_updated_at=existing["updated_at"],
         name=pick("name"),
         git_url=pick("git_url"),
         credential_type=credential_type,
@@ -437,6 +443,21 @@ async def admin_run_repo_head(repo_id: int, request: Request) -> RunStarted:
     row = _repo_or_404(svc, repo_id)
     run = svc.trigger_run(_admin_principal(), TriggerRunRequest(repo=row["name"], ref="HEAD"))
     return RunStarted(run_id=run.id)
+
+
+@router.put("/credential-bindings", response_model=AdminRepos)
+def admin_change_binding(body: BindingChange, request: Request) -> AdminRepos:
+    """Replace or remove one credential source, without fetching a value."""
+    svc = _svc(request)
+    bindings.change(svc.db, svc.secret_box, svc.settings.infisical, body)
+    return admin_repos(request)
+
+
+@router.post("/credential-bindings/check", response_model=BindingResult)
+async def admin_check_binding(body: BindingCheck, request: Request) -> BindingResult:
+    """Check one saved alias without persisting the result or returning any secret data."""
+    verified = await bindings.check(_svc(request).db, request.app.state.worker.resolver, body)
+    return BindingResult(verified=verified)
 
 
 @router.put("/git-credential", response_model=GitConnection)

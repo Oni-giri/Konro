@@ -1,5 +1,6 @@
 """Prepare the same isolated act invocation on every rented Linux machine."""
 
+from itertools import pairwise
 from pathlib import Path
 from shlex import quote
 
@@ -44,10 +45,16 @@ def prepare_command(bundle: str, *, act_archive: str | None = None) -> str:
 
 def act_argv(argv: list[str]) -> list[str]:
     """Run inside ROOT/work with one output stream and no inherited credentials."""
+    # Preserve the secret parser chosen on the server. The file in the
+    # archive is always named act.secrets, regardless of the FIFO extension.
+    yaml_input = any(
+        flag == "--secret-file" and value == str(ROOT / "input.yaml")
+        for flag, value in pairwise(argv)
+    )
     return [
         "sh",
         "-c",
-        START_ACT,
+        START_ACT.replace("../input", "../input.yaml") if yaml_input else START_ACT,
         "konro",
         "env",
         "-i",

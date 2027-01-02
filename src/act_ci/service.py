@@ -19,7 +19,7 @@ _UNSET: Any = object()
 from act_ci.artifact_reports import iter_artifact_reports
 from act_ci.artifacts import ArtifactStore, KeptFile
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
-from act_ci import github_store, graph_store, group_store, overflow_budget, rerun_failed, timing_store
+from act_ci import bindings, github_store, graph_store, group_store, overflow_budget, rerun_failed, timing_store
 from act_ci.git_refs import unsafe_ref_reason
 from act_ci.failed_tests import RunFailuresResponse, build_run_failures
 from act_ci.failures_cache import RunFailuresCache
@@ -644,6 +644,7 @@ class CiService:
         secrets_dict: dict[str, str] | None = None,
         reuse_max_age_hours: Any = 0,
         default_branch_secret_keys: Any = None,
+        binding_admin: bool = True,
     ) -> dict[str, Any]:
         clean_name = name.strip()
         if not REPO_NAME_RE.match(clean_name):
@@ -679,6 +680,8 @@ class CiService:
         effective_dind = bool(allow_dind and self.settings.allow_dind_jobs)
 
         created = self.db.create_repo(
+            binding_admin=binding_admin,
+            binding_config=self.settings.infisical,
             name=clean_name,
             git_url=clean_url,
             credential_type=credential_type,
@@ -721,8 +724,11 @@ class CiService:
         remove_secret_keys: list[str] | None = None,
         reuse_max_age_hours: Any = None,
         default_branch_secret_keys: Any = None,
+        expected_updated_at: str | None = None,
     ) -> dict[str, Any]:
         existing = self.db.get_repo_by_id(repo_id)
+        if expected_updated_at and existing and existing["updated_at"] != expected_updated_at:
+            raise ApiError(409, bindings.CHANGED)
         if not existing:
             raise NotFoundError(f"Repository id={repo_id} not found")
 
@@ -758,7 +764,12 @@ class CiService:
             else self._validate_reuse_hours(reuse_max_age_hours)
         )
 
-        if credential_type in ("none", "global"):
+        if existing["credential_alias"]:
+            if (credential_type != existing["credential_type"] or not keep_existing_credential
+                    or (credential_value or "").strip()):
+                raise ValidationApiError("Change this Git credential in Infisical bindings.")
+            enc_cred = ""
+        elif credential_type in ("none", "global"):
             enc_cred = ""
         elif credential_value and credential_value.strip():
             enc_cred = self.secret_box.encrypt_str(credential_value.strip())
@@ -779,8 +790,13 @@ class CiService:
             validated_updates = self._validate_secrets_dict(secrets_updates)
             merged_secrets.update(validated_updates)
 
+        external = bindings.guard_edit(
+            self.settings.infisical, existing, clean_name, clean_url, credential_type, merged_secrets
+        )
+        if external.keys() & set(remove_secret_keys or []):
+            raise ValidationApiError("Remove this workflow secret in Infisical bindings.")
         enc_secrets = self.secret_box.encrypt_dict(merged_secrets)
-        secret_keys_json = json.dumps(sorted(merged_secrets.keys()))
+        secret_keys_json = json.dumps(sorted([*merged_secrets, *external]))
         if allow_overflow is None:
             allow_overflow = bool(existing.get("allow_overflow"))
         if not self.settings.allow_dind_jobs:
@@ -792,6 +808,8 @@ class CiService:
 
         updated = self.db.update_repo(
             repo_id,
+            binding_config=self.settings.infisical,
+            expected_updated_at=existing["updated_at"],
             name=clean_name,
             git_url=clean_url,
             credential_type=credential_type,
@@ -805,7 +823,7 @@ class CiService:
             default_ram_mb=clean_ram,
             default_cpus=clean_cpus,
             default_branch_secret_keys=self._secret_marks(
-                default_branch_secret_keys, merged_secrets.keys()
+                default_branch_secret_keys, json.loads(secret_keys_json)
             ),
         )
         if not updated:
@@ -1096,7 +1114,7 @@ class CiService:
             name=row["name"],
             git_url=row["git_url"],
             credential_type=row["credential_type"],
-            has_credential=bool(row["encrypted_credential"])
+            has_credential=bool(row["encrypted_credential"] or row.get("credential_alias"))
             or row["credential_type"] == "global",
             default_image=row["default_image"],
             timeout_seconds=row["timeout_seconds"],
@@ -1128,11 +1146,15 @@ class CiService:
         if credential_type not in ("none", "token", "deploy_key"):
             raise ValidationApiError("credential_type must be none, token or deploy_key")
         value = (credential_value or "").strip()
+        existing = self.db.get_global_git_credential()
+        if existing.get("git_credential_alias"):
+            if not value and credential_type == existing["git_credential_type"]:
+                return self.get_global_git_credential_status()
+            raise ValidationApiError("Change this Git connection in Infisical bindings.")
         if credential_type == "none":
             stored = ""
         elif not value:
             # Blank value with a type set means "keep the credential I already saved".
-            existing = self.db.get_global_git_credential()
             if not existing.get("encrypted_git_credential"):
                 raise ValidationApiError(
                     "Credential value is required the first time you connect a Git account"
@@ -1144,6 +1166,7 @@ class CiService:
         self.db.set_global_git_credential(
             git_credential_type=credential_type,
             encrypted_git_credential=stored,
+            expected_updated_at=existing["updated_at"],
         )
         return self.get_global_git_credential_status()
 
@@ -1224,6 +1247,7 @@ class CiService:
                 row = existing
             else:
                 row = self.create_repo_admin(
+                    binding_admin=False,
                     name=repo_name,
                     git_url=git_url,
                     credential_type=credential_type,

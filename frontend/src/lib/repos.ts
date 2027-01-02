@@ -14,6 +14,7 @@ export type Repos = ApiSchema<"AdminRepos">;
 export type Repo = ApiSchema<"AdminRepo">;
 export type RepoSlot = ApiSchema<"RunnerSlot">;
 export type GitConnection = ApiSchema<"GitConnection">;
+export type Binding = ApiSchema<"BindingView">;
 export type RepoCreate = ApiSchema<"RepoCreate">;
 export type RepoUpdate = ApiSchema<"RepoUpdate">;
 export type RepoLimits = ApiSchema<"AdminRepoLimits">;
@@ -146,6 +147,21 @@ export function useSaveGitConnection() {
     (body: ApiSchema<"GitConnectionUpdate">) => send("put", "/admin/api/git-credential", undefined, body),
     (connection, _v, client) =>
       client.setQueryData(reposQuery.queryKey, (old: Repos | undefined) => (old ? { ...old, git_connection: connection } : old)),
+    [reposQuery.queryKey],
+  );
+}
+
+export function useSaveBinding() {
+  return useRepoListAction(
+    (body: ApiSchema<"BindingChange">) => send("put", "/admin/api/credential-bindings", undefined, body),
+    (data, _v, client) => client.setQueryData(reposQuery.queryKey, data),
+  );
+}
+
+export function useCheckBinding() {
+  return useAction(
+    (body: ApiSchema<"BindingCheck">) => send("post", "/admin/api/credential-bindings/check", undefined, body),
+    undefined,
     [reposQuery.queryKey],
   );
 }

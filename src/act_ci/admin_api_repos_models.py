@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from act_ci.admin_views import ProjectColor
 from act_ci.models import ResourceLimitsView
@@ -105,8 +105,49 @@ class DependencyCache(BaseModel):
     problem: str | None = Field(description="Why jobs can't reach the cache, or null.")
 
 
+BindingKind = Literal["git", "shared_git", "workflow"]
+BindingMethod = Literal["", "token", "deploy_key"]
+
+
+class BindingView(BaseModel):
+    kind: BindingKind
+    repo_id: int
+    name: str
+    credential_type: BindingMethod
+    alias: str
+    local: bool
+    default_branch_only: bool
+    options: list[str]
+    updated_at: str
+
+
+class BindingCheck(_Strict):
+    """Match the exact saved destination and version before contacting Infisical."""
+
+    kind: BindingKind
+    repo_id: int = Field(strict=True, ge=0)
+    name: str = Field(max_length=MAX_SECRET_KEY_CHARS)
+    credential_type: BindingMethod
+    current_alias: str = Field(max_length=64)
+    updated_at: str = Field(max_length=64)
+
+
+class BindingChange(BindingCheck):
+    """Choose one allowed alias. Empty alias removes it or switches back to local storage."""
+
+    alias: str = Field(max_length=64)
+    replace_local: StrictBool = False
+    local_value: str | None = Field(default=None, max_length=MAX_CREDENTIAL_CHARS, repr=False)
+    default_branch_only: StrictBool | None = None
+
+
+class BindingResult(BaseModel):
+    verified: bool
+
+
 class AdminRepos(BaseModel):
     repos: list[AdminRepo]
+    bindings: list[BindingView] = Field(default_factory=list)
     git_connection: GitConnection
     slots: list[RunnerSlot]
     defaults: RepoFormDefaults

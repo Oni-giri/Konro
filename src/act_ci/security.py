@@ -404,16 +404,28 @@ class SecretMasker:
         self._periods: dict[str, int] = {}
 
     @staticmethod
-    def _variants(val: str) -> list[str]:
+    def _sensitive_lines(val: str) -> Iterator[str]:
+        # Avoid turning common short words and PEM headers into global masks.
+        for line in val.splitlines():
+            s = line.strip()
+            if len(s) >= 6 and not s.startswith("-----"):
+                yield s
+
+    @classmethod
+    def can_mask_line(cls, val: str) -> bool:
+        """Would the masker recognize any part of this input in line-by-line output?"""
+        stripped = val.strip()
+        if len(stripped.splitlines()) == 1:
+            return len(stripped) >= 3
+        return any(cls._sensitive_lines(stripped))
+
+    @classmethod
+    def _variants(cls, val: str) -> list[str]:
         out = [val]
         stripped = val.strip()
         if stripped and stripped != val:
             out.append(stripped)
-        # Multi-line secrets (like SSH deploy keys): mask every non-trivial line too
-        for line in val.splitlines():
-            s = line.strip()
-            if len(s) >= 6 and not s.startswith("-----"):
-                out.append(s)
+        out.extend(cls._sensitive_lines(val))
         if len(stripped) >= 4:
             # "surrogatepass": a lone surrogate in a secret mustn't stop every log from loading.
             url_enc = urllib.parse.quote(stripped, safe="", errors="surrogatepass")

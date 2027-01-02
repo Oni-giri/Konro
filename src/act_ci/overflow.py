@@ -1083,7 +1083,9 @@ class Pool:
                     # here is still safe to retry locally, unlike a lost log.
                     if on_remote_start is not None:
                         on_remote_start()
-            except LocalOnly:
+            except (LocalOnly, infisical.Unavailable):
+                # Provider lookups above fall back locally. A workflow binding
+                # revoked at the final handoff invalidates this execution.
                 raise
             except Exception as exc:  # noqa: BLE001 - fall back on any setup failure
                 logger.warning(
