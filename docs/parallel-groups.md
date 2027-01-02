@@ -47,6 +47,61 @@ All groups share one deadline from the initial local planning checkout. Cancella
 
 ## Supported workflow shapes
 
-The first version accepts up to 64 unconditional independent jobs or matrix entries per plan, one literal axis per job, explicit `fail-fast: false` and an optional positive `max-parallel`. Use simple names, numbers or identifiers for values. Pass matrix values as environment data. Index and total are supported as whole environment values at job or step level. Unsupported strategy expressions, ambiguous selectors, incompatible events, unsafe files and conflicting runner options stop before execution.
+With dependency scheduling off, Konro accepts up to 64 unconditional independent jobs or matrix entries per plan, one literal axis per job, explicit `fail-fast: false` and an optional positive `max-parallel`. Use simple names, numbers or identifiers for values. Pass matrix values as environment data. Index and total are supported as whole environment values at job or step level. Unsupported strategy expressions, ambiguous selectors, incompatible events, unsafe files and conflicting runner options stop before execution.
 
-Workflows with dependencies, deployment environments, reusable workflows, job conditions or more complex matrices stay together. The same applies to fork approvals, ordinary single-job requests, overlays and replacement workflows. The original isolation restrictions continue to apply. An explicit retry of failed grouped jobs preserves the failed rows. Repeating that partial retry preserves its full selected set.
+By default, workflows with dependencies, deployment environments, reusable workflows, job conditions or more complex matrices stay together. The same applies to fork approvals, ordinary single-job requests, overlays and replacement workflows. The original isolation restrictions continue to apply. An explicit retry of failed grouped jobs preserves the failed rows. Repeating that partial retry preserves its full selected set.
+
+
+## Run connected jobs on separate slots
+
+Select **Schedule dependent jobs and share declared artifacts** for that workflow. Leave rental starts at zero to use local slots only. Check the preview and save the limits. A server with a single slot can exercise the same dependencies sequentially. The run page and `dependency_jobs` in run details show waiting, active, skipped and finished jobs alongside individual attempts.
+
+Konro validates the graph before the first job. A job waits only for its own prerequisites, including all entries of a matrix. Each producer runs once. A blocked job starts its rental delay when it becomes ready. A failed prerequisite blocks the normal chain, including after a successful cleanup. An explicit `always()` job can inspect failure or skip results. A conditionally skipped job reports success on GitHub unless an upstream failure blocked it. Use the whole workflow result for branch protection.
+
+### Let the project generate the groups
+
+```yaml
+on: push
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    outputs:
+      rows: ${{ steps.list.outputs.rows }}
+    steps:
+      - id: list
+        run: |
+          echo 'rows={"group":["api","cli"]}' >> "$GITHUB_OUTPUT"
+  tests:
+    needs: split
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.split.outputs.rows) }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./ci/test-group "$GROUP"
+        env:
+          GROUP: ${{ matrix.group }}
+  summary:
+    needs: tests
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Test result is $RESULT"
+        env:
+          RESULT: ${{ needs.tests.result }}
+```
+
+Have the producer check out the project and run its splitter in place of the literal example. Map outputs directly from named steps. An alternative is `group: ${{ fromJSON(needs.split.outputs.rows) }}` inside `matrix` with a JSON array as the output. The collector reads the runner's file-command events. Printed text alone cannot declare an output.
+
+Output values must be nonsecret simple identifiers or numbers, or one group list as shown above. The limit is 16 outputs per producer, 8 KiB per output, one dynamic axis and 64 groups across the workflow. A malformed, missing, masked or ambiguous selection fails before that matrix starts. Pass `needs.<job>.result`, `needs.<job>.outputs.<name>` and dynamic matrix values directly to job or step environment entries. Never put secrets in group names, artifacts or outputs. Use a fixed runner label.
+
+Static matrices can use multiple axes, `include`, `exclude` and `max-parallel`. Literal `fail-fast` defaults to true. A failing member then cancels its pending and running siblings. A job can set literal `continue-on-error: true` for ordinary test failures, except when it publishes required outputs or files. Infrastructure failures still fail the run. Supported job conditions are `success()`, `failure()`, `always()`, `true` and `false`. Workflows using more complex conditions or reusable jobs stay together. The preview explains when such a workflow needs the ordinary runner.
+
+### Transfer a build
+
+Enable [artifact retention](storage.md#run-artifacts) on the server. Have the producer use `actions/upload-artifact@v4` or later with a unique, simple name, and a directly dependent job use `actions/download-artifact@v4` or later with that same name. For example, upload `frontend/dist` once as `frontend-dist` and let every browser download it into its own workspace. Include a matrix value such as `trace-${{ matrix.browser }}` when multiple groups upload files. Use unconditional actions with named ZIP artifacts. Use the same major versions your runner supports.
+
+Each consumer receives only its declared downloads. The provider connection carries files to or from a temporary machine before deletion. Konro verifies transfer digests and repacks regular files into a fresh ZIP without extracting paths on the server. Transfers are limited to 16 declarations per job, 32 MiB of ZIP data, 64 MiB uncompressed and 4,096 entries per archive. Lower configured limits still apply. Keep enough total retention space for the whole run. A missing, expired, evicted or altered file fails the consumer before its steps run. A graph with default-branch-only secrets stays local.
+
+A partial retry repeats only the selected rows locally with their recorded direct inputs and indices. It fails if the repository authorization, revision or required files have changed. A complete repeat runs prerequisites again and checks the splitter against the frozen rows. Start a new run to accept new membership.

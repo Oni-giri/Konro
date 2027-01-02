@@ -1739,8 +1739,11 @@ class RunnerWorker:
                             execution.group, execution.digest, context,
                         )
                         run_row["_capture"] = group_graph.Capture(context.node)
+                        if (context.node.downloads or context.node.uploads) and not self.artifacts.enabled:
+                            raise WorkflowRefused("Artifact retention is disabled.")
                         if context.node.downloads:
-                            await asyncio.to_thread(graph_artifacts.stage, self.artifacts, run_id, run_tmp_dir)
+                            expected = {group_graph.artifact_name(n, execution.group) for n in context.node.downloads}
+                            await asyncio.to_thread(graph_artifacts.stage, self.artifacts, run_id, run_tmp_dir, expected)
                         run_row["_uploads"] = [
                             group_graph.artifact_name(name, execution.group) for name in context.node.uploads
                         ]
@@ -1949,11 +1952,13 @@ class RunnerWorker:
                 if not cgroup_oom_killed and act_rc == 0:
                     values = capture.finish()
                     files = await asyncio.to_thread(
-                        graph_artifacts.publish, run_tmp_dir, run_row["_uploads"], self.artifacts.run_max_bytes,
+                        graph_artifacts.verify_uploads, run_tmp_dir, run_row["_uploads"], self.artifacts.run_max_bytes,
                     )
                     if values or files:
                         try:
                             graph_store.record_outputs(self.db, run_row, values, files, remote=slot.remote)
+                            if files:
+                                (run_tmp_dir / "checked").rename(run_tmp_dir / "artifacts")
                         except WorkflowRefused:
                             if self._is_cancelled(run_id, slot_state):
                                 raise _RunCancelled() from None
@@ -3123,6 +3128,7 @@ class RunnerWorker:
                     and latest["updated_at"] == repo_row["updated_at"]
                     and latest["name"] == repo_row["name"]
                     and latest["allow_overflow"]
+                    and ("_capture" not in run_row or self.settings.overflow is not None)
                     and (not evidence or group_store.before_execution(
                         self.db, run_id, remote=True, starting=False
                     ))
@@ -3168,9 +3174,9 @@ class RunnerWorker:
                         text="Konro could not save part of the run log locally.\n",
                     )
 
-            async def collect(machine: overflow.Machine) -> None:
+            async def collect(machine: overflow.Machine, authorized: Callable[[], bool]) -> None:
                 await graph_artifacts.pull(
-                    machine, run_tmp_dir, run_row["_uploads"], self.artifacts.run_max_bytes, can_upload,
+                    machine, run_tmp_dir, run_row["_uploads"], self.artifacts.run_max_bytes, authorized,
                 )
 
             remaining_time()
@@ -3199,6 +3205,9 @@ class RunnerWorker:
                 if interrupted:
                     raise interrupted
                 return result
+            except TimeoutError:
+                remaining_time(polling=True)
+                raise overflow.RemoteFailure("The remote artifact request timed out.") from None
             except overflow.RemoteFailure:
                 remaining_time(polling=True)
                 raise

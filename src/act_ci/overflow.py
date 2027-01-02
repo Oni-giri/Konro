@@ -819,7 +819,7 @@ class Pool:
         can_upload: Callable[[], bool],
         on_remote_start: Callable[[], None] | None = None,
         *,
-        collect: Callable[[Machine], Awaitable[None]] | None = None,
+        collect: Callable[[Machine, Callable[[], bool]], Awaitable[None]] | None = None,
         profile_id: str | None = None,
         config: Overflow | Callable[[], Overflow | None] | None = None,
         timeout_seconds: int | None = None,
@@ -1011,7 +1011,9 @@ class Pool:
                     if not check_can_upload(current_profile_id):
                         raise RuntimeError
                     async with asyncio.timeout_at(deadline):
-                        await collect(machine)
+                        await collect(machine, lambda: check_can_upload(current_profile_id))
+                except TimeoutError:
+                    raise
                 except Exception:
                     raise RemoteFailure("Could not retrieve or verify a required workflow artifact.") from None
             return code

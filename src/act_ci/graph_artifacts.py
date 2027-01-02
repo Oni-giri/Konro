@@ -109,7 +109,7 @@ def _normalize(stream: IO[bytes], target: Path, limit: int, expanded: int) -> in
     return expanded
 
 
-def publish(folder: Path, names: list[str], maximum: int) -> dict[str, str]:
+def verify_uploads(folder: Path, names: list[str], maximum: int) -> dict[str, str]:
     """Only a successful producer can publish. Do not retain partial or unverified files."""
     remaining = min(maximum, _LIMIT)
     expanded = min(maximum, 64 * MIB)
@@ -125,14 +125,12 @@ def publish(folder: Path, names: list[str], maximum: int) -> dict[str, str]:
                 raise WorkflowRefused(_INVALID)
             with target.open("rb") as stream:
                 digests[name] = hashlib.file_digest(stream, "sha256").hexdigest()
-        if names:
-            pending.rename(folder / "artifacts")
     except Exception:  # noqa: BLE001 - never include untrusted names, member data or provider detail
         raise WorkflowRefused(_INVALID) from None
     return digests
 
 
-def stage(store: ArtifactStore, execution: str, folder: Path) -> None:
+def stage(store: ArtifactStore, execution: str, folder: Path, expected: set[str]) -> None:
     """Re-authorize each input against the consumer's persisted parent or partial origin."""
     with store.db.connection() as conn:
         rows = conn.execute(
@@ -144,6 +142,8 @@ def stage(store: ArtifactStore, execution: str, folder: Path) -> None:
                LEFT JOIN run_artifacts k ON k.run_id=f.producer AND k.artifact_name=i.name AND k.path=i.name||'.zip'
                WHERE i.consumer=?""", (execution,),
         ).fetchall()
+    if not store.enabled or len(rows) != len(expected) or {row["name"] for row in rows} != expected:
+        raise WorkflowRefused(_INVALID)
     remaining = min(store.run_max_bytes, _LIMIT)
     try:
         for row in rows:
@@ -174,7 +174,7 @@ async def pull(
 ) -> None:
     remaining = min(maximum, _LIMIT)
     for name in names:
-        if not authorized():
+        if remaining <= 0 or not authorized():
             raise WorkflowRefused(_INVALID)
         path = _path(folder / "graph", name)
         header = await machine.artifact(name, remaining, -1)

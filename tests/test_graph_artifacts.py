@@ -116,7 +116,7 @@ def test_verify_before_retaining_or_sending(tmp_path, problem):
     elif problem == "notzip":
         path.write_bytes(b"not an archive")
     with pytest.raises(WorkflowRefused):
-        graph_artifacts.publish(tmp_path, [NAME], 10000)
+        graph_artifacts.verify_uploads(tmp_path, [NAME], 10000)
     assert not (tmp_path / "artifacts").exists()
 
 
@@ -206,3 +206,45 @@ async def test_controlled_remote_roundtrip(tmp_path, monkeypatch, remote_produce
     assert len(provider.deleted) == 1
     assert len(state.worker.artifacts.list_files(parent)) == 1
     assert group_store.job_states(state.db, parent) == {"frontend": "passed", "browser": "passed"}
+
+
+async def test_revoked_producer_cannot_retain_an_artifact(tmp_path, monkeypatch):
+    from act_ci import graph_store
+
+    state, parent = prepare(tmp_path, monkeypatch, text=WORKFLOW)
+    original = graph_store.record_outputs
+
+    def revoke(db, run, *args, **kwargs):
+        with db.connection(write=True) as conn:
+            conn.execute("UPDATE group_policies SET dependencies=0")
+        original(db, run, *args, **kwargs)
+
+    monkeypatch.setattr(graph_store, "record_outputs", revoke)
+    await run_all(state)
+    assert state.db.get_run(parent)["status"] == "failed"
+    assert not state.worker.artifacts.list_files(parent)
+    with state.db.connection() as conn:
+        assert not conn.execute("SELECT digest FROM graph_files WHERE digest IS NOT NULL").fetchone()
+
+
+async def test_missing_binding_or_disabled_retention_refuses_download(tmp_path, monkeypatch):
+    state, parent = prepare(tmp_path, monkeypatch, text=WORKFLOW)
+    await plan(state, parent)
+    await state.worker.execute_claimed_run(claim(state))
+    store = state.worker.artifacts
+    browser = claim(state)
+    store.total_max_bytes = 0
+    with pytest.raises(WorkflowRefused):
+        graph_artifacts.stage(store, browser["id"], tmp_path, {NAME})
+    store.total_max_bytes = 1024 * 1024
+    with state.db.connection(write=True) as conn:
+        conn.execute("DELETE FROM graph_reads")
+    await state.worker.execute_claimed_run(browser)
+    await run_all(state)
+    assert calls(tmp_path) == ["frontend"]
+    assert state.db.get_run(parent)["status"] == "failed"
+
+
+async def test_empty_remote_budget_issues_no_requests(tmp_path):
+    with pytest.raises(WorkflowRefused):
+        await graph_artifacts.pull(object(), tmp_path, [NAME], 0, lambda: True)
