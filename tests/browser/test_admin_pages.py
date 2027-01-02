@@ -19,7 +19,7 @@ import pytest
 
 from act_ci import github_store as store
 from tests.browser.conftest import LiveApp
-from tests.browser.test_shell import DESKTOP, PHONE, _PAINTED_JS, _actions_out_of_view, _centre, _axe, grant_clipboard, _no_sideways_scroll, _shot, open_page, wait_js  # noqa: F401
+from tests.browser.test_shell import DESKTOP, PHONE, _PAINTED_JS, _actions_out_of_view, _centre, _axe, grant_clipboard, hold_until, _no_sideways_scroll, _shot, open_page, wait_js  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -221,15 +221,7 @@ def test_a_new_token_is_shown_once_copied_and_gone_after_leaving(admin_app: Live
 
 
 def _hold_to_revoke(button: Any, key: str, name: str) -> None:
-    # A busy browser can deliver the hold timer after the nominal duration.
-    # Keep the key down until the server confirms the action, with a bound.
-    page = button.page
-    button.focus()
-    page.keyboard.down(key)
-    try:
-        page.get_by_text(f"Token {name} revoked", exact=True).wait_for(timeout=10_000)
-    finally:
-        page.keyboard.up(key)
+    hold_until(button, button.page.get_by_text(f"Token {name} revoked", exact=True), key)
 
 
 def test_token_columns_queue_limits_and_hold_to_revoke(admin_app: LiveApp, open_page: Any) -> None:

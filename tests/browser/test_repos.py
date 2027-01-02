@@ -28,6 +28,7 @@ from tests.browser.test_shell import (  # noqa: F401 - open_page is a fixture
     _no_sideways_scroll,
     _shot,
     browser_name_of,
+    hold_until,
     open_page,
 )
 
@@ -135,14 +136,6 @@ def _expect_focus(page: Any, expected: str) -> None:
         wait_js(page, f"(expected) => ({FOCUSED_JS})() === expected", arg=expected, timeout=5000)
     except PlaywrightTimeout:
         assert _focused(page) == expected
-
-
-def _hold(locator: Any) -> None:
-    """Hold to confirm, by keyboard (Space down for 1.5 s)."""
-    locator.focus()
-    locator.page.keyboard.down("Space")
-    locator.page.wait_for_timeout(1500)
-    locator.page.keyboard.up("Space")
 
 
 # ---- Repositories ----
@@ -308,11 +301,10 @@ def test_git_connection_and_hold_to_remove(repo_app: LiveApp, open_page: Any) ->
     page.keyboard.press("Escape")
     question.wait_for(state="detached")
     assert repo_app.app.state.db.get_repo_by_name("zz-remove-me") is not None
-    _hold(hold)
+    hold_until(hold, page.get_by_text("Repository removed", exact=True))
     assert question.count() == 0
     row.wait_for(state="detached")
     assert repo_app.app.state.db.get_repo_by_name("zz-remove-me") is None
-    page.get_by_text("Repository removed").wait_for()
     # Its row is gone: the focus is on the table's heading.
     _expect_focus(page, "H2:Configured repositories")
     _no_secret_anywhere(page, TOKEN)
@@ -327,8 +319,7 @@ def test_clear_the_dependency_cache_keeps_the_focus(repo_app: LiveApp, open_page
     try:
         page, _ = open_page(f"{repo_app.url}/repos", wait="Dependency cache")
         hold = page.get_by_role("button", name="Hold to clear cache")
-        _hold(hold)
-        page.get_by_text(re.compile(r"^Cleared .* from the dependency cache$")).wait_for()
+        hold_until(hold, page.get_by_text(re.compile(r"^Cleared .* from the dependency cache$")))
         # The same button, busy then back: the focus never left it.
         _expect_focus(page, "BUTTON:Hold to clear cache")
     finally:
@@ -595,8 +586,8 @@ def test_repository_failure_alerts(
     page.set_viewport_size(PHONE)
     _no_sideways_scroll(page)
     assert _axe(page) == []
-    _hold(card.get_by_role("button", name="Hold to remove alerts"))
-    page.get_by_text("Failure alerts removed").wait_for()
+    hold_until(card.get_by_role("button", name="Hold to remove alerts"),
+               page.get_by_text("Failure alerts removed", exact=True))
     assert send.is_disabled()
 
 
