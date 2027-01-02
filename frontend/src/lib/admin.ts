@@ -55,9 +55,15 @@ export type QueueLimits = ApiBody<"/admin/api/tokens/{token_id}/queue", "put">;
 
 /** Replaces one token in the cached list with the server's answer. */
 function putToken(client: QueryClient, token: AdminToken): void {
-  client.setQueryData(tokensQuery.queryKey, (old) =>
-    old ? { ...old, tokens: old.tokens.map((t) => (t.id === token.id ? token : t)) } : old,
-  );
+  client.setQueryData(tokensQuery.queryKey, (old) => {
+    if (!old) return old;
+    const tokens = old.tokens.map((t) => {
+      if (t.id !== token.id || t.created_at !== token.created_at || t.token_prefix !== token.token_prefix) return t;
+      // A queue save can arrive after a later revocation. Revocation is final.
+      return t.revoked_at && !token.revoked_at ? t : token;
+    });
+    return { ...old, tokens };
+  });
 }
 
 /**
