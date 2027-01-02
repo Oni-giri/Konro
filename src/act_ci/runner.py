@@ -40,7 +40,7 @@ from act_ci.artifacts import (
 from act_ci.cache_proxy import ARTIFACTS as ARTIFACT_PROXY
 from act_ci.branch_secrets import choose_run_secrets, default_branch_only_keys
 from act_ci import (
-    github_store, graph_artifacts, graph_store, group_graph, group_plan, group_store, group_timings,
+    bindings, github_store, graph_artifacts, graph_store, group_graph, group_plan, group_store, group_timings,
     infisical, overflow, overflow_budget, overflow_config, timing_store,
 )
 from act_ci.workflow_yaml import WorkflowRefused
@@ -279,6 +279,20 @@ def map_act_json_event(event: dict[str, Any]) -> dict[str, Any]:
         "append_text": append_text,
         "timestamp": event.get("time") if isinstance(event.get("time"), str) else None,
     }
+
+
+def _write_private(path: Path, text: str) -> None:
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as file:
+        file.write(text)
+
+
+def _literal_secret_map(values: dict[str, str]) -> str:
+    """JSON is valid YAML. Escape the extra control and line separators YAML treats specially."""
+    text = json.dumps(values, sort_keys=True, ensure_ascii=False)
+    for code in (*range(0x7f, 0xa0), 0x2028, 0x2029):
+        text = text.replace(chr(code), f"\\u{code:04x}")
+    return text
 
 
 def _escape_secret_file_value(val: str) -> str:
@@ -1405,7 +1419,9 @@ class RunnerWorker:
 
         credential = self.secret_box.decrypt_str(repo_row.get("encrypted_credential") or "")
         credential_type = str(repo_row.get("credential_type") or "none")
-        if credential_type == "global":
+        git_alias = repo_row.get("credential_alias") or ""
+        shared = credential_type == "global"
+        if shared:
             # Use the account-wide Git credential configured once in Repos settings.
             global_row = self.db.get_global_git_credential()
             global_type = str(global_row.get("git_credential_type") or "none")
@@ -1413,7 +1429,8 @@ class RunnerWorker:
                 global_row.get("encrypted_git_credential") or ""
             )
             credential = global_value
-            credential_type = global_type if (global_value and global_type != "none") else "none"
+            git_alias = global_row.get("git_credential_alias") or ""
+            credential_type = global_type if global_value or git_alias else "none"
         secrets_dict = self.secret_box.decrypt_dict(repo_row.get("encrypted_secrets") or "")
         mask_values = [
             credential,
@@ -1428,10 +1445,9 @@ class RunnerWorker:
         pr_commit = github_store.pr_commit_for_run_or_original(self.db, run_id)
         untrusted = bool(pr_commit and pr_commit["is_fork"])
         if untrusted:
-            credential, credential_type, secrets_dict = "", "none", {}
+            credential, credential_type, secrets_dict, git_alias = "", "none", {}, ""
             repo_row = repo_row.copy()
             repo_row["allow_dind"] = 0
-        default_branch_only = default_branch_only_keys(repo_row) & secrets_dict.keys()
         changed = bool(run_row.get("has_overlay") or run_row.get("has_replacement_workflow"))
 
         workspace_dir = slot.workspace_root / f"ws-{run_id}"
@@ -1453,6 +1469,7 @@ class RunnerWorker:
         # A local retry can replace a remote checkout with another SHA of
         # exactly the same length. Don't reuse its live-log cursor.
         checkout_step = "overflow-checkout" if slot.remote else "checkout"
+        credential_step = "credentials"
         act_finished = False  # only save cache entries if act ended by itself
         ctl = slot.cgroup_ctl if self.settings.budgets_enabled else None
         image_watcher: ImageUseWatcher | None = None
@@ -1476,7 +1493,45 @@ class RunnerWorker:
             record_deferred_commit()
             remote_started = True  # Never requeue if act could have started.
 
+        def check_binding() -> None:
+            # Recheck after each asynchronous lookup as well as before it. Revoking
+            # or retargeting a binding while the vault is slow cancels the handoff.
+            if self._is_cancelled(run_id, slot_state):
+                raise _RunCancelled()
+            if asyncio.get_running_loop().time() >= deadline:
+                raise _RunTimedOut()
+            latest = self.db.get_repo_by_id(repo_row["id"])
+            if not latest or latest["updated_at"] != repo_row["updated_at"] or untrusted:
+                raise infisical.Unavailable
+            if execution and not group_store.before_execution(self.db, run_id, remote=slot.remote, starting=False):
+                if self._is_cancelled(run_id, slot_state):
+                    raise _RunCancelled()
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise _RunTimedOut()
+                raise infisical.Unavailable
+
+        async def resolve(alias: str, target: infisical.Target) -> str:
+            check_binding()
+            task = asyncio.create_task(self.resolver.resolve(alias, target))
+            try:
+                while not task.done():
+                    await asyncio.wait([task], timeout=0.25)
+                    check_binding()
+                return bindings.validate_value(target, task.result())
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
         try:
+            # Only names participate in planning, branch restrictions and remote
+            # admission. An unresolved name must never be given to act or reuse.
+            external = {} if untrusted else bindings.aliases(repo_row)
+            if external:
+                names = [name.upper() for name in (*secrets_dict, *external)]
+                if len(names) != len(set(names)):
+                    raise infisical.Unavailable
+                secrets_dict.update(dict.fromkeys(external, ""))
+            default_branch_only = default_branch_only_keys(repo_row) & secrets_dict.keys()
             execution = group_store.execution(self.db, run_row)
             if execution:
                 run_row["_metrics"] = {}
@@ -1586,8 +1641,24 @@ class RunnerWorker:
                     raise _CloneFailed(1, "The proposed merge is no longer authorized. Refresh the PR.")
                 if run_row["requested_ref"] != merge["merge_sha"] or (pinned and pinned != merge["merge_sha"]):
                     raise _CloneFailed(1, "The requested revision differs from the recorded test merge.")
+            if git_alias:
+                credential_step = checkout_step
+                if credential or credential_type not in ("token", "deploy_key"):
+                    raise infisical.Unavailable
+                if not pr_commit and not run_row.get("push_branch") and github_store.fork_ref_reason(
+                    self.db, int(repo_row["id"]), pinned or run_row["requested_ref"]
+                ):
+                    raise _CloneFailed(1, "Fork commits can only run through the approval flow.")
+                credential = await resolve(
+                    git_alias, bindings.git_target(repo_row, credential_type, shared=shared)
+                )
+                mask_values.extend([credential, *credential.splitlines()])
+                masker = SecretMasker(mask_values)
+                check_binding()
+                credential_step = "credentials"
             commit_sha = await self._clone_and_checkout(
                 run_id=run_id,
+                strict_origin=bool(git_alias),
                 pinned_commit=pinned,
                 merge_snapshot=merge,
                 historical_merge=historical and bool(merge),
@@ -1808,6 +1879,17 @@ class RunnerWorker:
                     run_id, step_id="groups", step_name="Plan test groups",
                     status="skipped", exit_code=0, text=f"{plan.reason} Running the workflow together.\n",
                 )
+            # The planner does not execute code. Only an authorized execution
+            # attempt takes a fresh snapshot, before the reuse key is computed.
+            eligible = sorted(external.keys() & run_secrets.given.keys())
+            for name in eligible:
+                value = await resolve(external[name], bindings.workflow_target(repo_row, name))
+                run_secrets.given[name] = value
+                mask_values.extend([value, *value.splitlines()])
+            if eligible:
+                check_binding()
+                run_row["_external_workflow"] = True
+                masker = SecretMasker(mask_values)
             if slot.remote:
                 store_key_after_pass = False
                 act_rc = await self._invoke_act(
@@ -2078,6 +2160,13 @@ class RunnerWorker:
                 step_name="Run timed out",
                 status="cancelled",
                 text=f"Run killed after exceeding timeout ({timeout_seconds}s).\n",
+            )
+        except infisical.Unavailable:
+            final_status, final_exit_code = "failed", 1
+            final_error = str(infisical.Unavailable())
+            self._append_system_step(
+                run_id, step_id=credential_step,
+                step_name="Resolve external credential", status="failed", exit_code=1, text=final_error + "\n",
             )
         except SelectionRefused as exc:
             final_status = "failed"
@@ -2381,6 +2470,7 @@ class RunnerWorker:
         pinned_commit: str | None = None,
         merge_snapshot: dict[str, Any] | None = None,
         historical_merge: bool = False,
+        strict_origin: bool = False,
     ) -> str:
         original_ref = requested_ref
         requested_ref = pinned_commit or requested_ref
@@ -2391,10 +2481,15 @@ class RunnerWorker:
             "LC_ALL": "C.UTF-8",
         }
 
+        if strict_origin:
+            # No repository redirection via Git configuration or HTTP redirects.
+            git_env.update(
+                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.followRedirects", GIT_CONFIG_VALUE_0="false",
+            )
         if credential_type == "token" and credential:
             cred_file = run_tmp_dir / "git-token"
-            cred_file.write_text(credential, encoding="utf-8")
-            cred_file.chmod(0o600)
+            _write_private(cred_file, credential)
             askpass_script = run_tmp_dir / "git-askpass.sh"
             askpass_script.write_text(
                 "#!/bin/sh\n"
@@ -2409,10 +2504,10 @@ class RunnerWorker:
         elif credential_type == "deploy_key" and credential:
             key_file = run_tmp_dir / "deploy_key"
             key_text = credential if credential.endswith("\n") else credential + "\n"
-            key_file.write_text(key_text, encoding="utf-8")
-            key_file.chmod(0o600)
+            _write_private(key_file, key_text)
+            config = "-F /dev/null " if strict_origin else ""
             git_env["GIT_SSH_COMMAND"] = (
-                f"ssh -i {shlex.quote(str(key_file))} "
+                f"ssh {config}-i {shlex.quote(str(key_file))} "
                 "-o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
             )
 
@@ -2804,7 +2899,7 @@ class RunnerWorker:
         if target_slot.remote:
             daemon_sock = "unix:///var/run/docker.sock" if allow_dind else "-"
             workspace_dir = root / "work"
-            secret_file = root / "input"
+            secret_file = root / ("input.yaml" if secret_file.suffix == ".yaml" else "input")
             event_path = root / "event.json" if event_path else None
         cmd: list[str] = [str(root / "act") if target_slot.remote else self.settings.act_binary]
         if event_name:
@@ -2885,16 +2980,16 @@ class RunnerWorker:
     ) -> int:
         target_state = slot_state or self.slots[0]
         target_slot = target_state.slot
-        secret_file = run_tmp_dir / "act.secrets"
-        lines = [
-            f"{k}={_escape_secret_file_value(v)}"
-            for k, v in sorted(secrets_dict.items())
-        ]
-        fd = os.open(str(secret_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(fd, ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8"))
-        finally:
-            os.close(fd)
+        if run_row.get("_external_workflow"):
+            # act selects the parser by extension. A JSON map is valid YAML,
+            # preserving literal $ references instead of dotenv interpolation.
+            secret_file = run_tmp_dir / "act.secrets.yaml"
+            _write_private(secret_file, _literal_secret_map(secrets_dict))
+        else:
+            secret_file = run_tmp_dir / "act.secrets"
+            _write_private(secret_file, "".join(
+                f"{k}={_escape_secret_file_value(v)}\n" for k, v in sorted(secrets_dict.items())
+            ))
 
         allow_dind = bool(self.settings.allow_dind_jobs and repo_row.get("allow_dind"))
         # Fork pull request runs keep nothing, so act gets no artifact server for them unless
@@ -3019,6 +3114,11 @@ class RunnerWorker:
                             job_name_m = masker.mask(mapped["job_name"])
                             step_name_m = masker.mask(mapped["step_name"])
                             text_m = masker.mask(mapped["append_text"])
+                            # IDs can fall back to rendered job and step names. Mask
+                            # metadata too, before any buffered or live database write.
+                            for field in ("job_id", "step_id", "stage", "timestamp"):
+                                if mapped[field]:
+                                    mapped[field] = masker.mask(mapped[field])
                             key = (mapped["job_id"], mapped["step_id"], mapped["stage"])
                             if mapped["status"] is not None:
                                 if pending_key == key and pending_chunks:
@@ -3263,6 +3363,14 @@ class RunnerWorker:
         if runtime_url is not None:
             env["ACTIONS_RUNTIME_URL"] = runtime_url  # act gives jobs this, and RESULTS_URL
 
+        if run_row.get("_external_workflow"):
+            if self._is_cancelled(run_id, target_state):
+                raise _RunCancelled()
+            if asyncio.get_running_loop().time() >= deadline:
+                raise _RunTimedOut()
+            latest = self.db.get_repo_by_id(repo_row["id"])
+            if not latest or latest["updated_at"] != repo_row["updated_at"]:
+                raise infisical.Unavailable
         if evidence and not group_store.before_execution(self.db, run_id, remote=False, starting=True):
             if self._is_cancelled(run_id, target_state):
                 raise _RunCancelled()
