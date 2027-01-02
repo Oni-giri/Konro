@@ -70,6 +70,11 @@ def _normalize(stream: IO[bytes], target: Path, limit: int, expanded: int) -> in
     size = stream.seek(0, os.SEEK_END)
     if not 22 <= size <= limit:
         raise WorkflowRefused(_INVALID)
+    # ZIP64 can supply a second directory size. It is not needed at this limit.
+    if size >= 42:
+        stream.seek(-42, os.SEEK_END)
+        if stream.read(4) == b"PK\x06\x07":
+            raise WorkflowRefused(_INVALID)
     stream.seek(-22, os.SEEK_END)
     signature, disk, first, count, total, length, offset, comment = struct.unpack("<4s4H2LH", stream.read(22))
     if (signature != b"PK\x05\x06" or disk or first or comment or total != count or not 1 <= count <= _MAX_FILES

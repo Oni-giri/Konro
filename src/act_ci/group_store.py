@@ -361,9 +361,13 @@ def reconcile(db: Database, now: str | None = None) -> list[dict[str, Any]]:
             nodes = []
             if row["cancel_requested"] or expired or disabled:
                 if row["graph"]:
+                    stop_reason = None
+                    if disabled and not row["cancel_requested"] and not expired:
+                        stop_reason = "Parallel execution was disabled or the plan is unsupported."
                     conn.execute(
-                        "UPDATE graph_jobs SET state='cancelled' WHERE parent=? AND state IN ('waiting','active')",
-                        (parent,),
+                        """UPDATE graph_jobs SET state='cancelled',reason=COALESCE(reason,?)
+                           WHERE parent=? AND state IN ('waiting','active')""",
+                        (stop_reason, parent),
                     )
                 if expired:
                     conn.execute("UPDATE group_plans SET timed_out=1 WHERE run_id=?", (parent,))

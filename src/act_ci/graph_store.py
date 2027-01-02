@@ -119,10 +119,11 @@ def start(
             """INSERT INTO graph_jobs(parent,job,ordinal,spec,frozen,inputs,source) VALUES(?,?,?,?,?,?,?)""",
             (key, node.job, ordinal, node.encode(), frozen, inputs, source),
         )
-    advance(conn, key, parent["created_at"])
+    nodes = advance(conn, key, parent["created_at"])
     count = conn.execute("SELECT COUNT(*) FROM group_attempts WHERE parent_id=?", (key,)).fetchone()[0]
     if not count:
-        raise WorkflowRefused("No job was eligible to run. Check the dependencies, conditions and original inputs.")
+        reason = next((node["reason"] for node in nodes if node["reason"]), None)
+        raise WorkflowRefused(reason or "No job was eligible to run. Check dependencies, conditions and inputs.")
     return count
 
 

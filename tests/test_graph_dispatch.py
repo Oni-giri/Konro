@@ -276,3 +276,27 @@ async def test_successful_join_after_legitimate_skip_can_continue(tmp_path, monk
     await run_all(state)
     assert calls(tmp_path) == ["build", "summary", "after"]
     assert state.db.get_run(parent)["status"] == "passed"
+
+
+async def test_reason_survives_policy_change_and_delayed_cancellation(tmp_path, monkeypatch):
+    state, parent = prepare(tmp_path, monkeypatch)
+    await plan(state, parent)
+    build = claim(state)
+    group_store.set_policy(state.db, build["repo_id"], PATH, 2, 0)
+    state.worker._settle_groups()
+    state.db.finish_run(build["id"], status="cancelled")
+    state.worker._settle_groups()
+    view = state.service.get_run_status(ADMIN, parent)
+    assert "disabled" in view.error_message
+    assert all("disabled" in node.reason for node in view.dependency_jobs)
+
+
+async def test_failed_partial_replay_keeps_frozen_selection_error(tmp_path, monkeypatch):
+    state, parent = prepare(tmp_path, monkeypatch)
+    (tmp_path / "testscli.fail").touch()
+    await run_all(state)
+    retry, = state.service.rerun_failed_jobs(ADMIN, parent).runs
+    with state.db.connection(write=True) as conn:
+        conn.execute("UPDATE group_retries SET groups_json='[]' WHERE run_id=?", (retry.id,))
+    await run_all(state)
+    assert "original test groups are missing" in state.db.get_run(retry.id)["error_message"]

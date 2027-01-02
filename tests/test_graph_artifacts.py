@@ -248,3 +248,14 @@ async def test_missing_binding_or_disabled_retention_refuses_download(tmp_path, 
 async def test_empty_remote_budget_issues_no_requests(tmp_path):
     with pytest.raises(WorkflowRefused):
         await graph_artifacts.pull(object(), tmp_path, [NAME], 0, lambda: True)
+
+
+def test_reject_zip64_metadata_before_opening_a_small_archive(tmp_path, monkeypatch):
+    destination = tmp_path / "graph" / PATH
+    destination.parent.mkdir(parents=True)
+    data = bytearray(archive())
+    data[-42:-38] = b"PK\x06\x07"
+    destination.write_bytes(data)
+    monkeypatch.setattr(zipfile, "ZipFile", lambda *a, **k: pytest.fail("directory should not be loaded"))
+    with pytest.raises(WorkflowRefused):
+        graph_artifacts.verify_uploads(tmp_path, [NAME], 10000)
