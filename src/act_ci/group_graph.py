@@ -16,7 +16,7 @@ from typing import Any
 
 import yaml
 
-from act_ci import group_matrix
+from act_ci import group_matrix, group_timings
 from act_ci.docker_off import MAX_WORKFLOW_FILE_BYTES
 from act_ci.github_workflows import _read
 from act_ci.group_plan import (
@@ -364,6 +364,13 @@ def _serialize(text: str, selected: dict[str, Any]) -> str:
         if len(path) == 3 and path[0] == "jobs" and path[-1] == "strategy":
             return yaml.compose(yaml.safe_dump(value, sort_keys=False), Loader=yaml.SafeLoader)
         if isinstance(node, yaml.MappingNode):
+            if path[:1] == ("jobs",) and len(path) in (2, 3) and (len(path) == 2 or path[2] == "env"):
+                # The only added nodes are reserved, literal job environment data.
+                existing = {key.value for key, _ in node.value}
+                allowed = {"env"} if len(path) == 2 else {"KONRO_TEST_IDS", "KONRO_GROUP_COUNT"}
+                for name in sorted(allowed & (value.keys() - existing)):
+                    node.value.append((yaml.ScalarNode("tag:yaml.org,2002:str", name),
+                                       yaml.compose(yaml.safe_dump(value[name]), Loader=yaml.SafeLoader)))
             node.value = [
                 (key, rewrite(child, value[key.value], (*path, key.value)))
                 for key, child in node.value if key.value in value
@@ -386,7 +393,10 @@ def _serialize(text: str, selected: dict[str, Any]) -> str:
         raise WorkflowRefused("The workflow could not be projected safely.") from None
 
 
-def project(root: Path, path: str, plan: Plan, group: Group, digest: str, context: Context) -> None:
+def project(
+    root: Path, path: str, plan: Plan, group: Group, digest: str, context: Context,
+    *, selection: group_timings.Selection | None = None,
+) -> None:
     """Emit one standalone job from the validated syntax tree, with explicit dependency data."""
     node = context.node
     if (
@@ -426,6 +436,13 @@ def project(root: Path, path: str, plan: Plan, group: Group, digest: str, contex
                     if output or context.results[ref[1]] == "success":
                         _valid_output(output)
                     env[key] = output
+    if selection:
+        extra = selection.env()
+        for part in (doc, job, *job["steps"]):
+            env = part.get("env", {})
+            if not isinstance(env, dict) or any(not isinstance(key, str) or key.upper() in extra for key in env):
+                raise WorkflowRefused("Reserve KONRO_TEST_IDS and KONRO_GROUP_COUNT for delegated groups.")
+        job.setdefault("env", {}).update(extra)
     doc["jobs"] = {group.job: job}
     projected = _serialize(text, doc)
     if len(projected.encode("utf-8")) > MAX_WORKFLOW_FILE_BYTES or load_workflow_yaml(projected) != doc:

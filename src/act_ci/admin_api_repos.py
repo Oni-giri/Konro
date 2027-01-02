@@ -500,7 +500,7 @@ async def admin_group_policy(repo_id: int, body: GroupPolicy, request: Request) 
     svc = _svc(request)
     row = await run_in_threadpool(_repo_or_404, svc, repo_id)
     await run_in_threadpool(
-        group_store.set_policy, svc.db, repo_id, body.workflow_path, body.parallel, body.rentals, body.dependencies,
+        group_store.set_policy, svc.db, repo_id, body.workflow_path, body.parallel, body.rentals, body.dependencies, body.timing,
     )
     if svc.on_run_enqueued:
         svc.on_run_enqueued()

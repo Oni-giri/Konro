@@ -694,11 +694,15 @@ def test_group_policy_admin_and_read_only_preview(limits_api):
     assert [g["value"] for g in response.json()["groups"]] == ["api", "storage", "browser", "cli"]
     assert api.get(prefix + "/limits").json()["group_policies"] == []
     assert not api.app.state.db.list_runs()
-    assert api.send("PUT", url, data).json()["group_policies"] == [dict(data, dependencies=False)]
+    assert api.send("PUT", url, data).json()["group_policies"] == [dict(data, dependencies=False, timing="off")]
     from tests.test_group_graph import WORKFLOW as GRAPH
-    linked = dict(data, dependencies=True)
+    linked = dict(data, dependencies=True, timing="order")
     assert api.send("PUT", url, linked).json()["group_policies"] == [linked]
     assert api.send("PUT", url, dict(linked, dependencies="true")).status_code == 422
+    assert api.send("PUT", url, dict(linked, timing="fastest")).status_code == 422
+    assert api.send("PUT", url, dict(data, timing="balance")).status_code in (400, 422)
+    balance = dict(linked, timing="balance")
+    assert api.send("PUT", url, balance).json()["group_policies"] == [balance]
     response = api.send("POST", url + "/preview", dict(preview, workflow=GRAPH, dependencies=True)).json()
     assert response["dynamic_jobs"] == ["tests"]
     assert response["dependencies"]["summary"] == ["build", "tests"]

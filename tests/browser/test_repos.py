@@ -616,14 +616,25 @@ def test_limits_group_preview_and_opt_in(repo_app: LiveApp, open_page: Any) -> N
     from tests.test_group_graph import WORKFLOW as GRAPH
     linked = card.get_by_label("Schedule dependent jobs and share declared artifacts")
     assert not linked.is_checked()
+    timing = card.get_by_label("Use past timings")
+    assert timing.input_value() == "off"
     linked.check()
+    timing.select_option("balance")
+    linked.uncheck()
+    assert timing.input_value() == "off"
+    linked.check()
+    timing.select_option("order")
     card.get_by_label("Workflow YAML").fill(GRAPH)
     card.get_by_role("button", name="Preview groups").click()
     card.get_by_text("tests groups come from the splitter").wait_for()
     card.get_by_text("summary waits for build, tests").wait_for()
     card.get_by_label("Maximum active groups").fill("3")
     card.get_by_role("button", name="Save group limits").click()
-    card.get_by_text("3 active · 0 rental starts per run · Dependencies enabled", exact=False).wait_for()
+    card.get_by_text("3 active · 0 rental starts per run · Dependencies enabled · Longest first", exact=False).wait_for()
+    card.get_by_label("Group workflow").fill(".github/workflows/other.yml")
+    assert timing.input_value() == "off" and not linked.is_checked()
+    card.get_by_role("button", name="Edit limits").click()
+    assert timing.input_value() == "order" and linked.is_checked()
     _no_sideways_scroll(page)
     assert _axe(page) == []
     card.get_by_label("Maximum active groups").fill("0")

@@ -388,6 +388,7 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
   const [parallel, setParallel] = useState("2");
   const [rentals, setRentals] = useState("0");
   const [dependencies, setDependencies] = useState(false);
+  const [timing, setTiming] = useState<"off" | "order" | "balance">("off");
   const [branch, setBranch] = useState("main");
   const [event, setEvent] = useState("push");
   const [source, setSource] = useState("");
@@ -404,7 +405,7 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
     }
     setProblem("");
     save.run(
-      { workflow_path: path.trim(), parallel: Number(parallel), rentals: Number(rentals), dependencies },
+      { workflow_path: path.trim(), parallel: Number(parallel), rentals: Number(rentals), dependencies, timing },
       { onSuccess: () => toast.success(Number(parallel) ? "Group limits saved" : "Parallel groups disabled") },
     );
   }
@@ -424,12 +425,14 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
             <span className="act-rp-row-text">
               <span className="om-mono">{p.workflow_path}</span> · {p.parallel} active · {p.rentals} rental starts per run
               {p.dependencies ? " · Dependencies enabled" : ""}
+              {p.timing === "order" ? " · Longest first" : p.timing === "balance" ? " · Inventory balancing" : ""}
             </span>
             <ActionButton type="button" off={save.pending} onClick={() => {
               setPath(p.workflow_path);
               setParallel(String(p.parallel));
               setRentals(String(p.rentals));
               setDependencies(!!p.dependencies);
+              setTiming(p.timing ?? "off");
               setResult([]);
             }}>Edit limits</ActionButton>
           </div>
@@ -439,7 +442,7 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
             <label className="act-rp-stack">
               <span className="om-label">Group workflow</span>
               <input className="om-fld om-mono" required maxLength={256} placeholder=".github/workflows/tests.yml"
-                value={path} onChange={(e) => { setPath(e.target.value); setRentals("0"); setDependencies(false); setResult([]); }} />
+                value={path} onChange={(e) => { setPath(e.target.value); setRentals("0"); setDependencies(false); setTiming("off"); setResult([]); }} />
             </label>
             <label className="act-rp-stack">
               <span className="om-label">Maximum active groups</span>
@@ -454,12 +457,28 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
           </div>
           <label className="act-rp-check">
             <input type="checkbox" checked={dependencies}
-              onChange={(e) => { setDependencies(e.target.checked); setResult([]); }} />
+              onChange={(e) => {
+                setDependencies(e.target.checked);
+                if (!e.target.checked && timing === "balance") setTiming("off");
+                setResult([]);
+              }} />
             <span>Schedule dependent jobs and share declared artifacts</span>
           </label>
           <span className="om-hint">
             With dependencies enabled, the runner can pass outputs and files between jobs, including eligible remote
             groups. File transfers require artifact retention. This option also applies to the preview.
+          </span>
+          <label className="act-rp-stack">
+            <span className="om-label">Use past timings</span>
+            <Select value={timing} onChange={(e) => setTiming(e.target.value as typeof timing)}>
+              <option value="off">Off</option>
+              <option value="order">Start the longest project groups first</option>
+              <option value="balance" disabled={!dependencies}>Balance a project test inventory</option>
+            </Select>
+          </label>
+          <span className="om-hint">
+            Konro learns from successful default-branch push deliveries. Balancing requires dependencies, a numbered
+            job and a timing report. Without an inventory the project keeps its own groups.
           </span>
           <span className="om-hint">
             Zero rental starts keeps groups local. Setting active groups to zero disables splitting and stops unfinished groups.
@@ -492,7 +511,7 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
               ]),
             });
           }}>
-            <p className="om-hint">Only the YAML is checked here. Konro verifies the checkout and runner settings before starting.</p>
+            <p className="om-hint">This preview shows the declared jobs and groups. Konro verifies the checkout, inventory and capacity before assigning tests.</p>
             <fieldset className="act-rp-stack" disabled={preview.pending}>
               <label className="act-rp-stack">
                 <span className="om-label">Workflow YAML</span>

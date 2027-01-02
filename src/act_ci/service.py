@@ -19,7 +19,7 @@ _UNSET: Any = object()
 from act_ci.artifact_reports import iter_artifact_reports
 from act_ci.artifacts import ArtifactStore, KeptFile
 from act_ci.config import DEFAULT_RUNNER_IMAGE, DEFAULT_TIMEOUT_SECONDS, Settings
-from act_ci import github_store, graph_store, group_store, overflow_budget, rerun_failed
+from act_ci import github_store, graph_store, group_store, overflow_budget, rerun_failed, timing_store
 from act_ci.git_refs import unsafe_ref_reason
 from act_ci.failed_tests import RunFailuresResponse, build_run_failures
 from act_ci.failures_cache import RunFailuresCache
@@ -1836,6 +1836,7 @@ class CiService:
             groups = group_store.public_groups(self.db, row["id"], masker.mask) or None
         return RunPublicView(
             dependency_jobs=dependency_jobs, groups=groups,
+            timing=timing_store.public(self.db, row["id"], masker.mask) if groups else None,
             pull_request=revision,
             id=row["id"],
             repo=row["repo_name"],

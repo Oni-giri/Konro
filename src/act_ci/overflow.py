@@ -820,6 +820,7 @@ class Pool:
         on_remote_start: Callable[[], None] | None = None,
         *,
         collect: Callable[[Machine, Callable[[], bool]], Awaitable[None]] | None = None,
+        metrics: dict[str, int] | None = None,
         profile_id: str | None = None,
         config: Overflow | Callable[[], Overflow | None] | None = None,
         timeout_seconds: int | None = None,
@@ -852,6 +853,8 @@ class Pool:
             return prof.fits_resources(req_ram_mb, req_cpus)
 
         self.active[run_id] = current_profile_id
+        clock = asyncio.get_running_loop().time
+        acquiring = clock()
         try:
             try:
                 async with asyncio.timeout(SETUP_SECONDS):
@@ -983,7 +986,14 @@ class Pool:
                     # repository policy and profile allowlist again before sending files.
                     if not check_can_upload(current_profile_id):
                         raise LocalOnly
-                    await machine.prepare(bundle)
+                    sending = clock()
+                    if metrics is not None:
+                        metrics["provisioning"] = round((sending - acquiring) * 1000)
+                    try:
+                        await machine.prepare(bundle)
+                    finally:
+                        if metrics is not None:
+                            metrics["transfer"] = round((clock() - sending) * 1000)
                     if not check_can_upload(current_profile_id):
                         raise LocalOnly
                     # Save the final revision before starting act. A failure
@@ -1011,13 +1021,20 @@ class Pool:
                     if not check_can_upload(current_profile_id):
                         raise RuntimeError
                     async with asyncio.timeout_at(deadline):
-                        await collect(machine, lambda: check_can_upload(current_profile_id))
+                        receiving = clock()
+                        try:
+                            await collect(machine, lambda: check_can_upload(current_profile_id))
+                        finally:
+                            if metrics is not None:
+                                metrics["transfer"] += round((clock() - receiving) * 1000)
                 except TimeoutError:
                     raise
                 except Exception:
                     raise RemoteFailure("Could not retrieve or verify a required workflow artifact.") from None
             return code
         finally:
+            if metrics is not None and "provisioning" not in metrics:
+                metrics["provisioning"] = round((clock() - acquiring) * 1000)
             self.cleaning.add(run_id)
             try:
                 if machine_id is not None:

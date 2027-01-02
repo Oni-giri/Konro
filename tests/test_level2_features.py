@@ -744,3 +744,51 @@ async def test_real_build_artifact_reaches_three_fresh_jobs(
             _assert_slot_clean(settings, docker_host)
         finally:
             await state.worker.stop()
+
+
+async def test_real_delegated_selection_requires_exact_report(
+    tmp_path: Path, real_docker_env: tuple[Settings, str],
+) -> None:
+    import json
+
+    from act_ci import group_store
+    from tests.test_group_timings import BASE, CASES, INVENTORY, PATH, WORKFLOW
+
+    base, docker_host = real_docker_env
+    settings = _artifact_settings(base, tmp_path)
+    source = tmp_path / "timing"
+    command = """|
+          node <<'JS'
+          const ids = JSON.parse(process.env.KONRO_TEST_IDS)
+          const tests = ids.map(id => ({id, ms: 1}))
+          require('fs').writeFileSync('konro-timings.json', JSON.stringify({version: 1, tests}))
+          console.log('selected-count-' + ids.length)
+          JS"""
+    text = WORKFLOW.replace("./run-tests", command)
+    sha = init_local_git_fixture(source, {PATH: text, INVENTORY: json.dumps({**BASE, "tests": CASES})})
+    state = create_app(settings).state
+    repo = state.service.create_repo_admin(
+        name="timing", git_url=str(source), default_image=TEST_RUNNER_IMAGE, timeout_seconds=360,
+    )
+    group_store.set_policy(state.db, repo["id"], PATH, 4, 0, dependencies=True, timing="balance")
+    async with _artifact_proxy(settings.cache_dir, _job_address()):
+        await state.worker.start()
+        try:
+            for valid in (True, False):
+                if not valid:
+                    sha = _commit(source, {PATH: text.replace("ids.map", "ids.slice(1).map")}, "missing test")
+                run = state.service.trigger_run(
+                    ADMIN_PRINCIPAL, TriggerRunRequest(repo="timing", ref=sha, workflow=PATH, event="push"),
+                )
+                done = await _wait_for_run(state.service, run.id, timeout_s=360.0)
+                logs = state.service.get_run_logs(ADMIN_PRINCIPAL, run.id).raw_log
+                assert done.status == ("passed" if valid else "failed"), (done, logs)
+                assert done.commit_sha == sha and len(done.groups) == 1
+                assert done.timing.delegated_job == "tests" and done.timing.workers == 1
+                assert done.timing.actual_ms > 0 and done.timing.estimated_usd_micros == 0
+                assert "selected-count-6" in logs
+                if not valid:
+                    assert "Missing 1" in done.groups[0].error_message
+                _assert_slot_clean(settings, docker_host)
+        finally:
+            await state.worker.stop()

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from act_ci import github_merge, graph_store, group_store, installation, overflow_budget, overflow_config
+from act_ci import github_merge, graph_store, group_store, installation, overflow_budget, overflow_config, timing_store
 from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
 
 logger = logging.getLogger("act_ci.db")
@@ -1118,6 +1118,7 @@ class Database:
                 github_merge.migrate(conn, now)
                 group_store.migrate(conn, now)
                 graph_store.migrate(conn, now)
+                timing_store.migrate(conn, now)
             finally:
                 conn.close()
 
@@ -2066,7 +2067,7 @@ class Database:
 
             queued_rows = conn.execute(
                 f"""
-                SELECT r.*, gp.last_claim AS queue_turn,
+                SELECT r.*, gp.last_claim AS queue_turn, ts.predicted_ms AS timing_ms,
                        rr.requested_ram_mb AS rr_ram_mb,
                        rr.requested_cpus AS rr_cpus,
                        rr.ram_limit_source AS rr_ram_source,
@@ -2077,6 +2078,7 @@ class Database:
                        {QUEUE_RULE_COLUMNS_SQL}
                 FROM runs r
                 LEFT JOIN group_plans gp ON gp.run_id=r.plan_run_id
+                LEFT JOIN timing_attempts ts ON ts.execution=r.id
                 LEFT JOIN run_resources rr ON rr.run_id = r.id
                 LEFT JOIN repos rp ON rp.id = r.repo_id
                 LEFT JOIN tokens tk ON tk.id = r.token_id
@@ -2089,6 +2091,7 @@ class Database:
             queued_rows = order_queued_runs(
                 queued_rows, now=now_obj, parse_ts=self._parse_iso_dt
             )
+            timing_store.reorder(queued_rows)
             limits = ActiveRunLimits(
                 conn.execute(
                     "SELECT repo_id, token_id FROM runs WHERE status = 'running' AND plan_run_id IS NULL"

@@ -226,6 +226,7 @@ class RamSuggestion(BaseModel):
 
 
 class GroupPolicy(_Strict):
+    timing: Literal["off", "order", "balance"] = "off"
     dependencies: bool = Field(default=False, strict=True)
     workflow_path: str = Field(min_length=1, max_length=256)
     parallel: int = Field(ge=0, le=16, strict=True)
