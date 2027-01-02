@@ -163,7 +163,9 @@ Nothing is applied automatically. Click **Use** to save a suggestion as the work
 
 ## Parallel jobs
 
-`KONRO_CONCURRENT_JOBS` sets how many jobs of one run `act` starts at the same time (its `--concurrent-jobs` option). It applies to every run on the server. The default, `1`, runs a run's jobs one after another. Jobs that wait for others with `needs` still wait, and each matrix entry is a separate job.
+For an ordinary run, `KONRO_CONCURRENT_JOBS` controls concurrent job pipelines **inside one slot** through `act --concurrent-jobs`. Its default is `1`. A matrix has its own concurrency control. Multiple entries may overlap even at `1`. Use `strategy.max-parallel: 1` to serialize them. Jobs with `needs` still wait for their prerequisites.
+
+To distribute independent jobs or explicitly chosen test groups across slots, see [Parallel test groups](parallel-groups.md). This requires an administrator to enable a specific workflow. Each group gets its own reservation. A workflow cannot turn on rentals or raise its administrator's limit.
 
 **RAM cost:** every job that runs at the same time has its own job container, plus any service containers and anything it starts, such as browsers or test workers. Peak RAM grows roughly with the number of jobs that overlap: with `2`, plan for about the sum of the two heaviest jobs that can run together. CPU is shared too. All of this stays inside the run's RAM and CPU limit when the server has a budget, so a run that fitted before can run out of memory. Without a budget, it uses the server's RAM directly.
 

@@ -411,6 +411,11 @@ class RunnerWorker:
                 state, detail = "ready", "Waiting for a run"
                 if st.slot.remote:
                     remote_ready -= 1
+            if run_id and run_id.startswith("kg_"):
+                attempt = self.db.get_worker_run(run_id)
+                parent = attempt["plan_run_id"] if attempt else None
+                detail = detail.replace(run_id, parent or "a test group")
+                run_id = parent
             statuses.append(
                 {"slot_id": st.slot.slot_id, "state": state, "detail": detail, "run_id": run_id}
             )
@@ -2246,6 +2251,11 @@ class RunnerWorker:
                 return True
         try:
             fresh = self.db.get_worker_run(run_id)
+            if fresh and fresh.get("plan_run_id"):
+                # Reconciliation can lag the parent's cancellation request.
+                parent = self.db.get_run(fresh["plan_run_id"])
+                if not parent or parent["cancel_requested"] or parent["status"] != "running":
+                    return True
         except sqlite3.Error:
             # A missed poll shouldn't kill a running job. Preflight checks,
             # including every check before uploading or starting, stay strict.

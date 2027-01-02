@@ -439,3 +439,121 @@ async def test_fallback_removes_only_the_interrupted_remote_setup(tmp_path, monk
     assert row["id"] == second["id"] and row["assigned_slot"] == "slot-0"
     await worker.execute_claimed_run(row)
     assert db.get_worker_run(row["id"])["status"] == "passed"
+
+
+async def test_parent_uses_one_repository_and_token_allowance_and_yields_to_another_repo(tmp_path, monkeypatch):
+    state, parent, commit = setup(tmp_path, monkeypatch, slots=3)
+    db, svc = state.db, state.service
+    repo = db.get_run(parent)["repo_id"]
+    db.set_repo_queue_limits(repo, max_active_runs=1, queue_priority=0)
+    token = db.insert_token(name="tests", role="operator", token_hash="fixture", token_prefix="fixture")
+    db.set_token_queue_limits(token["id"], max_active_runs=1, queue_priority=0)
+    with db.connection(write=True) as conn:
+        conn.execute("UPDATE runs SET token_id=? WHERE id=?", (token["id"], parent))
+    await plan(state, parent)
+    blocked = svc.trigger_run(ADMIN, TriggerRunRequest(repo="app", workflow=PATH, ref=commit))
+    svc.create_repo_admin(name="other", git_url="https://github.com/example/other.git")
+    other = svc.trigger_run(ADMIN, TriggerRunRequest(repo="other", ref="main"))
+    first = claim(state)
+    assert first["plan_run_id"] == parent and first["token_id"] == token["id"]
+    # Claiming one group moves the parent behind other, already queued work.
+    assert claim(state)["id"] == other.id
+    second = claim(state)
+    assert second["plan_run_id"] == parent and second["token_id"] == token["id"]
+    assert db.get_run(blocked.id)["status"] == "queued"
+    assert db.count_active_and_queued_runs() == {"running": 2, "queued": 1}
+
+
+async def test_two_independent_sqlite_claimers_race_for_last_slot(tmp_path, monkeypatch):
+    from act_ci.db import Database
+
+    state, parent, _ = setup(tmp_path, monkeypatch)
+    await plan(state, parent)
+
+    def reserve(db):
+        return db.claim_next_run(
+            healthy_slots=["slot-0"], ram_budget_mb=1024, cpu_budget=1.0,
+            default_run_ram_mb=1024, default_run_cpus=1.0, max_skip_wait_seconds=0,
+        )
+
+    other_db = Database(state.db.db_path)
+    claims = await asyncio.gather(asyncio.to_thread(reserve, state.db), asyncio.to_thread(reserve, other_db))
+    winner, = [c for c in claims if c]
+    assert winner["plan_run_id"] == parent and winner["assigned_slot"] == "slot-0"
+
+
+async def test_shared_deadline_signals_running_group_and_no_callback_for_child(tmp_path, monkeypatch):
+    state, parent, _ = setup(tmp_path, monkeypatch)
+    worker, db = state.worker, state.db
+    deliveries = []
+
+    async def deliver(url, run, status):
+        if url:
+            deliveries.append((run, status))
+
+    monkeypatch.setattr(worker, "_deliver_callback", deliver)
+    with db.connection(write=True) as conn:
+        conn.execute("UPDATE runs SET callback_url='https://example.test/complete' WHERE id=?", (parent,))
+    await plan(state, parent)
+    row = claim(state)
+    task = asyncio.create_task(worker.execute_claimed_run(row))
+    try:
+        await wait_for(tmp_path / "api.started")
+        with db.connection(write=True) as conn:
+            conn.execute("UPDATE group_plans SET deadline='2000-01-01T00:00:00.000000Z'")
+        worker._settle_groups()
+        assert not claim(state)
+        await asyncio.wait_for(task, 10)
+        await asyncio.sleep(0)
+        assert db.get_run(parent)["status"] == "timed_out"
+        assert deliveries == [(parent, "timed_out")]
+        result = await state.service.wait_for_run(ADMIN, parent, timeout_seconds=1)
+        assert result.conclusion == "timed_out" and len(result.groups) == 4
+    finally:
+        (tmp_path / "release").touch()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_concurrent_claims_respect_one_remote_start_per_plan(tmp_path, monkeypatch):
+    from act_ci.db import Database
+
+    state, parent, _ = setup(
+        tmp_path, monkeypatch, rentals=1, overflow=Overflow("fixture", after_seconds=0)
+    )
+    await plan(state, parent)
+    def reserve(db, slot):
+        return db.claim_next_run(
+            healthy_slots=[slot], ram_budget_mb=None, cpu_budget=None,
+            default_run_ram_mb=1024, default_run_cpus=1.0, max_skip_wait_seconds=0,
+            remote=state.worker.settings.overflow,
+        )
+
+    other = Database(state.db.db_path)
+    rows = await asyncio.gather(asyncio.to_thread(reserve, state.db, "overflow-0"),
+                                asyncio.to_thread(reserve, other, "overflow-1"))
+    claimed, = [r for r in rows if r]
+    assert claimed["plan_run_id"] == parent
+    with state.db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM overflow_leases").fetchone()[0] == 1
+        assert conn.execute("SELECT SUM(rented) FROM group_attempts").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("at_start", [False, True])
+async def test_parent_cancel_between_claim_and_execution_guard(tmp_path, monkeypatch, at_start):
+    state, parent, _ = setup(tmp_path, monkeypatch)
+    await plan(state, parent)
+    row = claim(state)
+    before = group_store.before_execution
+
+    def cancel(db, child, *, remote, starting):
+        if starting == at_start:
+            db.request_cancel_run(parent)
+            assert not db.get_worker_run(child)["cancel_requested"]
+        return before(db, child, remote=remote, starting=starting)
+
+    monkeypatch.setattr(group_store, "before_execution", cancel)
+    await state.worker.execute_claimed_run(row)
+    state.worker._settle_groups()
+    assert state.db.get_worker_run(row["id"])["status"] == "cancelled"
+    assert state.db.get_run(parent)["status"] == "cancelled"
+    assert not (tmp_path / "api.started").exists()
