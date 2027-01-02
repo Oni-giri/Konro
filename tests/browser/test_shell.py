@@ -11,8 +11,10 @@ import json
 import os
 import re
 import time
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
+from urllib.parse import quote
 
 import pytest
 
@@ -304,7 +306,9 @@ def test_sidebar_links_open_the_pages(shell_app: LiveApp, open_page: Any) -> Non
     page, _ = open_page(f"{shell_app.url}{NOT_FOUND_PATH}")
     page.get_by_role("navigation", name="Main").get_by_role("link", name=re.compile("^Repositories")).click()
     page.wait_for_url(f"{shell_app.url}/repos")
-    from playwright.sync_api import expect  # here, not at the top: Level 1 imports this file without Playwright
+    from playwright.sync_api import (
+        expect,  # here, not at the top: Level 1 imports this file without Playwright
+    )
 
     expect(page).to_have_title(re.compile(r"^Repositories"))
 
@@ -539,7 +543,9 @@ def test_phone_menu_dark_and_search_dark(shell_app: LiveApp, open_page: Any) -> 
 
 
 def _sign_in(page: Any, app: LiveApp, next_path: str) -> None:
-    page.goto(f"{app.url}/login?next={next_path}")
+    # The protected page already redirected here. Submitting that form
+    # exercises the real return target and avoids a second, scripted login visit.
+    assert page.url == f"{app.url}/login?next={quote(next_path, safe='')}"
     page.locator("input[name=password]").fill(BROWSER_TEST_PASSWORD)
     page.locator("input[name=password]").press("Enter")
     page.wait_for_url(f"{app.url}{next_path}")

@@ -101,7 +101,12 @@ def test_manual_dispatch_needs_only_read_access_and_never_uses_automatic_workflo
         assert 'pytest -m "not docker"' in run["run"]
         assert '-n 2 --dist loadfile --max-worker-restart 0 --junitxml="$report"' in run["run"]
         assert "busybox sh" in run["run"]
-        assert "-n " not in doc["jobs"]["browser"]["steps"][-1]["run"]
+        browser = doc["jobs"]["browser"]["steps"]
+        packages = next(s["run"] for s in browser if "pip install -e" in s.get("run", ""))
+        pinned = re.search(r'"pytest-xdist==[0-9.]+"', install["run"])
+        assert pinned and pinned[0] in packages
+        assert 'pytest -m browser -v -n 2 --dist loadfile --max-worker-restart 0 ' in browser[-1]["run"]
+    assert "-n " not in workflow("frontend.yml")["jobs"]["browser"]["steps"][-1]["run"]
 
 
 @pytest.mark.parametrize("ref,valid", [

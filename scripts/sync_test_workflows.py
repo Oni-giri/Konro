@@ -80,6 +80,15 @@ def generated(directory: Path = DIRECTORY) -> dict[Path, str]:
         jobs, count = re.subn(rf"(?m)^(      (?:- |  )uses: ){action}@v[0-9]+$", rf"\g<1>{replacement} # {version}", jobs)
         if count != 1:
             raise ValueError(f"Check the shared {action} step")
+    # Keep release browsers serial. Apply the pilot's two-worker settings
+    # only to the inlined jobs used for PRs, pushes and manual recovery.
+    for original, parallel in (
+        ('pip install -e ".[dev,browser]"', 'pip install -e ".[dev,browser]" "pytest-xdist==3.9.0"'),
+        ("pytest -m browser -v ", "pytest -m browser -v -n 2 --dist loadfile --max-worker-restart 0 "),
+    ):
+        if jobs.count(original) != 1:
+            raise ValueError("Check browser installation and test commands")
+        jobs = jobs.replace(original, parallel)
     regular = prefix + MARKER + jobs
     _, body = regular.split(JOBS)
     body = body.replace(MARKER, "")

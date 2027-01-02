@@ -19,7 +19,8 @@ jobs:
   level1-tests:
     name: "Level 1: Automated Unit & Security Matrix Tests"
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Cover dependency setup and the slower self-hosted CPU in the comparison.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -191,7 +192,7 @@ jobs:
       - name: Install Konro, test dependencies and Playwright
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,browser]"
+          pip install -e ".[dev,browser]" "pytest-xdist==3.9.0"
           python -m playwright install --with-deps ${{ matrix.browser }}
       - name: Identify the downloaded build
         run: sha256sum frontend/dist/index.html
@@ -203,7 +204,7 @@ jobs:
         run: |
           report=$(mktemp)
           trap 'rm -f -- "$report"' EXIT
-          pytest -m browser -v --browser-name ${{ matrix.browser }} --junitxml="$report"
+          pytest -m browser -v -n 2 --dist loadfile --max-worker-restart 0 --browser-name ${{ matrix.browser }} --junitxml="$report"
           python - "$report" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
