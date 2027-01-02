@@ -17,10 +17,15 @@ wait_for_registry() {
     done
     echo "::warning::umbreld registry unavailable on boot $1"
     # Report only daemon and unit states. Logs and registry bodies can include private data.
-    timeout -k 2 10 docker inspect -f 'container={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$container" || true
+    timeout -k 2 10 docker inspect -f 'container={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$container" 2>/dev/null || echo "Container status unavailable"
+    local unit state
     for unit in docker umbrel umbreld; do
-        printf '%s unit ' "$unit"
-        timeout -k 2 10 docker exec "$container" systemctl is-active "$unit" || true
+        state=$(timeout -k 2 10 docker exec "$container" systemctl is-active "$unit" 2>/dev/null || true)
+        case "$state" in
+            active|inactive|failed|activating|deactivating|reloading|maintenance) ;;
+            *) state=unavailable ;;
+        esac
+        printf '%s unit %s\n' "$unit" "$state"
     done
     return 1
 }

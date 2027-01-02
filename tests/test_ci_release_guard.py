@@ -434,7 +434,11 @@ def test_level4_requires_a_ready_disposable_os(tmp_path, ready_on, boots, remove
           run) boots=$((boots + 1)); echo "boot"; [[ "$*" == *" -v /data "* ]] ;;
           rm) echo "remove"; [[ "$*" == "rm -f -v umbrelos-test" ]] ;;
           exec)
-            if [[ "$3" == "systemctl" ]]; then echo active; return 0; fi
+            if [[ "$3" == "systemctl" ]]; then
+                echo PRIVATE_REGISTRY_REPLY >&2
+                [[ "$5" == "docker" ]] && echo active
+                return 1
+            fi
             echo "PRIVATE_REGISTRY_REPLY"
             [[ "$*" == "exec umbrelos-test umbreld client appStore.registry.query" ]] && ((boots == ready_on))
             ;;
@@ -451,6 +455,7 @@ def test_level4_requires_a_ready_disposable_os(tmp_path, ready_on, boots, remove
     assert "PRIVATE_REGISTRY_REPLY" not in p.stdout + p.stderr
     assert p.stdout.splitlines().count("boot") == boots
     assert p.stdout.splitlines().count("remove") == removed
+    assert p.stdout.splitlines().count("umbreld unit unavailable") == removed
 
 
 @pytest.mark.parametrize("timeout", [True, False])
@@ -465,3 +470,5 @@ def test_level4_stuck_command_has_a_limit_and_hides_args(monkeypatch, timeout):
     with pytest.raises(RuntimeError, match="timed out" if timeout else "exit code") as exc:
         level4.run_cmd(["docker", "private arg"])
     assert "private" not in str(exc.value)
+    if timeout:
+        assert exc.value.__suppress_context__ and exc.value.__cause__ is None
