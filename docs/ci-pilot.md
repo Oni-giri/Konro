@@ -82,7 +82,7 @@ python3 -I scripts/ci_compare.py github "$ACTIONS_RUN_ID" >> actions.jsonl
 # On the deployment host, from the reviewed checkout. Use the actual deployed
 # server SHA and act version. Adjust the database mount for your installation.
 docker compose exec -T web python3 -I - konro "$KONRO_RUN_ID" \
-  --db /data/act_ci.db --server "$DEPLOYED_SHA" --act "$ACT_VERSION" \
+  --server "$DEPLOYED_SHA" --act "$ACT_VERSION" \
   < scripts/ci_compare.py >> konro.jsonl
 # On the maintainer machine after bringing the sanitized records together.
 python3 -I scripts/ci_compare.py compare actions.jsonl konro.jsonl
