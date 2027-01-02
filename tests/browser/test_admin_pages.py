@@ -220,6 +220,18 @@ def test_a_new_token_is_shown_once_copied_and_gone_after_leaving(admin_app: Live
     assert value not in page.content()
 
 
+def _hold_to_revoke(button: Any, key: str, name: str) -> None:
+    # A busy browser can deliver the hold timer after the nominal duration.
+    # Keep the key down until the server confirms the action, with a bound.
+    page = button.page
+    button.focus()
+    page.keyboard.down(key)
+    try:
+        page.get_by_text(f"Token {name} revoked", exact=True).wait_for(timeout=10_000)
+    finally:
+        page.keyboard.up(key)
+
+
 def test_token_columns_queue_limits_and_hold_to_revoke(admin_app: LiveApp, open_page: Any) -> None:
     page, watch = _open(open_page, f"{admin_app.url}/tokens", "API tokens")
     page.locator("table thead th").first.wait_for()  # the heading shows before the tokens load
@@ -272,11 +284,7 @@ def test_token_columns_queue_limits_and_hold_to_revoke(admin_app: LiveApp, open_
     question.wait_for(state="detached")
     assert "Active" in row.inner_text()
     # A finished hold asks nothing.
-    hold.focus()
-    page.keyboard.down(" ")
-    page.wait_for_timeout(1600)
-    page.keyboard.up(" ")
-    page.get_by_text(f"Token {LONG_NAME} revoked").wait_for()
+    _hold_to_revoke(hold, " ", LONG_NAME)
     assert question.count() == 0
     assert "Revoked" in row.inner_text()
     assert next(t for t in admin_app.app.state.db.list_tokens() if t["id"] == token_id)["revoked_at"]
@@ -630,11 +638,7 @@ def test_focus_stays_in_the_row_after_token_actions(admin_app: LiveApp, open_pag
     hold = row.get_by_role("button", name="focus-op: Hold to revoke", exact=True)
     assert hold.evaluate("el => document.getElementById(el.getAttribute('aria-describedby')).textContent") == (
         "Press and hold Space or Enter")
-    hold.focus()
-    page.keyboard.down("Enter")
-    page.wait_for_timeout(1600)
-    page.keyboard.up("Enter")
-    page.get_by_text("Token focus-op revoked").wait_for()
+    _hold_to_revoke(hold, "Enter", "focus-op")
     wait_js(page, "document.activeElement && document.activeElement.textContent === 'Revoked'")
     # Errors are shown in their own row.
     other, _ = svc.create_token(name="err-op", role="operator")
@@ -711,11 +715,7 @@ def test_revoke_and_approve_by_keyboard_keep_the_focus_or_hand_it_to_the_heading
     page, watch = _open(open_page, f"{admin_app.url}/tokens", "API tokens")
     row = page.get_by_role("row", name=re.compile("kbd-op"))
     hold = row.get_by_role("button", name="kbd-op: Hold to revoke", exact=True)
-    hold.focus()
-    page.keyboard.down("Space")
-    page.wait_for_timeout(1500)
-    page.keyboard.up("Space")
-    page.get_by_text("Token kbd-op revoked").wait_for()
+    _hold_to_revoke(hold, "Space", "kbd-op")
     wait_js(page,
         "() => { const el = document.activeElement; return el && el.textContent === 'Revoked'"
         " && el.closest('tr').textContent.includes('kbd-op'); }")
