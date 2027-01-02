@@ -559,6 +559,7 @@ async def test_trickling_http_response_releases_all_pending_slots(vault, monkeyp
             *(resolver.resolve(ALIAS, WORKFLOW) for _ in range(4)), return_exceptions=True
         )
         assert all(isinstance(item, inf.Unavailable) for item in responses)
+        assert resolver._slots._value == 8
     mock.slow_response.clear()
     monkeypatch.setattr(inf, "_RESPONSE_TIMEOUT", 8)
     assert await resolver.resolve(ALIAS, WORKFLOW) == VALUE

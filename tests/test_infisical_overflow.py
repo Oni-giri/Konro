@@ -349,3 +349,21 @@ async def test_refused_session_is_closed_before_opening_backup(
         summary = get_run_lease_summary(conn, rid)
         assert summary.profile_id == "backup"
         assert summary.state == ("released" if lookup_failed else "settled")
+
+
+def test_cli_checks_bound_profile_only_without_printing_values(vault, monkeypatch, capsys, test_settings):
+    from act_ci import cli
+
+    mock, resolver = vault
+    key(mock, KEY1)
+    cfg = replace(test_settings, infisical=scoped(resolver, "instabox", "instabox").config,
+                  overflow=Overflow(adapter="instabox", api_key_alias="runner"))
+    monkeypatch.setattr(cli, "load_settings", lambda: cfg)
+    assert cli._check_provider(["other"]) == 2 and not mock.calls
+    assert cli._check_provider(["instabox"]) == 0
+    mock.read = 403, {"error": KEY1}
+    assert cli._check_provider(["instabox"]) == 1
+    output = capsys.readouterr()
+    assert output.out == "Provider binding readable.\n"
+    assert output.err == "No matching provider binding.\nProvider binding unavailable.\n"
+    assert KEY1 not in output.out + output.err

@@ -144,21 +144,7 @@ value or using a provider API. Run it from the deployment directory with the
 same Compose files as the server. It checks access to the configured key only.
 
 ```bash
-docker compose exec -T web python3 -I - <<'PY'
-import asyncio
-from act_ci.config import load_settings
-from act_ci.infisical import Resolver, Target, Unavailable
-
-async def check():
-    source = Resolver(load_settings().infisical)
-    try:
-        await source.resolve("runner-free", Target("overflow", profile="instabox", adapter="instabox"))
-    except Unavailable:
-        raise SystemExit("Connection check failed") from None
-    print("Binding readable")
-
-asyncio.run(check())
-PY
+docker compose exec -T web konro check-provider-key instabox
 ```
 
 Check success, revoke read access and expect failure, then restore access and

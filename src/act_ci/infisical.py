@@ -265,45 +265,55 @@ def _request(
         context=context,
     )
     conn.set_debuglevel(0)
-    timer = None
+    if token is None:
+        secret = (
+            _read(config.client_secret_file, MAX_VALUE).decode("utf-8").rstrip("\r\n")
+        )
+        _check(secret, r"[!-~]+")
+        body = json.dumps(
+            {"clientId": config.client_id, "clientSecret": secret}
+        ).encode()
     try:
         conn.connect()
-        deadline = time.monotonic() + _RESPONSE_TIMEOUT
-        timer = threading.Timer(_RESPONSE_TIMEOUT, _interrupt, (conn.sock,))
-        timer.daemon = True
-        timer.start()
-        if token is None:
-            secret = (
-                _read(config.client_secret_file, MAX_VALUE)
-                .decode("utf-8")
-                .rstrip("\r\n")
-            )
-            _check(secret, r"[!-~]+")
-            body = json.dumps(
-                {"clientId": config.client_id, "clientSecret": secret}
-            ).encode()
-            conn.request(
-                "POST", LOGIN, body=body, headers={"Content-Type": "application/json"}
-            )
-        else:
-            conn.request(
-                "GET", route, headers={"Authorization": "Bearer " + token.value}
-            )
-        with conn.getresponse() as response:
-            if response.status != 200:
-                return response.status, b""
-            if response.headers.get_content_type() != "application/json":
-                raise ValueError
-            length = response.length
-            raw = response.read(MAX_BODY + 1)
-            if time.monotonic() >= deadline:
-                raise TimeoutError
-            if len(raw) > MAX_BODY or (length is not None and len(raw) != length):
-                raise ValueError
-            return response.status, raw
+        # The HTTP parser can close its own socket on an error or Connection:
+        # close. Interrupt via a separate descriptor, kept alive until the timer
+        # exits, so it cannot race with descriptor reuse elsewhere in the server.
+        sock = conn.sock
+        with socket.fromfd(sock.fileno(), sock.family, sock.type, sock.proto) as guard:
+            deadline = time.monotonic() + _RESPONSE_TIMEOUT
+            timer = threading.Timer(_RESPONSE_TIMEOUT, _interrupt, (guard,))
+            timer.daemon = True
+            timer.start()
+            try:
+                if token is None:
+                    conn.request(
+                        "POST",
+                        LOGIN,
+                        body=body,
+                        headers={"Content-Type": "application/json"},
+                    )
+                else:
+                    conn.request(
+                        "GET", route, headers={"Authorization": "Bearer " + token.value}
+                    )
+                with conn.getresponse() as response:
+                    if response.status != 200:
+                        return response.status, b""
+                    if response.headers.get_content_type() != "application/json":
+                        raise ValueError
+                    length = response.length
+                    raw = response.read(MAX_BODY + 1)
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError
+                    if len(raw) > MAX_BODY or (
+                        length is not None and len(raw) != length
+                    ):
+                        raise ValueError
+                    return response.status, raw
+            finally:
+                timer.cancel()
+                timer.join()
     finally:
-        if timer is not None:
-            timer.cancel()
         conn.close()
 
 

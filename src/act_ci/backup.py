@@ -861,6 +861,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"Konro {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("check-provider-key", help="Check read access to a configured provider binding.")
     sub.add_parser("defaults", help="Inspect or adopt installation defaults. See konro defaults --help.")
     b = sub.add_parser(
         "backup",
