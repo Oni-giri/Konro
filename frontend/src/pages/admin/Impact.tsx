@@ -1,7 +1,7 @@
 // Impact: the period (in the address as ?days=), queue and capacity, the estimated GitHub cost
 // avoided, and the estimate's settings (rate and repositories).
 
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { ActionButton } from "../../components/ActionButton";
 import { ActionError } from "../../components/ActionError";
@@ -41,9 +41,23 @@ export function Component() {
   const impact = useImpact(days);
   const overflow = useOverflow();
   const refreshError = useRefreshError(impact);
-  const data = impact.data;
+  const toast = useToast();
+  const [saved, setSaved] = useState<ImpactPage>();
+  // A save can finish during a period change. Use its confirmed summary
+  // as the placeholder until we have the selected period's new totals.
+  const loadingPeriod = impact.isPlaceholderData || !impact.data;
+  const data = loadingPeriod ? saved ?? impact.data : impact.data;
+  // Render the updated query and settled form together before announcing
+  // success. Query observer notifications can arrive after the save returns.
+  useEffect(() => {
+    if (!saved) return;
+    toast.success("Settings saved");
+  }, [saved, toast]);
+  useEffect(() => {
+    if (saved && !loadingPeriod) setSaved(undefined);
+  }, [saved, loadingPeriod]);
   // While another period loads, the last one stays on screen; the choice shows the new one.
-  const shownDays = data && !impact.isPlaceholderData ? data.days : days;
+  const shownDays = data && !loadingPeriod ? data.days : days;
   const choices = data?.window_choices ?? PERIODS;
   return (
     <AdminPage>
@@ -69,27 +83,26 @@ export function Component() {
           </Select>
         </span>
       </AdminHeader>
+      {impact.isLoadingError && (
+        <PageError error={impact.error} onRetry={() => void impact.refetch()} retrying={impact.isFetching} />
+      )}
       {data ? (
         <>
           <RefreshNote error={refreshError} />
-          <span className={impact.isPlaceholderData ? "om-hint" : "om-sr"} role="status">
-            {impact.isPlaceholderData
+          <span className={loadingPeriod ? "om-hint" : "om-sr"} role="status">
+            {loadingPeriod && !impact.isLoadingError
               ? `Loading the last ${days} days. Still showing the last ${data.days} days.`
               : `Showing the last ${data.days} days.`}
           </span>
-          <div className="act-adm-loadable" aria-busy={impact.isPlaceholderData}>
+          <div className="act-adm-loadable" aria-busy={loadingPeriod && !impact.isLoadingError}>
             <Capacity data={data} />
             <Cost data={data} />
           </div>
           <OverflowSection overflow={overflow} />
-          <Settings data={data} days={data.days} />
+          <Settings data={data} onSaved={setSaved} />
           <Defaults />
         </>
-      ) : impact.isError ? (
-        <PageError error={impact.error} onRetry={() => void impact.refetch()} retrying={impact.isFetching} />
-      ) : (
-        <PageLoading />
-      )}
+      ) : !impact.isError && <PageLoading />}
     </AdminPage>
   );
 }
@@ -219,9 +232,8 @@ function Cost({ data }: { data: ImpactPage }) {
   );
 }
 
-function Settings({ data, days }: { data: ImpactPage; days: number }) {
-  const save = useSaveImpactSettings(days);
-  const toast = useToast();
+function Settings({ data, onSaved }: { data: ImpactPage; onSaved: (summary: ImpactPage) => void }) {
+  const save = useSaveImpactSettings(data.days);
   // Each field shows the server's value until edited, and a save sends only what was edited, so
   // it never undoes a change made elsewhere. What's typed stays if saving fails.
   const rate = useDraft(data.cost.rate_per_minute === null ? "" : formatRate(data.cost.rate_per_minute));
@@ -236,10 +248,10 @@ function Settings({ data, days }: { data: ImpactPage; days: number }) {
         ...(chosen.dirty ? { repo_ids: chosen.chosen([...ids].sort((a, b) => a - b)) } : {}),
       },
       {
-        onSuccess: () => {
+        onSuccess: (summary) => {
           rate.settle(sent[0]);
           chosen.settle(sent[1]);
-          toast.success("Settings saved");
+          onSaved(summary);
         },
       },
     );
