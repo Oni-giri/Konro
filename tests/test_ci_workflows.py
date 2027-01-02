@@ -96,6 +96,9 @@ def test_manual_dispatch_needs_only_read_access_and_never_uses_automatic_workflo
     assert browser["env"]["KONRO_REQUIRE_BROWSER_TESTS"] == "1"
     assert "--browser-name ${{ matrix.browser }}" in browser["run"]
     for doc in (regular, manual):
+        assert doc["jobs"]["level1-tests"]["timeout-minutes"] == "20"
+        assert doc["jobs"]["frontend"]["timeout-minutes"] == "15"
+        assert doc["jobs"]["browser"]["timeout-minutes"] == "25"
         install, run = doc["jobs"]["level1-tests"]["steps"][-2:]
         assert "pytest-xdist==" in install["run"]
         assert 'pytest -m "not docker"' in run["run"]
@@ -106,6 +109,7 @@ def test_manual_dispatch_needs_only_read_access_and_never_uses_automatic_workflo
         pinned = re.search(r'"pytest-xdist==[0-9.]+"', install["run"])
         assert pinned and pinned[0] in packages
         assert 'pytest -m browser -v -n 2 --dist loadfile --max-worker-restart 0 ' in browser[-1]["run"]
+    assert workflow("frontend.yml")["jobs"]["browser"]["timeout-minutes"] == "15"
     assert "-n " not in workflow("frontend.yml")["jobs"]["browser"]["steps"][-1]["run"]
 
 

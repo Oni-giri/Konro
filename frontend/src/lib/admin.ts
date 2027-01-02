@@ -94,7 +94,16 @@ export function useSaveTokenQueue(tokenId: number) {
         apiPath("/admin/api/tokens/{token_id}/queue", { token_id: String(tokenId) }),
         { method: "PUT", body },
       ),
-    (token, _v, client) => putToken(client, token),
+    (token, _v, client) => {
+      // A list read started before this save can finish afterwards. Replace
+      // that read so it can't undo the acknowledged limits in the cache.
+      const list = { queryKey: tokensQuery.queryKey, exact: true };
+      const status = client.getQueryState(list.queryKey)?.fetchStatus;
+      const reading = status === "fetching" || status === "paused";
+      if (reading) void client.cancelQueries(list);
+      putToken(client, token);
+      if (reading) void client.invalidateQueries(list);
+    },
   );
 }
 

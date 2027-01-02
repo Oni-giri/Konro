@@ -200,7 +200,9 @@ async def test_readonly_grouped_run_evidence_and_unmatched_repeats(tmp_path, mon
     assert MARKER not in json.dumps([a, k])
     assert k["rentals"] == k["rental_usd"] == 0
     assert k["jobs"][ci.PYTHON]["timeout_seconds"] == 1200
-    assert k["jobs"]["webkit"]["timeout_seconds"] == 900
+    assert k["jobs"][ci.FRONTEND]["timeout_seconds"] == 900
+    for browser in ci.BROWSERS:
+        assert k["jobs"][browser]["timeout_seconds"] == 1500
     assert not ci.differences(a, k), k
     assert "Distinct clean PRs 1" in ci.summary([k, a])
     assert "Distinct clean PRs 0" in ci.summary([k, k, a])

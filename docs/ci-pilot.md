@@ -36,10 +36,13 @@ large hosts. This uses more memory than serial execution. The number of
 Konro slots, browser jobs and release checks stays the same. The reusable
 release workflow continues to run each browser suite serially.
 
-The pilot gives Python 20 minutes for setup and execution. The initial serial
-run took over 23 minutes on the pilot machine. Browser jobs retain their
-15-minute limit. Check both the per-job limits and the separate Konro
-whole-run timeout on the deployment before treating timing as comparable.
+Tests and Recovery tests allow 20 minutes for Python, 15 for the frontend build
+and 25 for each browser, including setup. The original serial run took over
+23 minutes for Python and nearly 26 for WebKit on the pilot host. The viewport
+sweep alone resizes each page over 100 times. Keep all widths in that check.
+The reusable release workflow retains its 15-minute browser limit.
+Check the separate Konro whole-run timeout as well. On one slot the five
+jobs can take up to 110 minutes in total, plus planning and cleanup.
 
 To reproduce locally with the development dependencies installed, run
 `python -m pip install pytest-xdist==3.9.0` and

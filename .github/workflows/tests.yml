@@ -154,7 +154,7 @@ jobs:
     name: "Frontend / Frontend: browser tests (${{ matrix.browser }})"
     needs: frontend
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

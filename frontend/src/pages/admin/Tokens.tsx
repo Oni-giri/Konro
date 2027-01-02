@@ -1,7 +1,7 @@
 // API tokens: create operator and viewer tokens (the new token is shown once, in this page's
 // state only), edit per-token queue limits, and hold to revoke.
 
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { useNavigation } from "react-router";
 import { ActionButton, focusIfLost } from "../../components/ActionButton";
@@ -361,8 +361,14 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
   const active = !token.revoked_at;
   // Each field shows the server's value until edited (a refresh updates the others), and a save
   // sends only the edited ones. A failed save keeps what's typed.
-  const maxRuns = useDraft(String(token.max_active_runs ?? ""));
-  const priority = useDraft(String(token.queue_priority));
+  // A save updates the cache immediately, but the list may render its new data
+  // a tick later. Clear the submitted edits against the confirmed values so
+  // the old limits never reappear after the success message.
+  const [confirmed, setConfirmed] = useState<Pick<AdminToken, "max_active_runs" | "queue_priority"> | null>(null);
+  useLayoutEffect(() => setConfirmed(null), [token]);
+  const limitsShown = confirmed ?? token;
+  const maxRuns = useDraft(String(limitsShown.max_active_runs ?? ""));
+  const priority = useDraft(String(limitsShown.queue_priority));
   const [problems, setProblems] = useState<FieldProblems<"maxRuns" | "priority">>({});
   const saveLimits = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -396,7 +402,8 @@ function TokenRow({ token, limits }: { token: AdminToken; limits: AdminTokens["l
       ...(priority.dirty ? { queue_priority: wholeOrBlank(priority.value) ?? 0 } : {}),
     };
     void save.run(body, {
-      onSuccess: () => {
+      onSuccess: ({ max_active_runs, queue_priority }) => {
+        setConfirmed({ max_active_runs, queue_priority });
         maxRuns.settle(sent[0]);
         priority.settle(sent[1]);
         toast.success(`Queue settings saved for ${token.name}`);
