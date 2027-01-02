@@ -358,24 +358,11 @@ jobs:
           docker buildx imagetools inspect "docker:27.2.0-dind@sha256:d1d6d5265119696d8fa9b883f813953c560c5d87ea128a57681239b576f62997"
           echo "image_ref=${TARGET_IMAGE}" >> "${GITHUB_OUTPUT}"
       - name: Run containerized umbrelOS 2.0.2 fresh-install & update lifecycle checks
+        timeout-minutes: 18
         run: |
-          set -eux
-          docker pull ghcr.io/getumbrel/umbrelos:2.0.2
-          docker run -d --name umbrelos-test \
-            --privileged \
-            --network host \
-            --cgroupns=host \
-            -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-            -v umbrelos-test:/data \
-            ghcr.io/getumbrel/umbrelos:2.0.2 /sbin/init
-          for i in $(seq 1 60); do
-            if docker exec umbrelos-test umbreld client appStore.registry.query >/dev/null 2>&1; then
-              echo "umbreld tRPC ready at iteration ${i}"
-              break
-            fi
-            sleep 2
-          done
-          python3 konro-repo/scripts/level4_umbrelos_verify.py \
+          set -eu
+          bash konro-repo/scripts/level4_boot.sh
+          python3 -u konro-repo/scripts/level4_umbrelos_verify.py \
             --store-dir store \
             --expected-image "${{ steps.target.outputs.image_ref }}" \
             --expected-version "${{ needs.release-guard.outputs.version }}" \
