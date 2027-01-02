@@ -13,16 +13,19 @@ def env_setting(name: str, default: None = None) -> str | None: ...
 
 
 def env_setting(name: str, default: str | None = None) -> str | None:
-    # Compose still supplies ACT_CI_X with a fallback for older images. Its
-    # separate input preserves omission, including a deliberate value of zero.
-    legacy = "ACT_CI_"
-    if name in PROTECTED and "ACT_CI_INPUT_" + name in os.environ and deployment_profile() != "standalone":
-        legacy = "ACT_CI_INPUT_"
-    for prefix in ("KONRO_", legacy):
-        value = os.environ.get(prefix + name)
-        if value is not None and value.strip():
-            return value
-    return default
+    canonical = os.environ.get("KONRO_" + name, "")
+    if canonical.strip():
+        return canonical
+    alias = os.environ.get("ACT_CI_" + name, "")
+    original = os.environ.get("ACT_CI_INPUT_" + name)
+    if name in PROTECTED and original is not None and deployment_profile() != "standalone":
+        # Later Compose files can replace a service variable after interpolation.
+        # Compare with the original render, even when the canonical key was
+        # subsequently cleared. On 0.5.0 templates keep the original input rule.
+        rendered = os.environ.get("ACT_CI_TEMPLATE_" + name)
+        if rendered is None or alias == rendered:
+            alias = original
+    return alias if alias.strip() else default
 
 
 # These values have release defaults which are recorded independently of
