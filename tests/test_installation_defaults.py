@@ -51,7 +51,7 @@ def previous_database():
     db = Database(path)
     with db.connection(write=True) as conn:
         conn.execute("DROP TABLE installation_defaults")
-        conn.execute("DELETE FROM schema_migrations WHERE version=26")
+        conn.execute("DELETE FROM schema_migrations WHERE version>25")
         assert conn.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == 25
     return path
 

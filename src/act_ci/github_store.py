@@ -24,6 +24,8 @@ REPO_SETTINGS_DEFAULTS: dict[str, Any] = {
     "statuses_since": None,
     "push_auto_run": 0,
     "push_branches": "",
+    "pr_workflow": "",
+    "push_workflow": "",
     "post_job_statuses": 0,
     "job_statuses_since": None,
 }
@@ -87,6 +89,8 @@ def set_repo_settings(
     post_statuses: bool | None = None,
     push_auto_run: bool | None = None,
     push_branches: str | None = None,
+    pr_workflow: str | None = None,
+    push_workflow: str | None = None,
     post_job_statuses: bool | None = None,
 ) -> dict[str, Any]:
     """Merge a partial save inside the same transaction that sets each opt-in time."""
@@ -103,6 +107,10 @@ def set_repo_settings(
             push_auto_run = bool(old["push_auto_run"])
         if push_branches is None:
             push_branches = old["push_branches"]
+        if pr_workflow is None:
+            pr_workflow = old["pr_workflow"]
+        if push_workflow is None:
+            push_workflow = old["push_workflow"]
         if post_job_statuses is None:
             post_job_statuses = bool(old["post_job_statuses"])
         # Turning auto-runs on (again) records the PRs already open without running them.
@@ -114,8 +122,9 @@ def set_repo_settings(
             """
             INSERT INTO github_repo_settings
                 (repo_id, pr_auto_run, pr_baseline_done, post_statuses, statuses_since, updated_at,
-                 push_auto_run, push_branches, post_job_statuses, job_statuses_since)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 push_auto_run, push_branches, pr_workflow, push_workflow,
+                 post_job_statuses, job_statuses_since)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repo_id) DO UPDATE SET
                 pr_auto_run = excluded.pr_auto_run,
                 pr_baseline_done = excluded.pr_baseline_done,
@@ -123,6 +132,8 @@ def set_repo_settings(
                 statuses_since = excluded.statuses_since,
                 push_auto_run = excluded.push_auto_run,
                 push_branches = excluded.push_branches,
+                pr_workflow = excluded.pr_workflow,
+                push_workflow = excluded.push_workflow,
                 post_job_statuses = excluded.post_job_statuses,
                 job_statuses_since = excluded.job_statuses_since,
                 updated_at = excluded.updated_at
@@ -136,6 +147,8 @@ def set_repo_settings(
                 now,
                 int(push_auto_run),
                 push_branches,
+                pr_workflow,
+                push_workflow,
                 int(post_job_statuses),
                 job_statuses_since,
             ),
@@ -147,7 +160,7 @@ def list_auto_run_repos(db: Database) -> list[dict[str, Any]]:
     with db.connection() as conn:
         rows = conn.execute(
             """
-            SELECT r.*, s.pr_baseline_done AS pr_baseline_done
+            SELECT r.*, s.pr_baseline_done AS pr_baseline_done, s.pr_workflow
             FROM repos r
             JOIN github_repo_settings s ON s.repo_id = r.id
             WHERE s.pr_auto_run = 1
@@ -158,7 +171,7 @@ def list_auto_run_repos(db: Database) -> list[dict[str, Any]]:
 
 
 _PUSH_REPOS = """
-    SELECT r.id, r.name, r.git_url, r.default_branch, r.cancel_outdated_branches, s.push_branches
+    SELECT r.id, r.name, r.git_url, r.default_branch, r.cancel_outdated_branches, s.push_branches, s.push_workflow
     FROM repos r JOIN github_repo_settings s ON s.repo_id = r.id
     JOIN github_settings g ON g.id = 1
     WHERE s.push_auto_run = 1 AND g.webhook_enabled = 1 AND g.encrypted_webhook_secret != ''
@@ -174,6 +187,32 @@ def push_settings_unchanged(conn: sqlite3.Connection, repo: dict[str, Any]) -> b
     """Recheck the opt-in, repository identity and branch rules inside the queue transaction."""
     row = conn.execute(_PUSH_REPOS + " AND r.id = ?", (repo["id"],)).fetchone()
     return row is not None and dict(row) == repo
+
+
+def claim_pr_workflow(
+    conn: sqlite3.Connection, repo: dict[str, Any], selection: str, *, approved: bool
+) -> bool:
+    row = conn.execute(
+        """SELECT r.git_url, r.name, s.pr_auto_run, COALESCE(s.pr_workflow, '') AS pr_workflow
+           FROM repos r LEFT JOIN github_repo_settings s ON s.repo_id = r.id WHERE r.id = ?""",
+        (repo["id"],),
+    ).fetchone()
+    return bool(
+        row and row["git_url"] == repo["git_url"] and row["name"] == repo["name"]
+        and row["pr_workflow"] == selection
+        # Auto-run listings always include pr_workflow. Older callers that
+        # queue an explicit commit directly need no GitHub settings row.
+        and (approved or "pr_workflow" not in repo or row["pr_auto_run"])
+    )
+
+
+def audit_workflow(conn: sqlite3.Connection, run: dict[str, Any], actor: str) -> None:
+    if run.get("workflow_path"):
+        conn.execute(
+            """INSERT INTO audit_logs(created_at,source,token_name,role,action,repo_name,run_id,result)
+               VALUES(?, 'api', ?, 'operator', 'github.workflow', ?, ?, ?)""",
+            (utc_now_iso(), actor, run["repo_name"], run["id"], run["workflow_path"]),
+        )
 
 
 def mark_baseline_done(db: Database, repo_id: int) -> None:

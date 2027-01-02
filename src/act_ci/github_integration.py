@@ -35,6 +35,7 @@ from act_ci.github import (
     valid_full_name,
     verify_webhook_signature,
 )
+from act_ci.github_workflows import clean_selection
 from act_ci.models import Principal, TriggerRunRequest, ValidationApiError
 from act_ci.queue_policy import outdated_branch_name
 from act_ci.rerun_failed import NOT_JOBS
@@ -305,12 +306,17 @@ class GitHubIntegration:
         post_statuses: bool | None = None,
         push_auto_run: bool | None = None,
         push_branches: str | None = None,
+        pr_workflow: str | None = None,
+        push_workflow: str | None = None,
         post_job_statuses: bool | None = None,
     ) -> dict[str, Any]:
         repo = self.db.get_repo_by_id(repo_id)
         if repo is None:
             raise ValidationApiError("Repository not found")
+        pr_workflow = clean_selection(pr_workflow)
+        push_workflow = clean_selection(push_workflow)
         enabling = pr_auto_run or post_statuses or push_auto_run or post_job_statuses
+        enabling = enabling or bool(pr_workflow or push_workflow)
         if enabling and parse_github_repo(repo["git_url"]) is None:
             raise ValidationApiError(
                 f"'{repo['name']}' isn't a github.com repository, so GitHub features can't be used"
@@ -322,6 +328,8 @@ class GitHubIntegration:
             post_statuses=post_statuses,
             push_auto_run=push_auto_run,
             push_branches=clean_branch_list(push_branches) if push_branches is not None else None,
+            pr_workflow=pr_workflow,
+            push_workflow=push_workflow,
             post_job_statuses=post_job_statuses,
         )
 
@@ -441,8 +449,19 @@ class GitHubIntegration:
         """Queue a run of exactly ``head_sha``, replacing older runs of the same PR."""
         if not SHA_RE.match(head_sha):
             raise ValidationApiError("Invalid commit SHA")
+        selection = repo.get("pr_workflow")
+        if selection is None:
+            selection = store.get_repo_settings(self.db, int(repo["id"]))["pr_workflow"]
+        workflow = clean_selection(selection) or None
+
+        def claim_selected(conn: sqlite3.Connection, run: dict[str, Any]) -> None:
+            if not store.claim_pr_workflow(conn, repo, selection, approved=untrusted):
+                raise ValidationApiError("Pull request settings changed during delivery. Try again.")
+            in_transaction(conn, run)
+            store.audit_workflow(conn, run, triggered_by)
+
         ram_mb, ram_src, cpus, cpu_src = self.service._resolve_run_limits(
-            repo_row=repo, workflow_path=None, req_ram_mb=None, req_cpus=None
+            repo_row=repo, workflow_path=workflow, req_ram_mb=None, req_cpus=None
         )
         allow_dind = (not untrusted) and bool(
             self.settings.allow_dind_jobs and repo.get("allow_dind")
@@ -451,7 +470,7 @@ class GitHubIntegration:
             repo_id=int(repo["id"]),
             repo_name=repo["name"],
             requested_ref=head_sha,
-            workflow_path=None,
+            workflow_path=workflow,
             event_name=PR_EVENT_NAME,
             is_private=False,
             has_overlay=False,
@@ -469,7 +488,7 @@ class GitHubIntegration:
             ram_limit_source=ram_src,
             cpu_limit_source=cpu_src,
             allow_dind=allow_dind,
-            in_transaction=in_transaction,
+            in_transaction=claim_selected,
         )
         svc = self.service
         for old in replaced:
@@ -651,6 +670,7 @@ class GitHubIntegration:
             # its run, so a crash or a concurrent redelivery can't enqueue a second copy.
             if run["repo_id"] != repo["id"] or not store.push_settings_unchanged(conn, repo):
                 raise ValidationApiError("Push settings changed during delivery")
+            store.audit_workflow(conn, run, "github-push (webhook)")
             if not store.record_delivery(self.db, f"{delivery}:{repo['id']}", connection=conn):
                 raise _AlreadyHandled()
 
@@ -658,7 +678,7 @@ class GitHubIntegration:
             Principal(role="operator", token_id=None, token_name="github-push (webhook)", source="api"),
             TriggerRunRequest(
                 repo=repo["name"], event="push", ref=sha, group=default_branch_group(f"branch:{branch}"),
-                cancel_outdated=cancel, reuse=False,
+                workflow=clean_selection(repo["push_workflow"]) or None, cancel_outdated=cancel, reuse=False,
             ),
             push_branch=branch,
             push_default_branch=default,

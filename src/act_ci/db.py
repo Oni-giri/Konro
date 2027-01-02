@@ -327,6 +327,8 @@ CREATE TABLE IF NOT EXISTS github_repo_settings (
     updated_at TEXT NOT NULL,
     push_auto_run INTEGER NOT NULL DEFAULT 0 CHECK (push_auto_run IN (0, 1)),
     push_branches TEXT NOT NULL DEFAULT '',
+    pr_workflow TEXT NOT NULL DEFAULT '',
+    push_workflow TEXT NOT NULL DEFAULT '',
     post_job_statuses INTEGER NOT NULL DEFAULT 0 CHECK (post_job_statuses IN (0, 1)),
     job_statuses_since TEXT
 );
@@ -1099,6 +1101,17 @@ class Database:
                         conn.execute("INSERT INTO schema_migrations VALUES (24, ?)", (now,))
                 overflow_budget.migrate_overflow_budgets(conn, now)
                 conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES (26, ?)", (now,))
+                if not conn.execute("SELECT 1 FROM schema_migrations WHERE version=27").fetchone():
+                    with conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        columns = {r[1] for r in conn.execute("PRAGMA table_info(github_repo_settings)")}
+                        for name in ("pr_workflow", "push_workflow"):
+                            if name not in columns:
+                                conn.execute(
+                                    f"ALTER TABLE github_repo_settings ADD COLUMN {name} "
+                                    "TEXT NOT NULL DEFAULT ''"
+                                )
+                        conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES (27, ?)", (now,))
             finally:
                 conn.close()
 

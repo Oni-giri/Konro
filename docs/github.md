@@ -12,6 +12,34 @@ Only `github.com` repositories are supported.
 
 ---
 
+## Choose one entry workflow per trigger
+
+On **GitHub → Repositories**, enter an exact **PR workflow** and **Push workflow** independently.
+For Konro itself, use `.github/workflows/tests.yml` for both. The tests can call local reusable
+workflows such as `.github/workflows/frontend.yml`. Manual runs keep their own selection.
+
+**A blank field runs all workflows matching the event name.** Existing installations start in
+this mode. The runner may select tag-only release workflows for a branch push, including jobs
+that share IDs with tests. Choose a file explicitly before enabling automatic runs on such a
+repository. Keep release credentials away from test workflows.
+
+Use one case-sensitive `.yml` or `.yaml` file under `.github/workflows/`, including subdirectories.
+No globs, absolute paths, traversal or symlinks. At checkout Konro verifies the selected file,
+the trigger and branch, and local reusable workflows. Missing or incompatible files fail the
+run. The selector supports literal branch names and `*` or `**` filters. A PR uses the target
+branch and a `synchronize` event. Use a dedicated test entry without path filters or conflicting
+`.actrc` flags. Existing branch restrictions, fork approval and access rules still apply.
+
+The selection is saved when queued, including when approving a fork. The run details, API and
+activity log identify the file. Reruns keep that choice even after a setting changes. In the
+admin API, set `pr_workflow` or `push_workflow` to an empty string to clear it. An omitted or
+null field keeps the previous value.
+
+**Before changing branch protection**, watch the new status on a PR. Choosing `tests.yml`
+changes the whole-run status from `act-ci/pr/all` to `act-ci/pr/tests.yml` for pull requests
+and from `act-ci/all` to `act-ci/tests.yml` for pushes. Choose distinct basenames for workflows
+that need separate statuses.
+
 ## Run pushes
 
 1. Set up a [signed webhook](#webhooks-optional) for **Pushes**. Pushes need no polling token.

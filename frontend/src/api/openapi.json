@@ -3204,6 +3204,14 @@
             "type": "string",
             "title": "Push Branches"
           },
+          "pr_workflow": {
+            "type": "string",
+            "title": "Pr Workflow"
+          },
+          "push_workflow": {
+            "type": "string",
+            "title": "Push Workflow"
+          },
           "post_job_statuses": {
             "type": "boolean",
             "title": "Post Job Statuses"
@@ -3218,6 +3226,8 @@
           "post_statuses",
           "push_auto_run",
           "push_branches",
+          "pr_workflow",
+          "push_workflow",
           "post_job_statuses"
         ],
         "title": "AdminGitHubRepo"
@@ -3269,6 +3279,30 @@
             ],
             "title": "Push Branches",
             "description": "Exact branch names separated by commas. Blank selects the default branch."
+          },
+          "pr_workflow": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr Workflow"
+          },
+          "push_workflow": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Workflow"
           },
           "post_job_statuses": {
             "anyOf": [

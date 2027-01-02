@@ -56,6 +56,7 @@ from act_ci.db import Database, utc_now_iso
 from act_ci.failure_alerts import secret_values as alert_secret_values
 from act_ci.github import full_name, parse_github_repo
 from act_ci.github_integration import build_pr_event, github_secret_values
+from act_ci.github_workflows import SelectionRefused, selected_documents
 from act_ci.dep_cache import MIB, CacheAccess, DependencyCache, RunCache, cache_access
 from act_ci.image_cleanup import (
     IMAGE_INSPECT_FORMAT,
@@ -1629,6 +1630,18 @@ class RunnerWorker:
             if self._is_cancelled(run_id, slot_state):
                 raise _RunCancelled()
 
+            # Automatic runs must never widen a missing or invalid selection to
+            # act's event-wide discovery. Check on the exact checkout, before
+            # Docker access, image builds or transferring to an overflow host.
+            if run_row.get("workflow_path") and (pr_commit or run_row.get("push_branch")):
+                await asyncio.to_thread(
+                    selected_documents,
+                    workspace_dir,
+                    run_row["workflow_path"],
+                    "pull_request" if pr_commit else "push",
+                    (pr_commit.get("base_ref") or "") if pr_commit else run_row["push_branch"],
+                )
+
             # Step 2: Apply overlay and/or replacement workflow
             workflow_arg = self._apply_overlay_and_workflow(
                 run_row=run_row,
@@ -1885,6 +1898,18 @@ class RunnerWorker:
                 step_name="Run timed out",
                 status="cancelled",
                 text=f"Run killed after exceeding timeout ({timeout_seconds}s).\n",
+            )
+        except SelectionRefused as exc:
+            final_status = "failed"
+            final_exit_code = 1
+            final_error = masker.mask(f"Check the selected GitHub workflow: {exc}")
+            self._append_system_step(
+                run_id,
+                step_id="workflow-check",
+                step_name="Workflow check",
+                status="failed",
+                exit_code=1,
+                text=final_error + "\n",
             )
         except _WorkflowRefused as exc:
             final_status = "failed"
