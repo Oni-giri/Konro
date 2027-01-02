@@ -607,10 +607,21 @@ def test_limits_group_preview_and_opt_in(repo_app: LiveApp, open_page: Any) -> N
     page, _ = open_page(f"{repo_app.url}/repos/{pier}/limits", viewport=PHONE, wait="Limits · pier")
     card = page.get_by_role("region", name="Parallel test groups")
     card.get_by_text("Preview a workflow").click()
-    card.get_by_label("Workflow YAML").fill(WORKFLOW)
-    card.get_by_role("button", name="Preview groups").click()
-    card.get_by_text("tests · group = browser · 3 of 4").wait_for()
+    card.get_by_label("Workflow YAML").fill(WORKFLOW.replace("[push, pull_request]", "{push: {branches: [main]}}"))
+    card.get_by_label("Branch or PR base").fill(" main ")
+    show = card.get_by_role("button", name="Preview groups")
+    show.click()
+    result = card.get_by_text("tests · group = browser · 3 of 4")
+    result.wait_for()
     _no_sideways_scroll(page)
+    # Retry the same preview. A broken response must clear the old successful plan.
+    page.route("**/groups/preview", lambda route: route.fulfill(status=200, content_type="application/json", body="{"), times=1)
+    show.click()
+    card.get_by_role("alert").wait_for()
+    assert result.count() == 0
+    show.click()
+    result.wait_for()
+    assert card.get_by_role("alert").count() == 0
     card.get_by_label("Group workflow").fill(PATH)
     assert card.get_by_label("Rental starts per run").input_value() == "0"
     from tests.test_group_graph import WORKFLOW as GRAPH

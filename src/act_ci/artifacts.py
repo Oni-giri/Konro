@@ -278,12 +278,12 @@ class ArtifactStore:
             ).fetchone()
             if row is None:
                 row = conn.execute(
-                    """SELECT ? AS run_id,SUM(total_bytes) AS total_bytes,SUM(file_count) AS file_count,
-                              MAX(truncated) AS truncated, MIN(kept_at) AS kept_at,
-                              COALESCE(GROUP_CONCAT(NULLIF(note,''),' '),'') AS note
-                       FROM run_artifact_sets WHERE run_id IN
-                       (SELECT execution_id FROM group_attempts WHERE parent_id=?)
-                       HAVING COUNT(*) > 0""", (run_id, run_id)
+                    """SELECT a.parent_id AS run_id,SUM(s.total_bytes) AS total_bytes,
+                              SUM(s.file_count) AS file_count, MAX(s.truncated) AS truncated,
+                              MIN(s.kept_at) AS kept_at,
+                              COALESCE(GROUP_CONCAT(NULLIF(s.note,''),' '),'') AS note
+                       FROM group_attempts a JOIN run_artifact_sets s ON s.run_id=a.execution_id
+                       WHERE a.parent_id=? GROUP BY a.parent_id""", (run_id,)
                 ).fetchone()
         if row is None:
             return None
