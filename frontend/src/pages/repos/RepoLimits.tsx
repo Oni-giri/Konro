@@ -24,7 +24,7 @@ import {
   type RepoLimits,
 } from "../../lib/repos";
 import { toast } from "../../lib/toasts";
-import { Mark } from "../../omakase";
+import { Mark, Select, Textarea } from "../../omakase";
 import "./repos.css";
 
 export function Component() {
@@ -477,16 +477,16 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
             <fieldset className="act-rp-stack" disabled={preview.pending}>
               <label className="act-rp-stack">
                 <span className="om-label">Workflow YAML</span>
-                <textarea className="om-fld om-mono" required rows={7} maxLength={524288} value={source}
+                <Textarea className="om-mono" required rows={7} maxLength={524288} value={source}
                   spellCheck={false} onChange={(e) => setSource(e.target.value)} />
               </label>
               <div className="act-rp-grid">
                 <label className="act-rp-stack">
                   <span className="om-label">Event</span>
-                  <select className="om-fld" value={event} onChange={(e) => setEvent(e.target.value)}>
+                  <Select value={event} onChange={(e) => setEvent(e.target.value)}>
                     <option value="push">Push</option><option value="pull_request">Pull request</option>
                     <option value="workflow_dispatch">Manual dispatch</option>
-                  </select>
+                  </Select>
                 </label>
                 <label className="act-rp-stack">
                   <span className="om-label">Branch or PR base</span>

@@ -1802,6 +1802,7 @@ class Database:
                     SELECT * FROM runs
                     WHERE repo_id = ?
                       AND run_group = ?
+                      AND plan_run_id IS NULL
                       AND id != ?
                       AND status IN ('queued', 'running')
                     ORDER BY created_at ASC, rowid ASC
@@ -2297,6 +2298,24 @@ class Database:
                    AND EXISTS (SELECT 1 FROM overflow_leases WHERE run_id=? AND requested IS NULL)""",
                 (run_id, run_id),
             )
+            # Discard only this group's setup logs. Siblings may be writing
+            # to the same parent while a remote claim falls back locally.
+            if run_id.startswith("kg_"):
+                group = conn.execute(
+                    "SELECT parent_id,position,attempt FROM group_attempts WHERE execution_id=?", (run_id,)
+                ).fetchone()
+                if group:
+                    target = (group["parent_id"], f"g{group['position']}_a{group['attempt']}__*")
+                    removed = conn.execute(
+                        """SELECT COALESCE(SUM(length(CAST(c.text AS BLOB))),0)
+                           FROM run_steps s JOIN run_step_log_chunks c ON c.step_row_id=s.id
+                           WHERE s.run_id=? AND s.job_id GLOB ?""", target
+                    ).fetchone()[0]
+                    conn.execute(
+                        "UPDATE run_log_sizes SET log_bytes=MAX(0,log_bytes-?) WHERE run_id=?",
+                        (removed, group["parent_id"]),
+                    )
+                    conn.execute("DELETE FROM run_steps WHERE run_id=? AND job_id GLOB ?", target)
             # No job started. Avoid showing two checkout commits or stale step states.
             conn.execute("DELETE FROM run_steps WHERE run_id = ?", (run_id,))
             conn.execute("DELETE FROM run_log_sizes WHERE run_id = ?", (run_id,))

@@ -139,7 +139,10 @@ def freeze(
             attempt = retry["attempt"]
             if (
                 retry["digest"] != plan.digest or len(set(groups)) != len(groups)
-                or any(plan.groups.count(g) != 1 or g.job != run["job_filter"] for g in groups)
+                or any(
+                    plan.groups.count(g) != 1 or (run["job_filter"] and g.job != run["job_filter"])
+                    for g in groups
+                )
             ):
                 raise WorkflowRefused("The original test groups are unavailable. Retry the full workflow.")
         if not 1 <= len(groups) <= MAX_GROUPS:
@@ -373,15 +376,13 @@ def job_states(db: Database, run_id: str) -> dict[str, str]:
 def copy_retry(
     conn: sqlite3.Connection, original: str, new_id: str, job: str | None, *, failed_only: bool,
 ) -> None:
-    """An explicit partial retry retains its frozen rows, even on a retry of the retry."""
-    if not job:
-        return
+    """A repeat retains its original branch and groups, even on a retry of a partial."""
     rows = conn.execute(
         """SELECT a.group_json, a.attempt, p.digest, r.status
            FROM group_attempts a JOIN runs r ON r.id=a.execution_id
            JOIN group_plans p ON p.run_id=a.parent_id
-           WHERE a.parent_id=? AND a.job=? ORDER BY a.position""",
-        (original, job),
+           WHERE a.parent_id=? AND (? IS NULL OR a.job=?) ORDER BY a.position""",
+        (original, job, job),
     ).fetchall()
     if rows:
         groups = [json.loads(row["group_json"]) for row in rows if not failed_only or row["status"] != "passed"]

@@ -56,6 +56,7 @@ def setup(tmp_path, monkeypatch, *, slots=2, parallel=4, rentals=0, overflow=Non
         tmp_path, FakeGitHub(), docker_hosts=tuple(f"unix:///tmp/fake-{i}.sock" for i in range(slots)),
         ram_budget_mb=slots * 1024, cpu_budget=float(slots), default_run_ram_mb=1024, default_run_cpus=1.0,
         check_live_host_ram=False, act_binary=str(scripted_act(tmp_path)), overflow=overflow,
+        artifacts_max_mb=50, artifacts_run_max_mb=10, artifacts_days=7,
     )
     state = app.state
     repo = state.service.create_repo_admin(name="app", git_url="https://github.com/example/app.git")
@@ -297,6 +298,9 @@ async def test_manual_branch_eligibility_survives_pinned_checkout_and_partial_re
     await plan(state, retry.id)
     await state.worker.execute_claimed_run(claim(state))
     assert state.db.get_run(retry.id)["status"] == "passed"
+    full = state.service.run_again(ADMIN, parent)
+    await plan(state, full.id)
+    assert len(state.service.get_run_status(ADMIN, full.id).groups) == 4
 
 
 async def test_cancellation_race_at_publication_is_not_a_failure(tmp_path, monkeypatch):
@@ -327,3 +331,111 @@ async def test_invalid_claimed_plan_fails_cleanly_and_finalizes_its_own_steps(tm
     step, = [s for s in db.list_run_steps(parent) if s["step_id"] == "1"]
     assert step["status"] == "failed" and step["finished_at"]
     assert not db.get_run_resources(row["id"])["reservation_active"]
+
+
+async def test_repeat_partial_replays_both_rows_even_if_one_passed(tmp_path, monkeypatch):
+    state, parent, _ = setup(tmp_path, monkeypatch)
+    (tmp_path / "release").touch()
+    for name in ("api", "cli"):
+        (tmp_path / f"{name}.fail").touch()
+    await plan(state, parent)
+    while row := claim(state):
+        await state.worker.execute_claimed_run(row)
+    (tmp_path / "api.fail").unlink()
+    retry, = state.service.rerun_failed_jobs(ADMIN, parent).runs
+    await plan(state, retry.id)
+    while row := claim(state):
+        await state.worker.execute_claimed_run(row)
+    assert [g.status for g in state.service.get_run_status(ADMIN, retry.id).groups] == ["passed", "failed"]
+    repeated = state.service.run_again(ADMIN, retry.id)
+    await plan(state, repeated.id)
+    assert [g.value for g in state.service.get_run_status(ADMIN, repeated.id).groups] == ["api", "cli"]
+
+
+async def test_group_artifacts_are_listed_by_parent_and_deleted_with_repo(tmp_path, monkeypatch):
+    from tests.test_artifacts import _write
+
+    state, parent, _ = setup(tmp_path, monkeypatch, slots=1)
+    db, svc = state.db, state.service
+    (tmp_path / "release").touch()
+    await plan(state, parent)
+    store = svc.artifact_store()
+    folder = tmp_path / "fixture"
+    number = 0
+    while row := claim(state):
+        number += 1
+        _write(folder / "1" / "report" / "result.txt", str(number).encode())
+        assert store.collect(row["id"], folder).files == 1
+        await state.worker.execute_claimed_run(row)
+    listing = svc.list_run_artifacts(ADMIN, parent)
+    assert len(listing.files) == 4 and listing.total_bytes == 4
+    assert len({f.artifact for f in listing.files}) == 4
+    assert all(f"/runs/{parent}/" in f.download_url for f in listing.files)
+    assert store.files_fingerprint(parent)[:2] == (4, 4)
+    for i, file in enumerate(listing.files, 1):
+        kept, handle = svc.open_run_artifact(ADMIN, parent, file.id)
+        with handle:
+            assert handle.read() == str(i).encode()
+        assert store.get_file("unrelated", file.id) is None
+        assert kept.run_id != parent and not db.get_run(kept.run_id)
+    kept = store.list_files(parent)
+    assert svc.delete_repo_admin(db.get_run(parent)["repo_id"])
+    assert not any(store.file_exists(f) for f in kept)
+
+
+async def test_repo_version_change_blocks_claim_before_reserving_another_slot(tmp_path, monkeypatch):
+    state, parent, _ = setup(
+        tmp_path, monkeypatch, rentals=1, overflow=Overflow("fixture", after_seconds=0)
+    )
+    await plan(state, parent)
+    with state.db.connection(write=True) as conn:
+        conn.execute("UPDATE repos SET updated_at='changed'")
+    assert not claim(state) and not state.worker._claim_next([])
+    group_store.reconcile(state.db)
+    assert state.db.get_run(parent)["status"] == "failed"
+    with state.db.connection() as conn:
+        assert not conn.execute("SELECT 1 FROM overflow_leases").fetchone()
+
+
+async def test_delayed_settlement_does_not_override_finished_groups(tmp_path, monkeypatch):
+    state, parent, _ = setup(tmp_path, monkeypatch)
+    await plan(state, parent)
+    while row := claim(state):
+        state.db.finish_run(row["id"], status="passed", exit_code=0)
+        state.db.release_run_reservation(row["id"])
+    group_store.reconcile(state.db, "2099-01-01T00:00:00.000000Z")
+    assert state.db.get_run(parent)["status"] == "passed"
+
+
+async def test_fallback_removes_only_the_interrupted_remote_setup(tmp_path, monkeypatch):
+    state, parent, _ = setup(
+        tmp_path, monkeypatch, slots=1, rentals=1, overflow=Overflow("fixture", after_seconds=0)
+    )
+    db, worker = state.db, state.worker
+    fake = FakeProvider()
+    fake.result = "preparation"
+    worker.pool = Pool(db, fake)
+    await plan(state, parent)
+    first, second = claim(state), claim(state)
+    assert second["assigned_slot"].startswith("overflow-")
+    db.upsert_step_log(
+        first["id"], job_id="tests", job_name="Tests", step_id="check", step_name="Waiting",
+        append_text="preserve sibling\n",
+    )
+    size = db.run_log_stats()
+    db.upsert_step_log(
+        second["id"], job_id="tests", job_name="Tests", step_id="check", step_name="Waiting",
+        append_text="remove setup\n",
+    )
+    await worker.execute_claimed_run(second)
+    assert db.get_worker_run(second["id"])["status"] == "queued"
+    assert db.run_log_stats() == size
+    text = "".join(s["log_text"] for s in db.list_run_steps(parent))
+    assert "preserve sibling" in text and "remove setup" not in text
+    assert not worker._claim_next([])
+    (tmp_path / "release").touch()
+    await worker.execute_claimed_run(first)
+    row = claim(state)
+    assert row["id"] == second["id"] and row["assigned_slot"] == "slot-0"
+    await worker.execute_claimed_run(row)
+    assert db.get_worker_run(row["id"])["status"] == "passed"

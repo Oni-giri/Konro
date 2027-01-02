@@ -1716,7 +1716,7 @@ class RunnerWorker:
                 )
                 if execution:
                     branch = execution.branch
-                elif run_row.get("job_filter"):
+                else:
                     branch = group_store.retry_branch(self.db, run_id) or branch
                 assert workflow_arg is not None
                 plan = await asyncio.to_thread(
