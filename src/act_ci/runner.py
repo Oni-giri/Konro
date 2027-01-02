@@ -1662,7 +1662,7 @@ class RunnerWorker:
                 credential = await resolve(
                     git_alias, bindings.git_target(repo_row, credential_type, shared=shared)
                 )
-                mask_values.extend([credential, *credential.splitlines()])
+                mask_values.append(credential)
                 masker = SecretMasker(mask_values)
                 check_binding()
                 credential_step = "credentials"
@@ -1895,7 +1895,7 @@ class RunnerWorker:
             for name in eligible:
                 value = await resolve(external[name], bindings.workflow_target(repo_row, name))
                 run_secrets.given[name] = value
-                mask_values.extend([value, *value.splitlines()])
+                mask_values.append(value)
             if eligible:
                 check_binding()
                 run_row["_external_workflow"] = True
@@ -3144,9 +3144,9 @@ class RunnerWorker:
                             text_m = masker.mask(mapped["append_text"])
                             # IDs can fall back to rendered job and step names. Mask
                             # metadata too, before any buffered or live database write.
-                            for field in ("job_id", "step_id", "stage", "timestamp"):
-                                if mapped[field]:
-                                    mapped[field] = masker.mask(mapped[field])
+                            for metadata_key in ("job_id", "step_id", "stage", "timestamp"):
+                                if mapped[metadata_key]:
+                                    mapped[metadata_key] = masker.mask(mapped[metadata_key])
                             key = (mapped["job_id"], mapped["step_id"], mapped["stage"])
                             if mapped["status"] is not None:
                                 if pending_key == key and pending_chunks:

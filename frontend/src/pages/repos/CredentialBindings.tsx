@@ -93,7 +93,6 @@ function BindingForm({ row, data, titleId, busy, updateBusy }: {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (blocked) return;
-    updateBusy(1);
     void save.run({
       ...destination,
       alias,
@@ -101,6 +100,8 @@ function BindingForm({ row, data, titleId, busy, updateBusy }: {
       ...(local ? { local_value: value } : {}),
       ...(workflow && !removing ? { default_branch_only: protect } : {}),
     }, {
+      // Only count requests the action accepts. It ignores a second submit before re-render.
+      onStart: () => updateBusy(1),
       onSuccess: () => { setValue(""); setVerified(null); setConfirmed(false); },
       onSettled: (saved) => {
         updateBusy(-1);
@@ -111,8 +112,8 @@ function BindingForm({ row, data, titleId, busy, updateBusy }: {
   const verify = () => {
     if (pending || !available) return;
     setVerified(null);
-    updateBusy(1);
     void check.run(destination, {
+      onStart: () => updateBusy(1),
       onSuccess: (result) => setVerified(result.verified),
       onSettled: () => updateBusy(-1),
     });

@@ -1,5 +1,6 @@
 """Prepare the same isolated act invocation on every rented Linux machine."""
 
+from itertools import pairwise
 from pathlib import Path
 from shlex import quote
 
@@ -48,7 +49,7 @@ def act_argv(argv: list[str]) -> list[str]:
     # archive is always named act.secrets, regardless of the FIFO extension.
     yaml_input = any(
         flag == "--secret-file" and value == str(ROOT / "input.yaml")
-        for flag, value in zip(argv, argv[1:], strict=False)
+        for flag, value in pairwise(argv)
     )
     return [
         "sh",

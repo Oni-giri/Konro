@@ -1329,6 +1329,30 @@ describe("Infisical bindings", () => {
     expect(view.textContent).toContain("Saved alias readable at last check.");
   });
 
+  it.each(["check", "save"] as const)("releases the form after two %s events in one render", async (action) => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const row = { ...base, alias: "deploy", local: false };
+    const checking = action === "check";
+    const path = checking ? "/credential-bindings/check" : "/credential-bindings";
+    server((url) => {
+      if (url.endsWith("/repos")) return json(repos({ bindings: [row] }));
+      if (url.endsWith(path)) return pending;
+    });
+    const { view } = await render("/repos");
+    if (!checking) await click(byLabel(view, "Default branch only"));
+    const submit = button(view, checking ? "Check saved alias" : "Save binding");
+    await act(async () => { submit.click(); submit.click(); });
+    await settle();
+    expect(sent(checking ? "POST" : "PUT", path)).toHaveLength(1);
+    expect(byLabel(view, "Credential destination").disabled).toBe(true);
+    row.updated_at = "changed";
+    await act(async () => finish(json(checking ? { verified: true } : repos({ bindings: [row] }))));
+    await settle();
+    expect(byLabel(view, "Credential destination").disabled).toBe(false);
+    expect(byLabel(view, "Credential source").disabled).toBe(false);
+  });
+
   it("keeps all controls locked across a refresh while a check is in flight", async () => {
     let finish!: (response: Response) => void;
     const pending = new Promise<Response>((resolve) => { finish = resolve; });

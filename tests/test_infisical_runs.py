@@ -410,7 +410,12 @@ async def test_abort_during_lookup_hands_nothing_to_git(setup_runs, event):
         env.mock.gate.set()
     assert (
         row["status"]
-        == {"cancel": "cancelled", "retarget": "failed", "shared": "failed", "timeout": "timed_out"}[event]
+        == {
+            "cancel": "cancelled",
+            "retarget": "failed",
+            "shared": "failed",
+            "timeout": "timed_out",
+        }[event]
     )
     assert not env.clones and not env.received
     assert not any(env.worker.slot.temp_root.iterdir())
@@ -480,6 +485,45 @@ async def test_fresh_workflow_snapshot_on_local_fallback(setup_runs):
     assert (await execute(env, result["id"]))["status"] == "passed"
     assert reads(env) == ["TOKEN", "TEST_SECRET"] * 2
     assert env.received == [{"LOCAL": LOCAL, DEST: ROTATED}]
+
+
+async def test_multiline_masking_preserves_unrelated_runner_metadata(setup_runs):
+    env = setup_runs(method="deploy_key")
+    env.worker._invoke_act = env.invoke
+    marker = "long-synthetic-line-b60ea4"
+    env.values["TEST_SECRET"] = "Main\n" + marker + "\n---\nend\n"
+    result = await run(env)
+    assert result["status"] == "passed"
+    steps = env.db.list_run_steps(result["id"])
+    assert "starting ***" in str(steps)
+    assert marker not in str(steps)
+    assert next(row for row in steps if row["step_id"] == "s1")["stage"] == "Main"
+    with env.db.connection(snapshot=True) as conn:
+        assert all(
+            marker not in chunk[0]
+            for chunk in conn.execute("SELECT text FROM run_step_log_chunks")
+        )
+
+
+async def test_unmaskable_multiline_input_never_reaches_a_job_or_logs(setup_runs):
+    env = setup_runs()
+    calls = []
+
+    async def invoke(**kwargs):
+        calls.append(True)
+        return await env.invoke(**kwargs)
+
+    env.worker._invoke_act = invoke
+    # The test runner writes each line separately. Both lines are below the
+    # redaction threshold even though the entire value is longer.
+    marker = "A8\nB9"
+    env.values["TEST_SECRET"] = marker
+    result = await run(env)
+    with env.db.connection(snapshot=True) as conn:
+        logs = conn.execute("SELECT text FROM run_step_log_chunks")
+        assert all(marker not in chunk[0] for chunk in logs)
+    assert not calls and result["status"] == "failed"
+    assert result["error_message"] == str(infisical.Unavailable())
 
 
 @pytest.mark.parametrize("outcome", ["passed", "failed", "cancelled"])
@@ -647,7 +691,11 @@ async def test_group_policy_change_during_resolution_is_not_a_credential_error(
         value = await lookup(alias, target)
         if target.kind == "workflow":
             group_store.set_policy(
-                env.db, env.repo["id"], ".github/workflows/ci.yml", 2 if remote else 0, 0
+                env.db,
+                env.repo["id"],
+                ".github/workflows/ci.yml",
+                2 if remote else 0,
+                0,
             )
             changes.append(True)
         return value
@@ -747,7 +795,9 @@ async def test_group_deadline_covers_external_inputs_through_act_start(
     await env.worker.execute_claimed_run(claimed)
     row = env.db.get_worker_run(claimed["id"])
     assert row["status"] == "timed_out" and "60s" in row["error_message"]
-    assert reads(env) == ["TOKEN", "TOKEN"] + ([] if stage == "git" else ["TEST_SECRET"])
+    assert reads(env) == ["TOKEN", "TOKEN"] + (
+        [] if stage == "git" else ["TEST_SECRET"]
+    )
     assert not starts and not any(env.worker.slot.temp_root.iterdir())
     assert env.db.get_run(parent["id"])["status"] == "running"
 

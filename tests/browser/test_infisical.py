@@ -6,7 +6,13 @@ import pytest
 
 from tests.browser.conftest import start_live_app
 from tests.browser.test_repos import _no_secret_anywhere
-from tests.browser.test_shell import PHONE, _axe, _no_sideways_scroll, _shot, browser_name_of
+from tests.browser.test_shell import (
+    PHONE,
+    _axe,
+    _no_sideways_scroll,
+    _shot,
+    browser_name_of,
+)
 from tests.browser.test_shell import open_page as open_page  # noqa: PLC0414
 from tests.test_infisical import ALIAS, ORIGIN, SENSITIVE, VALUE
 from tests.test_infisical import tls as tls  # noqa: PLC0414

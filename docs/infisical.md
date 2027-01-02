@@ -112,8 +112,13 @@ Use `token` for HTTPS and `deploy_key` for SSH on either kind of Git binding.
 Use read-only credentials. A shared key must already have access to every listed
 repository where you intend to use it. If the forge allows a deploy key on just
 one repository, use separate keys. Preserve private key line breaks in Infisical.
-Keep distinct workflow names even when compared without regard to case. Use at
-least three non-whitespace characters per value so the log masker can work.
+Keep distinct workflow names even when compared without regard to case.
+Konro reads log output one line at a time. External Git and workflow
+credentials need a line that the log masker recognizes. Single-line values
+need at least three characters after trimming whitespace. For multiline values,
+at least one trimmed line must have six or more characters and must not start
+with `-----`. Keep sensitive data off shorter lines and PEM headers. Treat
+those as visible in line-by-line output.
 
 1. Back up the installation before updating. Keep the master key separately.
    Update the server and mount the configuration as above. For Git and workflow

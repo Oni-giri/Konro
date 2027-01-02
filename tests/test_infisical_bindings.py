@@ -362,6 +362,23 @@ def test_legacy_case_collision_requires_resolution_only_when_binding(admin, vaul
     assert not vault[0].calls
 
 
+def test_saved_check_requires_at_least_one_maskable_line(admin, vault):
+    mock, _ = vault
+    add_repo(admin)
+    bind(admin)
+    check = selection(choice(admin))
+    for value, expected in [
+        ("A8\nB9", False),
+        (" \nA8\r\n  B9  \r\n", False),
+        ("{\nabc\n}", False),
+        ("-----BEGIN KEY-----\nA8\n-----END KEY-----", False),
+        ("{\nabcdef\n}", True),
+        ("abc\n", True),
+    ]:
+        mock.read = 200, {"secret": dict(SECRET, secretValue=value)}
+        assert admin.send("POST", CHECK, check).json() == {"verified": expected}
+
+
 def test_unavailable_source_backup_restore_and_offline_rollback(
     tmp_path, admin, vault, test_settings, caplog
 ):

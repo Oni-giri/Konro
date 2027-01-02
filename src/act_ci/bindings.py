@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from act_ci import infisical
 from act_ci.branch_secrets import default_branch_only_keys
 from act_ci.models import ApiError, ValidationApiError
+from act_ci.security import SecretMasker
 
 if TYPE_CHECKING:
     from act_ci.admin_api_repos_models import BindingChange, BindingCheck
@@ -268,11 +269,11 @@ def _check_destination(
 
 
 def validate_value(target: infisical.Target, value: str) -> str:
-    # Very short values cannot be masked by the existing log masker. Reject
-    # ambiguous HTTPS tokens and preserve multiline SSH key material exactly.
+    # The runner reads output line by line. A long value made entirely of
+    # short lines could otherwise be logged in full. Preserve the input bytes.
     if (
         "\0" in value
-        or len(value.strip()) < 3
+        or not SecretMasker.can_mask_line(value)
         or (target.credential_type == "token" and not re.fullmatch(r"[!-~]+", value))
     ):
         raise infisical.Unavailable
