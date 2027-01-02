@@ -6,6 +6,16 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      only_registry:
+        description: "Run just the registry preflight and version check"
+        required: false
+        default: false
+        type: boolean
+      check_registry:
+        description: "Test public pulls and Actions write access without publishing"
+        required: false
+        default: false
+        type: boolean
       only_level4:
         description: "Run only Level 4 Umbrel verification"
         required: false
@@ -20,7 +30,7 @@ env:
   KONRO_COMPAT_IMAGE_REPO: ghcr.io/oni-giri/act-ci
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}${{ inputs.only_registry && '-access' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -65,7 +75,7 @@ jobs:
   level1-tests:
     name: "Level 1: Automated Unit & Security Matrix Tests"
     needs: release-guard
-    if: inputs.only_level4 != 'true'
+    if: inputs.only_level4 != 'true' && !inputs.only_registry
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -82,12 +92,12 @@ jobs:
   frontend:
     name: "Frontend"
     needs: release-guard
-    if: inputs.only_level4 != 'true'
+    if: inputs.only_level4 != 'true' && !inputs.only_registry
     uses: ./.github/workflows/frontend.yml
 
   level2-and-level3-tests:
     name: "Level 2 & 3: Real DinD Runner + Compose Stack Smoke Tests"
-    if: inputs.only_level4 != 'true'
+    if: inputs.only_level4 != 'true' && !inputs.only_registry
     runs-on: ubuntu-latest
     # frontend: the screenshot step serves the frontend job's build.
     needs: [level1-tests, frontend]
@@ -167,11 +177,28 @@ jobs:
           path: ${{ env.UI_SCREENSHOTS_DIR }}
           if-no-files-found: error
 
+  registry-access:
+    name: Verify public GHCR packages and Actions upload access
+    if: github.event_name == 'push' || inputs.check_registry || inputs.only_registry
+    needs: release-guard
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check both repositories without pushing a manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci_package_access.py
+
   publish-multiarch:
     name: "Publish Multi-Arch Image (linux/amd64, linux/arm64)"
     runs-on: ubuntu-latest
     if: github.event_name != 'workflow_dispatch'
-    needs: [release-guard, level1-tests, frontend, level2-and-level3-tests]
+    needs: [release-guard, registry-access, level1-tests, frontend, level2-and-level3-tests]
     permissions:
       contents: read
       packages: write
@@ -201,6 +228,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
+          flavor: latest=false
           images: |
             ${{ env.KONRO_IMAGE_REPO }}
             ${{ env.KONRO_COMPAT_IMAGE_REPO }}
@@ -225,15 +253,20 @@ jobs:
           VERSION: ${{ needs.release-guard.outputs.version }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
           python3 scripts/ci_release_guard.py verify-image --digest "${DIGEST}" \
             --ref "${KONRO_IMAGE_REPO}:${VERSION}" --ref "${KONRO_COMPAT_IMAGE_REPO}:${VERSION}"
           docker buildx imagetools inspect "docker:27.2.0-dind@sha256:d1d6d5265119696d8fa9b883f813953c560c5d87ea128a57681239b576f62997"
+          for repo in "$KONRO_IMAGE_REPO" "$KONRO_COMPAT_IMAGE_REPO"; do
+            docker pull "$repo:${VERSION}@${DIGEST}"
+          done
           echo "image_ref=${KONRO_IMAGE_REPO}:${VERSION}@${DIGEST}" >> "${GITHUB_OUTPUT}"
 
   level4-umbrel-package-checks:
     name: "Level 4: Umbrel Package Static & Containerized umbrelOS Verification"
     runs-on: ubuntu-latest
-    if: always() && needs.release-guard.result == 'success' && (inputs.only_level4 == 'true' || (needs.level1-tests.result == 'success' && needs.frontend.result == 'success' && needs.level2-and-level3-tests.result == 'success' && (needs.publish-multiarch.result == 'success' || needs.publish-multiarch.result == 'skipped')))
+    if: always() && !inputs.only_registry && needs.release-guard.result == 'success' && (inputs.only_level4 == 'true' || (needs.level1-tests.result == 'success' && needs.frontend.result == 'success' && needs.level2-and-level3-tests.result == 'success' && (needs.publish-multiarch.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.publish-multiarch.result == 'skipped'))))
     needs: [release-guard, level1-tests, frontend, level2-and-level3-tests, publish-multiarch]
     steps:
       - name: Check out Konro verification scripts
