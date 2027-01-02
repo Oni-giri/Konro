@@ -98,7 +98,7 @@ def shell_summary(db: Database) -> ShellSummary:
         # list_runs(limit=SIDEBAR_RUN_LIMIT).
         run_rows = conn.execute(
             """
-            SELECT repo_name, requested_ref, status, job_filter FROM runs
+            SELECT repo_name, requested_ref, status, job_filter FROM runs WHERE plan_run_id IS NULL
             ORDER BY created_at DESC, rowid DESC
             LIMIT ?
             """,
@@ -106,7 +106,7 @@ def shell_summary(db: Database) -> ShellSummary:
         ).fetchall()
         # From idx_runs_repo_newest alone (a covering index), without reading the runs.
         count_rows = conn.execute(
-            "SELECT repo_name, COUNT(*) FROM runs GROUP BY repo_name"
+            "SELECT repo_name, COUNT(*) FROM runs WHERE plan_run_id IS NULL GROUP BY repo_name"
         ).fetchall()
         active_tokens = conn.execute(
             "SELECT COUNT(*) FROM tokens WHERE revoked_at IS NULL OR revoked_at = ''"

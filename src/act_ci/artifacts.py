@@ -252,8 +252,11 @@ class ArtifactStore:
         """The run's kept files, by artifact name and path. Use ``open_file`` to read one."""
         with self.db.connection() as conn:
             rows = conn.execute(
-                "SELECT * FROM run_artifacts WHERE run_id = ? ORDER BY artifact_name, path, id",
-                (run_id,),
+                """SELECT f.*,a.position,a.attempt FROM run_artifacts f
+                   LEFT JOIN group_attempts a ON a.execution_id=f.run_id
+                   WHERE f.run_id=? OR f.run_id IN (SELECT execution_id FROM group_attempts WHERE parent_id=?)
+                   ORDER BY a.position,f.artifact_name,f.path,f.id""",
+                (run_id, run_id),
             ).fetchall()
         return [_kept(r) for r in rows]
 
@@ -262,8 +265,9 @@ class ArtifactStore:
         with self.db.connection() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) AS n, COALESCE(SUM(size_bytes), 0) AS b, "
-                "COALESCE(MAX(id), 0) AS last FROM run_artifacts WHERE run_id = ?",
-                (run_id,),
+                "COALESCE(MAX(id), 0) AS last FROM run_artifacts WHERE run_id = ? "
+                "OR run_id IN (SELECT execution_id FROM group_attempts WHERE parent_id=?)",
+                (run_id, run_id),
             ).fetchone()
         return int(row["n"]), int(row["b"]), int(row["last"])
 
@@ -272,6 +276,15 @@ class ArtifactStore:
             row = conn.execute(
                 "SELECT * FROM run_artifact_sets WHERE run_id = ?", (run_id,)
             ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    """SELECT ? AS run_id,SUM(total_bytes) AS total_bytes,SUM(file_count) AS file_count,
+                              MAX(truncated) AS truncated, MIN(kept_at) AS kept_at,
+                              COALESCE(GROUP_CONCAT(NULLIF(note,''),' '),'') AS note
+                       FROM run_artifact_sets WHERE run_id IN
+                       (SELECT execution_id FROM group_attempts WHERE parent_id=?)
+                       HAVING COUNT(*) > 0""", (run_id, run_id)
+                ).fetchone()
         if row is None:
             return None
         summary = dict(row)
@@ -289,7 +302,9 @@ class ArtifactStore:
     def get_file(self, run_id: str, file_id: int) -> KeptFile | None:
         with self.db.connection() as conn:
             row = conn.execute(
-                "SELECT * FROM run_artifacts WHERE run_id = ? AND id = ?", (run_id, file_id)
+                """SELECT f.*,a.position,a.attempt FROM run_artifacts f
+                   LEFT JOIN group_attempts a ON a.execution_id=f.run_id
+                   WHERE (f.run_id=? OR a.parent_id=?) AND f.id=?""", (run_id, run_id, file_id)
             ).fetchone()
         return _kept(row) if row else None
 
@@ -584,7 +599,10 @@ def _kept(row: Any) -> KeptFile:
     return KeptFile(
         id=int(row["id"]),
         run_id=str(row["run_id"]),
-        artifact=str(row["artifact_name"]),
+        artifact=(
+            f"Group {row['position']} · attempt {row['attempt']} · {row['artifact_name']}"
+            if "position" in row.keys() and row["position"] is not None else str(row["artifact_name"])
+        ),
         path=str(row["path"]),
         size_bytes=int(row["size_bytes"]),
         stored_name=str(row["stored_name"]),

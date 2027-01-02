@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
-from act_ci import github_merge
+from act_ci import github_merge, group_store
 from act_ci import github_store as store
 from act_ci.config import Settings
 from act_ci.db import Database, utc_now_iso
@@ -899,9 +899,20 @@ class GitHubIntegration:
                         job_maskers[repo_id] = self.service.build_masker_for_repo(repo)
                     job_masker = job_maskers[repo_id]
                     source = run["reused_from_run_id"] or run["id"]
-                    steps = self.db.list_run_step_meta(source)
+                    group_states = group_store.job_states(self.db, source)
+                    if group_states or run.get("group_retry"):
+                        if not group_states:
+                            group_states = {run["job_filter"]: run["status"]}
+                        # Keep a selective retry separate from the complete job.
+                        prefix = "konro/partial" if run["job_filter"] else "konro"
+                        results = {
+                            f"{prefix}/{job}": status_for_run({"status": status})
+                            for job, status in group_states.items()
+                        }
+                    else:
+                        results = statuses_for_jobs(run, self.db.list_run_step_meta(source))
                     previous = store.list_job_statuses(self.db, run["id"])
-                    for context, result in statuses_for_jobs(run, steps).items():
+                    for context, result in results.items():
                         # act sometimes supplies a display name in place of a job ID.
                         # Never store or publish a context containing a secret.
                         if job_masker.mask(context) != context:

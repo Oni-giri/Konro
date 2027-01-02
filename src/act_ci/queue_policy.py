@@ -88,7 +88,9 @@ def order_queued_runs(
     """
 
     def key(row: Any) -> float:
-        created = parse_ts(row["created_at"]) or now
+        # After one group starts, other runs of similar priority get a turn.
+        turn = row["queue_turn"] if "queue_turn" in row.keys() else None
+        created = parse_ts(turn or row["created_at"]) or now
         return created.timestamp() - run_priority(row) * PRIORITY_STEP_SECONDS
 
     # sorted() is stable, so runs with the same key keep their oldest-first order.

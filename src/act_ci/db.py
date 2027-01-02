@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from act_ci import github_merge, installation, overflow_budget, overflow_config
+from act_ci import github_merge, group_store, installation, overflow_budget, overflow_config
 from act_ci.queue_policy import ActiveRunLimits, order_queued_runs
 
 logger = logging.getLogger("act_ci.db")
@@ -474,7 +474,7 @@ MIGRATION_8_COLUMNS = (
 
 def run_filter(repo_name: str | None, status: str | None) -> tuple[list[str], list[Any]]:
     """The WHERE terms (and their values) for runs of a repo and a status."""
-    clauses: list[str] = []
+    clauses: list[str] = ["plan_run_id IS NULL"]
     params: list[Any] = []
     if repo_name:
         clauses.append("repo_name = ?")
@@ -1116,6 +1116,7 @@ class Database:
                             conn.execute("ALTER TABLE runs ADD COLUMN pr_origin_run_id TEXT")
                         conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES (27, ?)", (now,))
                 github_merge.migrate(conn, now)
+                group_store.migrate(conn, now)
             finally:
                 conn.close()
 
@@ -1801,6 +1802,7 @@ class Database:
                     SELECT * FROM runs
                     WHERE repo_id = ?
                       AND run_group = ?
+                      AND plan_run_id IS NULL
                       AND id != ?
                       AND status IN ('queued', 'running')
                     ORDER BY created_at ASC, rowid ASC
@@ -1850,7 +1852,16 @@ class Database:
         return dict(row), replaced_rows
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
-        with self.connection(write=False) as conn:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM runs WHERE id = ? AND plan_run_id IS NULL", (run_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_worker_run(self, run_id: str) -> dict[str, Any] | None:
+        if not run_id.startswith("kg_"):
+            return self.get_run(run_id)
+        with self.connection() as conn:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             return dict(row) if row else None
 
@@ -1922,7 +1933,7 @@ class Database:
     def run_place(self, run_id: str) -> tuple[str, int] | None:
         """Where a run is in the newest-first order: its created_at and rowid."""
         with self.connection(write=False) as conn:
-            row = conn.execute("SELECT created_at, rowid FROM runs WHERE id = ?", (run_id,)).fetchone()
+            row = conn.execute("SELECT created_at, rowid FROM runs WHERE id = ? AND plan_run_id IS NULL", (run_id,)).fetchone()
         return (str(row[0]), int(row[1])) if row else None
 
     def count_runs_newer(
@@ -2054,7 +2065,7 @@ class Database:
 
             queued_rows = conn.execute(
                 f"""
-                SELECT r.*,
+                SELECT r.*, gp.last_claim AS queue_turn,
                        rr.requested_ram_mb AS rr_ram_mb,
                        rr.requested_cpus AS rr_cpus,
                        rr.ram_limit_source AS rr_ram_source,
@@ -2064,6 +2075,7 @@ class Database:
                        {overflow_cols}
                        {QUEUE_RULE_COLUMNS_SQL}
                 FROM runs r
+                LEFT JOIN group_plans gp ON gp.run_id=r.plan_run_id
                 LEFT JOIN run_resources rr ON rr.run_id = r.id
                 LEFT JOIN repos rp ON rp.id = r.repo_id
                 LEFT JOIN tokens tk ON tk.id = r.token_id
@@ -2078,7 +2090,7 @@ class Database:
             )
             limits = ActiveRunLimits(
                 conn.execute(
-                    "SELECT repo_id, token_id FROM runs WHERE status = 'running'"
+                    "SELECT repo_id, token_id FROM runs WHERE status = 'running' AND plan_run_id IS NULL"
                 ).fetchall()
             )
             admission: overflow_budget.AdmissionContext | None = None
@@ -2098,7 +2110,9 @@ class Database:
                         (now, now, run_id),
                     )
                     continue
-                if limits.blocked_reason(row) is not None:
+                if not group_store.may_claim(conn, row, now, remote=remote is not None):
+                    continue
+                if not row["plan_run_id"] and limits.blocked_reason(row) is not None:
                     # Over its repository's or token's limit: let other runs go first,
                     # and don't save space for it.
                     continue
@@ -2215,6 +2229,7 @@ class Database:
                             now,
                         ),
                     )
+                    group_store.record_claim(conn, row, now, chosen_slot, remote=remote is not None)
                     if remote:
                         assert chosen_profile is not None
                         overflow_budget.reserve(
@@ -2276,6 +2291,31 @@ class Database:
                    queue_seconds = NULL, updated_at = ? WHERE run_id = ?""",
                 (utc_now_iso(), run_id),
             )
+            # A preflight refusal with no machine request releases the plan's
+            # start too. A missing acknowledgement still counts as a rental.
+            conn.execute(
+                """UPDATE group_attempts SET rented=0 WHERE execution_id=?
+                   AND EXISTS (SELECT 1 FROM overflow_leases WHERE run_id=? AND requested IS NULL)""",
+                (run_id, run_id),
+            )
+            # Discard only this group's setup logs. Siblings may be writing
+            # to the same parent while a remote claim falls back locally.
+            if run_id.startswith("kg_"):
+                group = conn.execute(
+                    "SELECT parent_id,position,attempt FROM group_attempts WHERE execution_id=?", (run_id,)
+                ).fetchone()
+                if group:
+                    target = (group["parent_id"], f"g{group['position']}_a{group['attempt']}__*")
+                    removed = conn.execute(
+                        """SELECT COALESCE(SUM(length(CAST(c.text AS BLOB))),0)
+                           FROM run_steps s JOIN run_step_log_chunks c ON c.step_row_id=s.id
+                           WHERE s.run_id=? AND s.job_id GLOB ?""", target
+                    ).fetchone()[0]
+                    conn.execute(
+                        "UPDATE run_log_sizes SET log_bytes=MAX(0,log_bytes-?) WHERE run_id=?",
+                        (removed, group["parent_id"]),
+                    )
+                    conn.execute("DELETE FROM run_steps WHERE run_id=? AND job_id GLOB ?", target)
             # No job started. Avoid showing two checkout commits or stale step states.
             conn.execute("DELETE FROM run_steps WHERE run_id = ?", (run_id,))
             conn.execute("DELETE FROM run_log_sizes WHERE run_id = ?", (run_id,))
@@ -2421,7 +2461,7 @@ class Database:
                 LEFT JOIN run_resources rr ON rr.run_id = r.id
                 LEFT JOIN repos rp ON rp.id = r.repo_id
                 LEFT JOIN tokens tk ON tk.id = r.token_id
-                WHERE r.status = 'queued' AND r.cancel_requested = 0
+                WHERE r.status = 'queued' AND r.cancel_requested = 0 AND r.plan_run_id IS NULL
                 ORDER BY r.created_at ASC, r.rowid ASC
                 """
             ).fetchall()
@@ -2429,7 +2469,7 @@ class Database:
                 return {}
             limits = ActiveRunLimits(
                 conn.execute(
-                    "SELECT repo_id, token_id FROM runs WHERE status = 'running'"
+                    "SELECT repo_id, token_id FROM runs WHERE status = 'running' AND plan_run_id IS NULL"
                 ).fetchall()
             )
             queued_rows = order_queued_runs(
@@ -2597,10 +2637,21 @@ class Database:
         now = utc_now_iso()
         with self.connection(write=True) as conn:
             rows = conn.execute(
-                "SELECT id FROM runs WHERE status = 'running'"
+                "SELECT id, plan_run_id FROM runs WHERE status = 'running'"
             ).fetchall()
-            ids = [r["id"] for r in rows]
-            if ids:
+            ids = [r["id"] for r in rows if r["plan_run_id"] is None]
+            # There is no safe way to infer which external effects completed.
+            # Mark in-flight parents failed and never dispatch orphaned groups.
+            conn.execute(
+                """UPDATE runs SET status='cancelled', cancel_requested=1, finished_at=?,
+                          error_message='Test group interrupted by service restart'
+                   WHERE plan_run_id IS NOT NULL AND status='queued'""", (now,)
+            )
+            if rows:
+                conn.execute(
+                    """UPDATE run_steps SET status='failed',finished_at=?
+                       WHERE status='running' AND run_id IN (SELECT id FROM runs WHERE status='running')""", (now,)
+                )
                 conn.execute(
                     """
                     UPDATE runs
@@ -2714,8 +2765,23 @@ class Database:
             raise ValueError(f"Not a terminal status: {status}")
         now = utc_now_iso()
         with self.connection(write=True) as conn:
+            if run_id.startswith("kg_") and not conn.execute(
+                "SELECT 1 FROM runs WHERE id=? AND status='running'", (run_id,)
+            ).fetchone():
+                return None
             # Finalize any still-running step rows
             step_final = "cancelled" if status in ("cancelled", "timed_out") else status
+            if run_id.startswith("kg_"):
+                group = conn.execute(
+                    "SELECT parent_id,position,attempt FROM group_attempts WHERE execution_id=?", (run_id,)
+                ).fetchone()
+                if group:
+                    prefix = f"g{group['position']}_a{group['attempt']}__"
+                    conn.execute(
+                        """UPDATE run_steps SET status=?, finished_at=? WHERE run_id=?
+                           AND job_id GLOB ? AND status='running'""",
+                        (step_final, now, group["parent_id"], prefix + "*"),
+                    )
             conn.execute(
                 """
                 UPDATE run_steps
@@ -2740,7 +2806,8 @@ class Database:
                 (status, exit_code, error_message, now, status, run_id),
             )
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-        self._notify_run_changed([run_id])
+        if row and row["plan_run_id"] is None:
+            self._notify_run_changed([run_id])
         return dict(row) if row else None
 
     def _notify_run_changed(self, run_ids: Iterable[str]) -> None:
@@ -2984,6 +3051,18 @@ class Database:
     ) -> None:
         ts = timestamp or utc_now_iso()
         with self.connection(write=True) as conn:
+            if run_id.startswith("kg_"):
+                group = conn.execute(
+                    """SELECT a.parent_id,a.position,a.attempt FROM group_attempts a
+                       JOIN runs r ON r.id=a.execution_id JOIN runs p ON p.id=a.parent_id
+                       WHERE a.execution_id=? AND r.status='running' AND p.status='running'""",
+                    (run_id,),
+                ).fetchone()
+                if not group:
+                    return
+                run_id = group["parent_id"]
+                job_id = f"g{group['position']}_a{group['attempt']}__{job_id}"
+                job_name = f"Group {group['position']} · attempt {group['attempt']} · {job_name}"
             existing = conn.execute(
                 """
                 SELECT id, status, exit_code, started_at, finished_at, log_chars AS log_len
@@ -3513,7 +3592,7 @@ class Database:
             rows = conn.execute(
                 """
                 SELECT status, COUNT(*) AS cnt FROM runs
-                WHERE status IN ('running', 'queued')
+                WHERE status IN ('running', 'queued') AND plan_run_id IS NULL
                 GROUP BY status
                 """
             ).fetchall()

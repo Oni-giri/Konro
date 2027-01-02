@@ -666,3 +666,47 @@ async def test_rerun_failed_jobs_reruns_only_the_failed_job(
         assert [r.run_id for r in (again.reruns or [])] == [rerun.id]
     finally:
         await worker.stop()
+
+
+async def test_real_matrix_groups_use_two_isolated_docker_slots(
+    tmp_path: Path, real_docker_env: tuple[Settings, str],
+) -> None:
+    import dataclasses
+    from act_ci import group_store
+    from tests.test_group_plan import PATH, WORKFLOW
+
+    base, first = real_docker_env
+    second = env_setting("TEST_DOCKER_HOST_2", "").strip()
+    if not second:
+        pytest.skip("Set KONRO_TEST_DOCKER_HOST_2 for the split-workflow test")
+    assert first != second
+    settings = dataclasses.replace(
+        base, data_dir=tmp_path / "groups-data", docker_host=first, docker_hosts=(first, second),
+        ram_budget_mb=4096, cpu_budget=2.0, default_run_ram_mb=1024, default_run_cpus=1.0,
+        check_live_host_ram=False,
+    )
+    source = tmp_path / "project"
+    workflow = WORKFLOW.replace("run: printf", "run: sleep 3 && printf")
+    sha = init_local_git_fixture(source, {PATH: workflow})
+    state = create_app(settings).state
+    repo = state.service.create_repo_admin(
+        name="matrix", git_url=str(source), default_image=TEST_RUNNER_IMAGE, timeout_seconds=300,
+    )
+    group_store.set_policy(state.db, repo["id"], PATH, 2, 0)
+    await state.worker.start()
+    try:
+        run = state.service.trigger_run(
+            ADMIN_PRINCIPAL, TriggerRunRequest(repo="matrix", ref=sha, workflow=PATH, event="push"),
+        )
+        done = await _wait_for_run(state.service, run.id, timeout_s=300.0)
+        logs = state.service.get_run_logs(ADMIN_PRINCIPAL, run.id).raw_log
+        assert done.status == "passed" and done.commit_sha == sha, (done, logs)
+        assert len(state.db.list_runs()) == 1
+        assert len(done.groups) == 4 and {g.slot for g in done.groups} == {"slot-0", "slot-1"}
+        assert max(g.started_at for g in done.groups[:2]) < min(g.finished_at for g in done.groups[:2])
+        for i, group in enumerate(("api", "storage", "browser", "cli")):
+            assert logs.count(f"{group},{i},4") == 1, logs
+        _assert_slot_clean(settings, first)
+        _assert_slot_clean(settings, second, slot_index=1)
+    finally:
+        await state.worker.stop()

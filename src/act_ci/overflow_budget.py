@@ -1057,7 +1057,7 @@ class AdmissionContext:
 # ANALYZE runs.
 RUN_IS_FORK_SQL = """EXISTS (
     WITH RECURSIVE chain(rid) AS (
-        SELECT r.id
+        SELECT COALESCE(r.pr_origin_run_id, r.id)
         UNION
         SELECT parent.rerun_of_run_id
         FROM chain

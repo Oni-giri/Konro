@@ -523,6 +523,7 @@ _STATUS_COLUMNS = f"""
     cs.next_attempt_at AS next_attempt_at, cs.context AS cs_context,
     cs.commit_sha AS cs_commit_sha, r.rerun_of_run_id AS rerun_of_run_id,
     r.requested_ref AS requested_ref, r.reused_from_run_id,
+    (r.job_filter IS NOT NULL AND EXISTS(SELECT 1 FROM group_retries gr WHERE gr.run_id=r.id)) AS group_retry,
     ({_REPORT_RUN}) AS report_run, ({_REPORT_JOBS}) AS report_jobs
 """
 _STATUS_FILTER = f"""

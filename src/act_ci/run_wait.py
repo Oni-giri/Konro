@@ -19,7 +19,7 @@ from typing import Any, Awaitable, Callable, Iterator, Literal
 from pydantic import BaseModel, Field
 
 from act_ci.db import Database
-from act_ci.models import RerunLinkView, ValidationApiError
+from act_ci.models import RerunLinkView, RunGroupView, ValidationApiError
 
 TERMINAL_STATUSES = frozenset({"passed", "failed", "cancelled", "timed_out"})
 
@@ -68,6 +68,7 @@ class FailedJobView(BaseModel):
 
 class RunWaitResult(BaseModel):
     run_id: str
+    groups: list[RunGroupView] | None = None
     repo: str
     status: str
     finished: bool

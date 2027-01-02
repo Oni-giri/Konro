@@ -252,7 +252,7 @@ def test_old_head_rows_keep_their_ids_and_dedup_constraints(tmp_path):
     source = Path(state.db.db_path)
     backup = tmp_path / "v27.db"
     with state.db.connection(write=True) as c:
-        c.execute("DELETE FROM schema_migrations WHERE version=28")
+        c.execute("DELETE FROM schema_migrations WHERE version>=28")
         c.execute("ALTER TABLE github_repo_settings DROP COLUMN test_merge")
         c.execute("DROP INDEX idx_pr_current_merges")
         c.execute("DROP INDEX idx_pr_heads")

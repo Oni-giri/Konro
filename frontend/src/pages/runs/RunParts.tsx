@@ -438,6 +438,35 @@ export function ArtifactsCard({ report, isPrivate }: { report: RunReport | undef
 
 // ---- Steps ----
 
+export function GroupsCard({ run }: { run: Run }) {
+  if (!run.groups?.length) return null;
+  const completed = run.groups.filter((g) => !isActive(g.status)).length;
+  return (
+    <section className="om-card" aria-labelledby="test-groups-title">
+      <div className="om-card-h">
+        <h2 className="om-card-t" id="test-groups-title">Test groups</h2>
+        <span className="om-hint">{completed} of {run.groups.length} finished</span>
+      </div>
+      <ol className="om-card-b act-group-list">
+        {run.groups.map((g) => (
+          <li key={`${g.position}-${g.attempt}`} className="act-stack">
+            <div className="act-group-row">
+              <strong>Group {g.position} · {g.job}{g.axis ? ` · ${g.axis} = ${g.value}` : ""}</strong>
+              <Glyph status={g.status} />
+            </div>
+            <span className="om-hint">
+              Attempt {g.attempt} · {g.slot ?? "Waiting for a slot"} · Queue {formatSeconds(g.queue_seconds)}
+              {" · "}Setup {formatSeconds(g.setup_seconds)} · Execution {formatSeconds(g.execution_seconds)}
+              {g.artifacts ? ` · ${g.artifacts} artifact files` : ""}
+            </span>
+            {g.error_message ? <span className="act-cell-sm">{g.error_message}</span> : null}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 export function StepsView({
   details,
   open,

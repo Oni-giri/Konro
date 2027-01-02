@@ -26,7 +26,8 @@ from typing import Any
 from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 
-from act_ci import failure_alerts, insights, schedules
+from act_ci import failure_alerts, group_plan, group_store, insights, schedules
+from act_ci.workflow_yaml import WorkflowRefused
 from act_ci.admin_api import new_admin_api_router
 from act_ci.admin_api_repos_models import (
     AdminRepo,
@@ -40,6 +41,10 @@ from act_ci.admin_api_repos_models import (
     DependencyCache,
     GitConnection,
     GitConnectionUpdate,
+    GroupPolicy,
+    GroupPreview,
+    GroupPreviewInput,
+    PreviewGroup,
     LimitsUpdate,
     RamSuggestion,
     RepoCreate,
@@ -472,6 +477,7 @@ async def admin_clear_dependency_cache(request: Request) -> CacheCleared:
 def _limits(svc: CiService, repo_row: dict[str, Any]) -> AdminRepoLimits:
     return AdminRepoLimits(
         repo_id=int(repo_row["id"]),
+        group_policies=[GroupPolicy(**p) for p in group_store.policies(svc.db, repo_row["id"])],
         limits=svc.resource_limits_view(repo_row),
         suggestions=[
             RamSuggestion(**s) for s in insights.ram_suggestions(svc.db, svc.settings, repo_row)
@@ -486,6 +492,31 @@ def admin_repo_limits(repo_id: int, request: Request) -> AdminRepoLimits:
     """Repository and workflow limits, the server's budget, and RAM suggestions."""
     svc = _svc(request)
     return _limits(svc, _repo_or_404(svc, repo_id))
+
+
+@router.put("/repos/{repo_id}/groups", response_model=AdminRepoLimits)
+async def admin_group_policy(repo_id: int, body: GroupPolicy, request: Request) -> AdminRepoLimits:
+    """Only administrators can authorize additional capacity and total rental starts."""
+    svc = _svc(request)
+    row = await run_in_threadpool(_repo_or_404, svc, repo_id)
+    await run_in_threadpool(group_store.set_policy, svc.db, repo_id, body.workflow_path, body.parallel, body.rentals)
+    if svc.on_run_enqueued:
+        svc.on_run_enqueued()
+    return await run_in_threadpool(_limits, svc, row)
+
+
+@router.post("/repos/{repo_id}/groups/preview", response_model=GroupPreview)
+def admin_preview_groups(repo_id: int, body: GroupPreviewInput, request: Request) -> GroupPreview:
+    """Inspect proposed YAML without checking out or executing any project code."""
+    from dataclasses import asdict
+
+    svc = _svc(request)
+    _repo_or_404(svc, repo_id)
+    try:
+        plan = group_plan.plan_text(body.workflow, body.event, body.branch)
+    except WorkflowRefused as exc:
+        raise ValidationApiError(str(exc)) from None
+    return GroupPreview(groups=[PreviewGroup(**asdict(g)) for g in plan.groups], reason=plan.reason)
 
 
 @router.put("/repos/{repo_id}/limits", response_model=AdminRepoLimits)

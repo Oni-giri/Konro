@@ -18,11 +18,13 @@ import {
   useAcceptSuggestion,
   useRepoLimits,
   useSaveLimits,
+  useSaveGroups,
+  usePreviewGroups,
   type RamSuggestion,
   type RepoLimits,
 } from "../../lib/repos";
 import { toast } from "../../lib/toasts";
-import { Mark } from "../../omakase";
+import { Mark, Select, Textarea } from "../../omakase";
 import "./repos.css";
 
 export function Component() {
@@ -114,6 +116,7 @@ function LimitsContent({ data, repoId }: { data: RepoLimits; repoId: string }) {
       </section>
       <RepoDefaults data={data} repoId={repoId} />
       <WorkflowLimits data={data} repoId={repoId} />
+      <GroupLimits data={data} repoId={repoId} />
       <Suggestions data={data} repoId={repoId} />
     </>
   );
@@ -374,6 +377,131 @@ function WorkflowLimits({ data, repoId }: { data: RepoLimits; repoId: string }) 
           </div>
         </div>
       </form>
+    </section>
+  );
+}
+
+function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
+  const save = useSaveGroups(repoId);
+  const preview = usePreviewGroups(repoId);
+  const [path, setPath] = useState("");
+  const [parallel, setParallel] = useState("2");
+  const [rentals, setRentals] = useState("0");
+  const [branch, setBranch] = useState("main");
+  const [event, setEvent] = useState("push");
+  const [source, setSource] = useState("");
+  const [result, setResult] = useState<string[]>([]);
+  const policies = data.group_policies ?? [];
+  const [problem, setProblem] = useState("");
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!path.trim() || !/^\d+$/.test(parallel) || Number(parallel) > 16 || !/^\d+$/.test(rentals) || Number(rentals) > 64) {
+      setProblem("Enter a workflow, 0 to 16 active groups and 0 to 64 rental starts.");
+      save.reset();
+      return;
+    }
+    setProblem("");
+    save.run(
+      { workflow_path: path.trim(), parallel: Number(parallel), rentals: Number(rentals) },
+      { onSuccess: () => toast.success(Number(parallel) ? "Group limits saved" : "Parallel groups disabled") },
+    );
+  }
+
+  return (
+    <section className="om-card" aria-labelledby="group-title">
+      <div className="om-card-h">
+        <h2 className="om-card-t" id="group-title">Parallel test groups</h2>
+      </div>
+      <div className="om-card-b act-rp-body">
+        <p className="act-rp-text">
+          Allow independent jobs or matrix groups to use separate slots. Each group reserves the workflow’s RAM and CPU
+          limits. Rentals can incur charges and still require permission for this repository and provider.
+        </p>
+        {policies.map((p) => (
+          <div className="act-rp-row" key={p.workflow_path}>
+            <span className="act-rp-row-text">
+              <span className="om-mono">{p.workflow_path}</span> · {p.parallel} active · {p.rentals} rental starts per run
+            </span>
+            <ActionButton type="button" off={save.pending} onClick={() => {
+              setPath(p.workflow_path);
+              setParallel(String(p.parallel));
+              setRentals(String(p.rentals));
+            }}>Edit limits</ActionButton>
+          </div>
+        ))}
+        <form className="act-rp-body" noValidate onSubmit={submit}>
+          <div className="act-rp-grid">
+            <label className="act-rp-stack">
+              <span className="om-label">Group workflow</span>
+              <input className="om-fld om-mono" required maxLength={256} placeholder=".github/workflows/tests.yml"
+                value={path} onChange={(e) => { setPath(e.target.value); setRentals("0"); }} />
+            </label>
+            <label className="act-rp-stack">
+              <span className="om-label">Maximum active groups</span>
+              <input className="om-fld" type="number" min={0} max={16} required value={parallel}
+                onChange={(e) => { setParallel(e.target.value); if (!Number(e.target.value)) setRentals("0"); }} />
+            </label>
+            <label className="act-rp-stack">
+              <span className="om-label">Rental starts per run</span>
+              <input className="om-fld" type="number" min={0} max={64} required disabled={!Number(parallel)}
+                value={rentals} onChange={(e) => setRentals(e.target.value)} />
+            </label>
+          </div>
+          <span className="om-hint">
+            Zero rental starts keeps groups local. Setting active groups to zero disables splitting and stops unfinished groups.
+          </span>
+          {problem ? <div className="om-alert" role="alert">{problem}</div> : null}
+          <ActionError error={save.error} />
+          <div className="act-rp-actions">
+            <ActionButton type="submit" variant="primary" off={save.pending}>
+              {save.pending ? "Saving…" : "Save group limits"}
+            </ActionButton>
+          </div>
+        </form>
+        <details>
+          <summary className="om-link">Preview a workflow</summary>
+          <form className="act-rp-body" noValidate onChange={() => { setResult([]); preview.reset(); }} onSubmit={(e) => {
+            e.preventDefault();
+            if (!source.trim() || !branch.trim()) {
+              setResult(["Enter workflow YAML and a branch."]);
+              return;
+            }
+            preview.run({ workflow: source, branch, event }, {
+              onSuccess: (plan) => setResult(plan.reason ? [plan.reason] : plan.groups.map((g) =>
+                `${g.job}${g.axis ? ` · ${g.axis} = ${g.value}` : ""} · ${g.index + 1} of ${g.total}`,
+              )),
+            });
+          }}>
+            <p className="om-hint">Only the YAML is checked here. Konro verifies the checkout and runner settings before starting.</p>
+            <fieldset className="act-rp-stack" disabled={preview.pending}>
+              <label className="act-rp-stack">
+                <span className="om-label">Workflow YAML</span>
+                <Textarea className="om-mono" required rows={7} maxLength={524288} value={source}
+                  spellCheck={false} onChange={(e) => setSource(e.target.value)} />
+              </label>
+              <div className="act-rp-grid">
+                <label className="act-rp-stack">
+                  <span className="om-label">Event</span>
+                  <Select value={event} onChange={(e) => setEvent(e.target.value)}>
+                    <option value="push">Push</option><option value="pull_request">Pull request</option>
+                    <option value="workflow_dispatch">Manual dispatch</option>
+                  </Select>
+                </label>
+                <label className="act-rp-stack">
+                  <span className="om-label">Branch or PR base</span>
+                  <input className="om-fld" required maxLength={255} value={branch} onChange={(e) => setBranch(e.target.value)} />
+                </label>
+              </div>
+            </fieldset>
+            <ActionError error={preview.error} />
+            <div className="act-rp-actions">
+              <ActionButton type="submit" off={preview.pending}>Preview groups</ActionButton>
+            </div>
+            <div role="status">{result.map((text, i) => <p className="act-rp-row-text" key={i}>{text}</p>)}</div>
+          </form>
+        </details>
+      </div>
     </section>
   );
 }

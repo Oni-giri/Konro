@@ -224,7 +224,29 @@ class PullRequestRevision(BaseModel):
     tested_sha: str
 
 
+class RunGroupView(BaseModel):
+    position: int
+    attempt: int
+    job: str
+    index: int
+    total: int
+    axis: str
+    value: str
+    status: str
+    slot: str | None
+    queued_at: str
+    started_at: str | None
+    finished_at: str | None
+    queue_seconds: float | None
+    setup_seconds: float | None
+    execution_seconds: float | None
+    peak_ram_bytes: int | None
+    artifacts: int
+    error_message: str | None
+
+
 class RunPublicView(BaseModel):
+    groups: list[RunGroupView] | None = None
     pull_request: PullRequestRevision | None = None
     id: str
     repo: str

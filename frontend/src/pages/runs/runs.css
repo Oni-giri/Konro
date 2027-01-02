@@ -929,3 +929,20 @@
 .act-log-copy[data-copied="done"] {
   color: var(--text-success);
 }
+
+.act-group-list {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  list-style: none;
+}
+
+.act-group-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
