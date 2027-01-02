@@ -188,6 +188,17 @@ def open_page(browser: Any) -> Iterator[Any]:
         context.close()
 
 
+def hold_until(button: Any, confirmation: Any, key: str = "Space") -> None:
+    """Hold until the action succeeds. A busy browser can deliver the timer late."""
+    page = button.page
+    button.focus()
+    page.keyboard.down(key)
+    try:
+        confirmation.wait_for(timeout=10_000)
+    finally:
+        page.keyboard.up(key)
+
+
 def wait_js(page: Any, js: str, arg: Any = None, timeout: float = 10_000) -> Any:
     """Wait until ``js`` (an expression, or a function of ``arg``) is truthy in the page. Not
     ``page.wait_for_function``: in WebKit its polling sometimes evaluates a string, which the app's

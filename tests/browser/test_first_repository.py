@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from tests.browser.conftest import LiveApp
-from tests.browser.test_shell import open_page  # noqa: F401 - open_page is a fixture
+from tests.browser.test_shell import hold_until, open_page  # noqa: F401 - open_page is a fixture
 
 pytestmark = pytest.mark.browser
 
@@ -47,10 +47,6 @@ def test_a_first_repository_shows_on_the_runs_page_at_once(live_app: LiveApp, op
     # Removing it empties the Runs page at once too.
     _sidebar(page, "Repositories")
     hold = page.get_by_role("region", name="Configured repositories table").get_by_role("button", name=re.compile("Hold to remove"))
-    hold.focus()
-    page.keyboard.down("Space")
-    page.wait_for_timeout(1500)
-    page.keyboard.up("Space")
-    page.get_by_text("Repository removed").wait_for()
+    hold_until(hold, page.get_by_text("Repository removed", exact=True))
     _sidebar(page, "Runs")
     page.get_by_text(EMPTY).wait_for(timeout=1000)
