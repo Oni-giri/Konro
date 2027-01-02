@@ -154,10 +154,11 @@ def test_pinned_runner_reports_original_index_for_each_selected_group(tmp_path: 
     plan = checkout_plan(root, PATH, "push", "main")
     results = []
     for group in plan.groups:
-        (root / PATH).write_text(workflow)
-        prepare_group(root, PATH, plan, group, plan.digest)
+        selected = prepare_group(root, PATH, plan, group, plan.digest)
+        assert selected.startswith(".git/konro-group-")
+        assert (root / PATH).read_text() == workflow
         proc = subprocess.run(
-            [act, "push", "-W", PATH, "-j", group.job, "--json", *group.selector(),
+            [act, "push", "-W", selected, "-j", group.job, "--json", *group.selector(),
              "-P", "ubuntu-latest=-self-hosted"],
             cwd=root, env={"HOME": str(home), "PATH": "/usr/local/bin:/usr/bin:/bin",
                            "DOCKER_HOST": "unix:///nonexistent"},
@@ -174,3 +175,35 @@ def test_pinned_runner_reports_original_index_for_each_selected_group(tmp_path: 
         assert proof.passed()
     expected = ["0", "1", "2", "3"] if numbered else ["api", "storage", "browser", "cli"]
     assert results == [f"{value},{index},4" for index, value in enumerate(expected)]
+
+
+@pytest.mark.parametrize("concurrency,split", [
+    ("{group: 'tests-${{ github.ref }}', cancel-in-progress: true}", True),
+    ("{group: 'build-${{github.ref}}', cancel-in-progress: true}", True),
+    ("{group: deploy, cancel-in-progress: true}", False),
+    ("{group: 'deploy-${{ github.ref }}', cancel-in-progress: false}", False),
+    ("{group: 'ci-${{ github.sha }}', cancel-in-progress: true}", False),
+    ("{group: 'tests-${{ github.ref }}', cancel-in-progress: true, extra: true}", False),
+    ("'production'", False),
+])
+def test_only_github_per_ref_replacement_uses_the_graph(concurrency, split):
+    text = "concurrency: " + concurrency + "\n" + WORKFLOW
+    assert bool(plan_text(text, "push", "main", dependencies=True).groups) == split
+    assert not plan_text(text, "push", "main").groups
+
+
+def test_projection_requires_clone_metadata_and_keeps_git_clean(tmp_path):
+    init_local_git_fixture(tmp_path, {PATH: WORKFLOW})
+    plan = checkout_plan(tmp_path, PATH, "push", "main")
+    (tmp_path / "inner").mkdir()
+    selected = prepare_group(tmp_path / "inner" / "..", PATH, plan, plan.groups[1], plan.digest)
+    assert Path(selected).name == "tests.yml"
+    assert (tmp_path / selected).stat().st_mode & 0o077 == 0
+    assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=tmp_path)
+    assert (tmp_path / PATH).read_text() == WORKFLOW
+    (tmp_path / ".git").rename(tmp_path / "metadata")
+    with pytest.raises(WorkflowRefused, match="isolated"):
+        prepare_group(tmp_path, PATH, plan, plan.groups[1], plan.digest)
+    (tmp_path / ".git").symlink_to(tmp_path / "metadata")
+    with pytest.raises(WorkflowRefused, match="isolated"):
+        prepare_group(tmp_path, PATH, plan, plan.groups[1], plan.digest)

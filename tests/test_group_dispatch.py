@@ -28,7 +28,7 @@ import sys, pathlib, json, time, subprocess
 args = sys.argv[1:]
 def flag(name):
     return args[args.index(name)+1]
-assert flag('-W') == '.github/workflows/tests.yml'
+assert flag('-W') == '.github/workflows/tests.yml' or flag('-W').startswith('.git/konro-group-')
 assert flag('-j') == 'tests' and flag('--concurrent-jobs') == '1'
 axis, value = flag('--matrix').split(':')
 root = pathlib.Path(__file__).parent

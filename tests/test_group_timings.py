@@ -168,8 +168,9 @@ def test_env_data(tmp_path, env):
         with pytest.raises(WorkflowRefused, match="Reserve"):
             group_graph.project(*args, selection=select)
         return
-    group_graph.project(*args, selection=select)
-    doc = load_workflow_yaml((tmp_path / "repo" / PATH).read_text())
+    selected = group_graph.project(*args, selection=select)
+    doc = load_workflow_yaml((tmp_path / "repo" / selected).read_text())
+    assert (tmp_path / "repo" / PATH).read_text() == text
     projected = doc["jobs"]["tests"]
     assert projected["env"] == {**select.env(), **({"EXISTING": "yes"} if env else {})}
     assert projected["steps"][0]["run"] == "./run-tests"
@@ -186,9 +187,9 @@ def test_actual_env_is_literal_data(tmp_path: Path):
     plan = group_plan.checkout_plan(root, PATH, "push", "main", dependencies=True)
     node, group = plan.graph[0], plan.groups[0]
     selection = gt.Selection(("pkg/a.py::test[b]", "z::x"), 3)
-    group_graph.project(root, PATH, plan, group, plan.digest, group_graph.Context(node, {}, {}), selection=selection)
+    selected = group_graph.project(root, PATH, plan, group, plan.digest, group_graph.Context(node, {}, {}), selection=selection)
     result = subprocess.run(
-        [os.environ.get("KONRO_ACT_BINARY", "act"), "push", "-W", PATH, "-j", group.job, "--json",
+        [os.environ.get("KONRO_ACT_BINARY", "act"), "push", "-W", selected, "-j", group.job, "--json",
          *group.selector(), "-P", "ubuntu-latest=-self-hosted"],
         cwd=root, env={"HOME": str(home), "PATH": "/usr/local/bin:/usr/bin:/bin", "DOCKER_HOST": "unix:///nonexistent"},
         text=True, capture_output=True, timeout=30, check=False,
