@@ -427,7 +427,8 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
               {p.dependencies ? " · Dependencies enabled" : ""}
               {p.timing === "order" ? " · Longest first" : p.timing === "balance" ? " · Inventory balancing" : ""}
             </span>
-            <ActionButton type="button" off={save.pending} onClick={() => {
+            <ActionButton type="button" off={save.pending || preview.pending} onClick={() => {
+              preview.reset();
               setPath(p.workflow_path);
               setParallel(String(p.parallel));
               setRentals(String(p.rentals));
@@ -442,7 +443,14 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
             <label className="act-rp-stack">
               <span className="om-label">Group workflow</span>
               <input className="om-fld om-mono" required maxLength={256} placeholder=".github/workflows/tests.yml"
-                value={path} onChange={(e) => { setPath(e.target.value); setRentals("0"); setDependencies(false); setTiming("off"); setResult([]); }} />
+                value={path} disabled={preview.pending} onChange={(e) => {
+                  setPath(e.target.value);
+                  setRentals("0");
+                  setDependencies(false);
+                  setTiming("off");
+                  preview.reset();
+                  setResult([]);
+                }} />
             </label>
             <label className="act-rp-stack">
               <span className="om-label">Maximum active groups</span>
@@ -456,8 +464,9 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
             </label>
           </div>
           <label className="act-rp-check">
-            <input type="checkbox" checked={dependencies}
+            <input type="checkbox" checked={dependencies} disabled={preview.pending}
               onChange={(e) => {
+                preview.reset();
                 setDependencies(e.target.checked);
                 if (!e.target.checked && timing === "balance") setTiming("off");
                 setResult([]);
@@ -499,7 +508,8 @@ function GroupLimits({ data, repoId }: { data: RepoLimits; repoId: string }) {
               setResult(["Enter workflow YAML and a branch."]);
               return;
             }
-            preview.run({ workflow: source, branch, event, dependencies }, {
+            setResult([]);
+            preview.run({ workflow: source, branch: branch.trim(), event, dependencies }, {
               onSuccess: (plan) => setResult(plan.reason ? [plan.reason] : [
                 ...Object.entries(plan.dependencies ?? {}).filter(([, needs]) => needs.length > 0)
                   .map(([job, needs]) => `${job} waits for ${needs.join(", ")}`),
