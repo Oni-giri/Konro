@@ -84,6 +84,8 @@ def test_one_missing_result_or_revision_is_enough_to_hold(monkeypatch, reason):
     assert a["runner"] == ["2.338.2"] and a["elapsed_ms"] == 20000 and a["queue_ms"] == 2000
     k = deepcopy(a)
     k.update(source="konro", runner="0.2.98", server=SERVER, rental_usd=0, rentals=0)
+    for job in k["jobs"].values():
+        job["timeout_seconds"] = 60
     browser = k["jobs"]["webkit"]
     assert not ci.differences(a, k)
     if reason in ("revision", "head", "digest", "tree", "base"):
@@ -126,6 +128,22 @@ def test_one_missing_result_or_revision_is_enough_to_hold(monkeypatch, reason):
     assert ci.differences(a, k)
     report = ci.summary([a, k])
     assert "Distinct clean PRs 0" in report and MARKER not in report
+
+
+@pytest.mark.parametrize("limit,ms", [
+    (None, 1), (0, 1000), (False, 1), (90, 1000), ("60", 1), (60, 0), (60, None), (60, 60001),
+])
+def test_require_measured_job_limits_even_when_every_check_passes(monkeypatch, limit, ms):
+    a = github(monkeypatch)
+    k = deepcopy(a)
+    k.update(source="konro", runner="0.2.98", server=SERVER, rental_usd=0, rentals=0)
+    for job in k["jobs"].values():
+        job.update(timeout_seconds=60, worker_ms=60000)
+    assert not ci.differences(a, k)
+    k["jobs"]["firefox"].update(timeout_seconds=limit, worker_ms=ms)
+    report = ci.summary([a, k])
+    assert "Distinct clean PRs 0" in report
+    assert ("konro firefox over time limit" if ms == 60001 else "konro firefox unverified timeout") in report
 
 
 def pilot(tmp_path, monkeypatch):
@@ -181,6 +199,8 @@ async def test_readonly_grouped_run_evidence_and_unmatched_repeats(tmp_path, mon
         k = ci.konro(conn, parent, SERVER, "0.2.98")
     assert MARKER not in json.dumps([a, k])
     assert k["rentals"] == k["rental_usd"] == 0
+    assert k["jobs"][ci.PYTHON]["timeout_seconds"] == 1200
+    assert k["jobs"]["webkit"]["timeout_seconds"] == 900
     assert not ci.differences(a, k), k
     assert "Distinct clean PRs 1" in ci.summary([k, a])
     assert "Distinct clean PRs 0" in ci.summary([k, k, a])

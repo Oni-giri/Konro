@@ -134,6 +134,12 @@ cannot authenticate a result.
 
 The table reports elapsed time and summed child worker time separately. The former
 includes queuing. Worker time can exceed elapsed time during parallel runs.
+Konro records the job limit from the frozen selection. A missing limit or
+a worker time above that limit requires review even when the job passed.
+Worker time includes cleanup, so a late finish can also mean the command
+finished on time and teardown took longer. Check both timestamps. Earlier
+deployments that relied on act alone have no evidence of job enforcement.
+
 The JSON also records queue time and per-job setup. GitHub setup runs through
 checkout verification, Konro setup ends when act starts. Compare them within each
 system. Check sampled peak RAM, CPU, rentals, cost, retries and cleanup on Konro.
