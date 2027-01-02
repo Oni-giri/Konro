@@ -24,7 +24,10 @@ import {
 } from "./admin";
 import { resetCsrfState } from "./api";
 import { resetAppBlock } from "./auth";
-import { resetToasts } from "./toasts";
+import { resetToasts, toastItems } from "./toasts";
+import { NewTokenElsewhere } from "../components/NewToken";
+import { LiveRouter } from "./nav";
+import { doneWithNewToken, forgetNewTokens } from "./newToken";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -153,6 +156,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
+  forgetNewTokens();
   root = null;
   container?.remove();
   container = null;
@@ -188,12 +192,19 @@ async function flush(times = 6) {
   }
 }
 
-async function mount(path: string, Page: () => React.ReactNode) {
+/** A server answer that waits until `open` is called. */
+const gate = () => {
+  let open!: (r: Response) => void;
+  const promise = new Promise<Response>((resolve) => (open = resolve));
+  return { promise, open };
+};
+
+async function mount(path: string, Page: () => React.ReactNode, awayLoader?: () => Promise<Response>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(
     [
       { path, Component: Page },
-      { path: "/away", element: <p>Somewhere else</p> },
+      { path: "/away", element: <p>Somewhere else</p>, ...(awayLoader && { loader: awayLoader }) },
     ],
     { initialEntries: [path] },
   );
@@ -203,7 +214,10 @@ async function mount(path: string, Page: () => React.ReactNode) {
   await act(async () =>
     root!.render(
       <QueryClientProvider client={client}>
-        <RouterProvider router={router} />
+        <LiveRouter value={router}>
+          <RouterProvider router={router} />
+        </LiveRouter>
+        <NewTokenElsewhere />
       </QueryClientProvider>,
     ),
   );
@@ -273,6 +287,52 @@ describe("a new API token", () => {
     expect(el.textContent).not.toContain(NEW_TOKEN);
     expect(el.querySelector("#new-token-value")).toBeNull();
     expect(kept(client)).not.toContain(NEW_TOKEN);
+  });
+
+  it.each(["loading", "committed"])("hands the reply to the dialog before a %s navigation renders", async (phase) => {
+    const post = gate();
+    const away = gate();
+    stubServer((method, url) => {
+      if (method === "GET" && url === "/admin/api/tokens") return json({ tokens: [], limits: LIMITS });
+      if (method === "POST" && url === "/admin/api/tokens") return post.promise as unknown as Response;
+      return json({}, 404);
+    });
+    const { client, el, router } = await mount("/tokens", TokensPage, () => away.promise);
+    act(() => type(el.querySelector("#tok-name"), "ci-bot"));
+    await submit(el.querySelector("form"));
+    expect(sent.filter((r) => r.method === "POST")).toHaveLength(1);
+    let leaving!: Promise<void>;
+    // Keep React's view on the old form until after the server replies.
+    await act(async () => {
+      leaving = router.navigate("/away");
+      if (phase === "committed") {
+        away.open(json({}));
+        await leaving;
+        expect(router.state.location.pathname).toBe("/away");
+      } else {
+        expect(router.state.navigation.state).toBe("loading");
+      }
+      post.open(json({ token: TOKEN_ROW, value: NEW_TOKEN }, 201));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(el.querySelector("#tok-name")).not.toBeNull();
+    });
+    await flush();
+    const dialog = () => document.querySelector(".act-token-dialog #new-token-value");
+    expect(dialog()?.textContent === NEW_TOKEN).toBe(true);
+    expect(el.querySelector("#new-token-title")).toBeNull();
+    expect(toastItems().some((t) => t.message.includes("created"))).toBe(false);
+    if (phase === "loading") {
+      await act(async () => {
+        away.open(json({}));
+        await leaving;
+      });
+    }
+    await flush();
+    expect(el.textContent).toContain("Somewhere else");
+    expect(dialog()?.textContent === NEW_TOKEN).toBe(true);
+    expect(kept(client)).not.toContain(NEW_TOKEN);
+    await act(async () => doneWithNewToken());
+    expect(dialog()).toBeNull();
   });
 
   it("keeps what was typed when creating fails, and shows why", async () => {
@@ -549,12 +609,6 @@ describe("focus after an action", () => {
         ? b.textContent?.trim() === text || b.getAttribute("aria-label") === text
         : text.test(b.getAttribute("aria-label") ?? b.textContent ?? ""),
     )!;
-  /** A server answer that waits until `open` is called. */
-  const gate = () => {
-    let open!: (r: Response) => void;
-    const promise = new Promise<Response>((resolve) => (open = resolve));
-    return { promise, open };
-  };
   const press = async (b: HTMLButtonElement) => {
     b.focus();
     await act(async () => b.click());
