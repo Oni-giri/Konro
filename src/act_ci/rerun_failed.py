@@ -173,7 +173,8 @@ def rerun_failed_jobs(
 
     def link(conn: sqlite3.Connection, new_row: dict[str, Any]) -> None:
         conn.execute(
-            "UPDATE runs SET rerun_of_run_id = ? WHERE id = ?", (run_id, new_row["id"])
+            "UPDATE runs SET rerun_of_run_id = ?, pr_origin_run_id = ? WHERE id = ?",
+            (run_id, pr_commit["run_id"] if pr_commit else None, new_row["id"]),
         )
 
     created: list[dict[str, Any]] = []

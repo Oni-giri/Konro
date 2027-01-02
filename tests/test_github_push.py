@@ -237,6 +237,8 @@ async def test_worker_checks_out_push_commit_after_branch_moves(
         "import json, pathlib, sys, subprocess\n"
         "args = sys.argv[1:]\n"
         "assert 'push' in args\n"
+        "assert args.count('-W') == 1 and '-j' not in args\n"
+        "assert args[args.index('-W')+1] == '.github/workflows/ci.yml'\n"
         "event = json.loads(pathlib.Path(args[args.index('--eventpath')+1]).read_text())\n"
         "ws = args[args.index('-C')+1]\n"
         "def git(*args): return subprocess.check_output(['git', *args], cwd=ws, text=True).strip()\n"
@@ -257,6 +259,9 @@ async def test_worker_checks_out_push_commit_after_branch_moves(
 
     monkeypatch.setattr(worker, "_clone_and_checkout", local_clone)
     gh = app.state.github
+    gh.set_repo_options_admin(
+        app.state.db.get_repo_by_name("app")["id"], push_workflow=".github/workflows/ci.yml"
+    )
     if scenario == "unmerged_fork":
         db = app.state.db
         store.add_pr_commit(

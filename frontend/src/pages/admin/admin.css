@@ -127,6 +127,8 @@
 
 .act-adm-branches.om-fld {
   width: 10rem;
+  max-width: 100%;
+  min-width: 0;
 }
 
 /* Cut with an ellipsis in their tables (the whole in a title). */

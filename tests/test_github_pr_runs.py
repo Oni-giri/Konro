@@ -264,3 +264,56 @@ def test_github_options_need_a_github_repository(tmp_path: Path) -> None:
 
     with pytest.raises(ValidationApiError):
         app.state.github.set_repo_options_admin(repo["id"], pr_auto_run=True, post_statuses=False)
+
+
+async def test_proposed_merge_reconciles_base_head_close_and_reopen(tmp_path):
+    import asyncio
+
+    from act_ci.github_merge import current
+    from tests.test_github_merge import merge_app, snapshot
+
+    state, fake, repo = await merge_app(tmp_path)
+    gh, db = state.github, state.db
+    snapshots = [
+        snapshot(), snapshot(base=sha("base2"), merge=sha("merge2")),
+        snapshot(head=sha("head2"), base=sha("base2"), merge=sha("merge3")),
+        snapshot(),
+    ]
+    for count, item in enumerate(snapshots, 1):
+        fake.pulls["example/app"] = [item]
+        await asyncio.gather(gh.poll_once(), gh.poll_once())
+        runs = db.list_runs()
+        assert len(runs) == count
+        active, = [r for r in runs if r["status"] == "queued"]
+        assert active["requested_ref"] == item["merge_commit_sha"]
+        live = current(db, repo["id"], 1)
+        assert live["run_id"] == active["id"] and live["mode"] == "merge"
+        assert live["head_sha"] == item["head"]["sha"] and live["base_sha"] == item["base"]["sha"]
+    # Restart recovers the recorded identity without queueing the commit again.
+    restarted = make_app(tmp_path, fake)
+    await restarted.state.github.poll_once()
+    assert len(db.list_runs()) == len(snapshots)
+    fake.pulls["example/app"] = []
+    await restarted.state.github.poll_once()
+    assert current(db, repo["id"], 1) is None
+    assert all(r["status"] == "cancelled" for r in db.list_runs())
+    fake.pulls["example/app"] = [snapshots[-1]]
+    await restarted.state.github.poll_once()
+    assert len(db.list_runs()) == len(snapshots) + 1
+
+
+async def test_proposed_merge_setting_revocation_during_resolution(tmp_path, monkeypatch):
+    from tests.test_github_merge import merge_app, snapshot
+
+    state, fake, repo = await merge_app(tmp_path)
+    fake.pulls["example/app"] = [snapshot()]
+    real = state.github.client.get_test_merge
+
+    async def disable(*args):
+        result = await real(*args)
+        state.github.set_repo_options_admin(repo["id"], pr_auto_run=False)
+        return result
+
+    monkeypatch.setattr(state.github.client, "get_test_merge", disable)
+    await state.github.poll_once()
+    assert not state.db.list_runs() and not store.list_pr_commits(state.db)

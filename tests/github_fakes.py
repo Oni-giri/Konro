@@ -79,6 +79,11 @@ class FakeGitHub:
             page = int(request.url.params.get("page", "1"))
             per_page = int(request.url.params.get("per_page", "30"))
             return httpx.Response(200, json=items[(page - 1) * per_page : page * per_page])
+        if len(parts) == 5 and parts[0] == "repos" and parts[3] == "pulls":
+            for item in self.pulls.get(f"{parts[1]}/{parts[2]}", []):
+                if str(item["number"]) == parts[4]:
+                    return httpx.Response(200, json=item)
+            return httpx.Response(404, json={"message": "No such pull request"})
         if len(parts) == 5 and parts[0] == "repos" and parts[3] == "statuses":
             if self.status_fail:
                 return httpx.Response(502, json={"message": "Bad Gateway"})

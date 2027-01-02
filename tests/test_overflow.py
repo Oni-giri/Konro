@@ -1887,3 +1887,26 @@ def test_installation_delay_drives_real_queue_with_busy_local_slot(
         assert w._claim_next([]) is None
         db.release_run_reservation(local)
         assert w._claim_next(["slot-0"])["id"] == waiting
+
+
+@pytest.mark.parametrize("selected", [".github/workflows/ci.yml", ".github/workflows/missing.yml"])
+async def test_selected_push_uses_the_same_entry_before_remote_transfer(setup, tmp_path, selected):
+    worker = setup.worker
+    provider = worker.pool.provider
+    provider.result = 0
+    commit = await git(tmp_path / "source", "rev-parse", "HEAD")
+    run_id = setup.service.trigger_run(
+        ADMIN_PRINCIPAL,
+        TriggerRunRequest(repo="demo", ref=commit, event="push", workflow=selected, reuse=False),
+        push_branch="main", push_default_branch="main",
+    ).id
+    await worker.execute_claimed_run(worker._claim_next([]))
+    run = setup.db.get_run(run_id)
+    if "missing" in selected:
+        assert run["status"] == "failed" and selected in run["error_message"]
+        assert not hasattr(provider, "argv") and not provider.live
+    else:
+        assert run["status"] == "passed", run["error_message"]
+        assert provider.argv.count("-W") == 1
+        assert provider.argv[provider.argv.index("-W") + 1] == selected
+        assert "-j" not in provider.argv

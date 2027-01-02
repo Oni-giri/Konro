@@ -56,6 +56,7 @@ from act_ci.db import Database, utc_now_iso
 from act_ci.failure_alerts import secret_values as alert_secret_values
 from act_ci.github import full_name, parse_github_repo
 from act_ci.github_integration import build_pr_event, github_secret_values
+from act_ci.github_workflows import SelectionRefused, selected_documents
 from act_ci.dep_cache import MIB, CacheAccess, DependencyCache, RunCache, cache_access
 from act_ci.image_cleanup import (
     IMAGE_INSPECT_FORMAT,
@@ -1520,9 +1521,28 @@ class RunnerWorker:
             # A remote attempt may have already resolved a branch and posted a
             # pending status. Local fallback must test that exact revision.
             pinned = run_row.get("commit_sha") if not run_row.get("push_branch") else None
+            merge = pr_commit if pr_commit and pr_commit.get("mode") == "merge" else None
+            historical = bool(run_row.get("rerun_of_run_id") or run_row.get("pr_origin_run_id"))
+            if merge:
+                identity = parse_github_repo(repo_row["git_url"])
+                policy = github_store.get_repo_settings(self.db, int(repo_row["id"]))
+                if (
+                    not identity or full_name(identity).lower() != merge["base_repo"].lower()
+                    or not policy["pr_auto_run"] or not policy["test_merge"]
+                    or (
+                        merge["state"] not in ("started", "approved")
+                        and (not historical or run_row["created_at"] <= merge["updated_at"])
+                    )
+                    or (untrusted and merge["state"] != "approved")
+                ):
+                    raise _CloneFailed(1, "The proposed merge is no longer authorized. Refresh the PR.")
+                if run_row["requested_ref"] != merge["merge_sha"] or (pinned and pinned != merge["merge_sha"]):
+                    raise _CloneFailed(1, "The requested revision differs from the recorded test merge.")
             commit_sha = await self._clone_and_checkout(
                 run_id=run_id,
                 pinned_commit=pinned,
+                merge_snapshot=merge,
+                historical_merge=historical and bool(merge),
                 git_url=repo_row["git_url"],
                 requested_ref=run_row["requested_ref"],
                 credential_type=credential_type,
@@ -1606,6 +1626,7 @@ class RunnerWorker:
                 status="passed",
                 exit_code=0,
                 text=f"Checked out commit {commit_sha}\n"
+                + (f"Tested proposed merge of {merge['head_sha']} into {merge['base_sha']}\n" if merge else "")
                 + (
                     "Untrusted fork pull request: no secrets, saved credentials, Docker access, "
                     "private network exceptions or dependency cache.\n"
@@ -1628,6 +1649,18 @@ class RunnerWorker:
 
             if self._is_cancelled(run_id, slot_state):
                 raise _RunCancelled()
+
+            # Automatic runs must never widen a missing or invalid selection to
+            # act's event-wide discovery. Check on the exact checkout, before
+            # Docker access, image builds or transferring to an overflow host.
+            if run_row.get("workflow_path") and (pr_commit or run_row.get("push_branch")):
+                await asyncio.to_thread(
+                    selected_documents,
+                    workspace_dir,
+                    run_row["workflow_path"],
+                    "pull_request" if pr_commit else "push",
+                    (pr_commit.get("base_ref") or "") if pr_commit else run_row["push_branch"],
+                )
 
             # Step 2: Apply overlay and/or replacement workflow
             workflow_arg = self._apply_overlay_and_workflow(
@@ -1886,6 +1919,18 @@ class RunnerWorker:
                 status="cancelled",
                 text=f"Run killed after exceeding timeout ({timeout_seconds}s).\n",
             )
+        except SelectionRefused as exc:
+            final_status = "failed"
+            final_exit_code = 1
+            final_error = masker.mask(f"Check the selected GitHub workflow: {exc}")
+            self._append_system_step(
+                run_id,
+                step_id="workflow-check",
+                step_name="Workflow check",
+                status="failed",
+                exit_code=1,
+                text=final_error + "\n",
+            )
         except _WorkflowRefused as exc:
             final_status = "failed"
             final_exit_code = 1
@@ -2069,7 +2114,7 @@ class RunnerWorker:
         run_tmp_dir: Path,
     ) -> tuple[Path, Path | None]:
         """Check a PR checkout and write act's event file. Returns (event file, act's cwd)."""
-        expected = str(pr_commit["head_sha"]).lower()
+        expected = str(pr_commit.get("merge_sha") or pr_commit["head_sha"]).lower()
         if commit_sha.strip().lower() != expected:
             raise _CloneFailed(
                 1,
@@ -2155,6 +2200,8 @@ class RunnerWorker:
         fork_check_repo_id: int | None = None,
         push_branch: str | None = None,
         pinned_commit: str | None = None,
+        merge_snapshot: dict[str, Any] | None = None,
+        historical_merge: bool = False,
     ) -> str:
         original_ref = requested_ref
         requested_ref = pinned_commit or requested_ref
@@ -2205,7 +2252,45 @@ class RunnerWorker:
             slot_state,
         )
 
-        if requested_ref == "HEAD":
+        if merge_snapshot:
+            # Fetch by GitHub's PR ref for current checks. Explicit historical
+            # retries can only use the exact recorded object, never today's ref.
+            target = (
+                merge_snapshot["merge_sha"] if historical_merge
+                else f"refs/pull/{int(merge_snapshot['pr_number'])}/merge"
+            )
+            expected = [
+                merge_snapshot["merge_sha"], merge_snapshot["base_sha"], merge_snapshot["head_sha"]
+            ]
+            if any(not re.fullmatch(r"[a-f0-9]{40}", value) for value in expected):
+                raise _CloneFailed(1, "Invalid proposed merge revision.")
+            problem = "unavailable"
+            for delay in (0, 0.25, 1.0):
+                if delay:
+                    await asyncio.sleep(delay)
+                rc, _ = await self._exec_git_allow_fail(
+                    [git, "fetch", "--no-tags", "--depth=2", "origin", target],
+                    workspace_dir, git_env, deadline, run_id, slot_state,
+                )
+                if rc:
+                    continue
+                parents = await self._exec_git(
+                    [git, "rev-list", "--parents", "-n", "1", "FETCH_HEAD"],
+                    workspace_dir, git_env, masker, deadline, run_id, slot_state,
+                )
+                if parents.split() == expected:
+                    break
+                problem = "changed or has different parents"
+            else:
+                hint = "The historical object may have expired." if historical_merge else (
+                    "Refresh the PR and check the new merge revision."
+                )
+                raise _CloneFailed(1, f"Proposed merge {expected[0]} {problem}. {hint}")
+            await self._exec_git(
+                [git, "checkout", "--detach", expected[0]],
+                workspace_dir, git_env, masker, deadline, run_id, slot_state,
+            )
+        elif requested_ref == "HEAD":
             await self._exec_git(
                 [git, "fetch", "--depth=1", "origin", "HEAD"],
                 workspace_dir,
@@ -3442,7 +3527,10 @@ class RunnerWorker:
             allowed_networks=tuple(allowed_networks or ()),
             pull_request=tuple(
                 (field, str(pr_commit.get(field) or ""))
-                for field in ("pr_number", "head_ref", "base_ref", "head_repo", "is_fork")
+                for field in (
+                    "pr_number", "head_ref", "base_ref", "head_repo", "is_fork", "mode",
+                    "base_repo", "base_sha", "head_sha", "merge_sha",
+                )
             )
             if pr_commit
             else (),

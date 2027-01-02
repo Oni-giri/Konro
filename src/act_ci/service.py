@@ -1731,6 +1731,7 @@ class CiService:
         masker: SecretMasker,
         resources_row: dict[str, Any] | None = None,
         wait_reason: str | None = None,
+        pr_rows: dict[str, dict[str, Any]] | None = None,
     ) -> RunPublicView:
         is_private = bool(row["is_private"])
         can_inspect_private = principal.role in ("admin", "operator")
@@ -1814,7 +1815,22 @@ class CiService:
                 sampled_peak_ram_bytes=resources_row.get("sampled_peak_ram_bytes"),
             )
 
+        revision = None
+        if row.get("event_name") == "pull_request" and not redact_private:
+            pr = (
+                pr_rows.get(row.get("pr_origin_run_id") or row["id"])
+                if pr_rows is not None and not row.get("rerun_of_run_id")
+                else github_store.pr_commit_for_run_or_original(self.db, row["id"])
+            )
+            if pr:
+                revision = {
+                    "number": pr["pr_number"], "mode": pr["mode"],
+                    "base_sha": pr["base_sha"] or None, "head_sha": pr["head_sha"],
+                    "merge_sha": pr["merge_sha"] or None,
+                    "tested_sha": pr["merge_sha"] or pr["head_sha"],
+                }
         return RunPublicView(
+            pull_request=revision,
             id=row["id"],
             repo=row["repo_name"],
             ref=masker.mask(row["requested_ref"]),
@@ -1888,6 +1904,7 @@ class CiService:
             else {}
         )
         masker = self.build_global_masker()
+        pr_rows = github_store.pr_revisions_for_runs(self.db, rows)
         self._audit(principal, "runs.list", "ok", repo_name=clean_repo)
         return [
             self._serialize_run(
@@ -1896,6 +1913,7 @@ class CiService:
                 masker,
                 resources_map.get(r["id"]),
                 wait_reason=wait_reasons.get(r["id"]),
+                pr_rows=pr_rows,
             )
             for r in rows
         ]
@@ -2414,7 +2432,17 @@ class CiService:
                 run_id=run_id,
             )
             raise
+        def link_original(conn: sqlite3.Connection, run: dict[str, Any]) -> None:
+            # A full rerun is distinct from a failed-job retry. Preserve its
+            # original PR event and selection checks without marking it partial.
+            if pr_commit is not None:
+                conn.execute(
+                    "UPDATE runs SET pr_origin_run_id = ? WHERE id = ?",
+                    (pr_commit["run_id"], run["id"]),
+                )
+
         new_row, _ = self.db.create_run_and_cancel_outdated(
+            in_transaction=link_original,
             repo_id=repo_row["id"],
             repo_name=repo_row["name"],
             requested_ref=row["commit_sha"] or row["requested_ref"],

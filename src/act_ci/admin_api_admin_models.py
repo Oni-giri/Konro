@@ -20,7 +20,8 @@ TokenRole = Literal["operator", "viewer"]
 # How the Activity page shows a result: allowed (ok, noop...), blocked (denied, unauthorized...)
 # or other (errors, invalid requests...).
 ActivityOutcome = Literal["allowed", "blocked", "other"]
-PrCommitState = Literal["awaiting_approval", "approved", "started", "superseded", "closed", "skipped"]
+PrCommitState = Literal["awaiting_approval", "approved", "started", "superseded", "closed", "skipped",
+                        "ready", "pending", "conflicted", "inaccessible"]
 
 
 class _Body(BaseModel):
@@ -155,6 +156,9 @@ class AdminGitHubRepo(BaseModel):
     post_statuses: bool
     push_auto_run: bool
     push_branches: str
+    pr_workflow: str
+    test_merge: bool
+    push_workflow: str
     post_job_statuses: bool
 
 
@@ -162,6 +166,9 @@ class AdminPrCommit(BaseModel):
     id: int
     repo_name: str
     pr_number: int
+    mode: Literal["head", "merge"]
+    merge_sha: str
+    base_sha: str
     head_sha: str
     head_ref: str
     head_repo: str = Field(description="owner/name of the PR's branch; blank when the fork was deleted.")
@@ -207,6 +214,9 @@ class AdminGitHubRepoOptions(_Body):
         default=None, max_length=2048,
         description="Exact branch names separated by commas. Blank selects the default branch.",
     )
+    test_merge: StrictBool | None = None
+    pr_workflow: str | None = Field(default=None, max_length=256)
+    push_workflow: str | None = Field(default=None, max_length=256)
     post_job_statuses: StrictBool | None = None
 
 

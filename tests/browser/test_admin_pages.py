@@ -485,18 +485,29 @@ def test_github_tokens_and_webhook_secret_are_only_saved(admin_app: LiveApp, ope
 
 
 def test_github_repo_settings(admin_app: LiveApp, open_page: Any) -> None:
-    repo = admin_app.seeded["repo"]  # type: ignore[attr-defined]
+    # Switching modes invalidates old approvals. Leave the shared fork fixture alone.
+    repo = admin_app.app.state.service.create_repo_admin(
+        name="merge-settings", git_url="https://github.com/example/merge-settings.git",
+        credential_type="none",
+    )
     page, watch = _open(open_page, f"{admin_app.url}/github", "GitHub")
     gitlab = page.get_by_role("row", name=re.compile("gitlab-repo"))
     assert "Not a github.com URL" in gitlab.inner_text()
     assert gitlab.get_by_role("checkbox").first.is_disabled()
     auto = page.get_by_label(f"Run new PR commits for {repo['name']}")
     auto.check()
+    merge = page.get_by_label(f"Test proposed merge for {repo['name']}")
+    assert not merge.is_checked()
+    merge.check()
     page.get_by_label(f"Post results for {repo['name']}").check()
     page.get_by_label(f"Post job results for {repo['name']}").check()
     page.get_by_label(f"Run pushes for {repo['name']}").check()
     branches = page.get_by_label(f"Push branches for {repo['name']}")
     branches.fill("main, release/next")
+    pr_path = page.get_by_label(f"PR workflow for {repo['name']}")
+    push_path = page.get_by_label(f"Push workflow for {repo['name']}")
+    pr_path.fill(".github/workflows/pr.yml")
+    push_path.fill(".github/workflows/tests.yml")
     page.get_by_role("button", name=f"Save GitHub options for {repo['name']}").click()
     page.get_by_text(f"Saved {repo['name']}'s GitHub options").wait_for()
     saved = store.list_repo_settings(admin_app.app.state.db)[repo["id"]]
@@ -506,6 +517,9 @@ def test_github_repo_settings(admin_app: LiveApp, open_page: Any) -> None:
     page.reload()
     branches.wait_for()
     assert branches.input_value() == "main,release/next"
+    assert merge.is_checked() and saved["test_merge"]
+    assert pr_path.input_value() == saved["pr_workflow"] == ".github/workflows/pr.yml"
+    assert push_path.input_value() == saved["push_workflow"] == ".github/workflows/tests.yml"
 
 
 def test_fork_commit_approval_records_the_approver(admin_app: LiveApp, open_page: Any) -> None:

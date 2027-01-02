@@ -24,6 +24,9 @@ REPO_SETTINGS_DEFAULTS: dict[str, Any] = {
     "statuses_since": None,
     "push_auto_run": 0,
     "push_branches": "",
+    "pr_workflow": "",
+    "test_merge": 0,
+    "push_workflow": "",
     "post_job_statuses": 0,
     "job_statuses_since": None,
 }
@@ -87,6 +90,9 @@ def set_repo_settings(
     post_statuses: bool | None = None,
     push_auto_run: bool | None = None,
     push_branches: str | None = None,
+    pr_workflow: str | None = None,
+    test_merge: bool | None = None,
+    push_workflow: str | None = None,
     post_job_statuses: bool | None = None,
 ) -> dict[str, Any]:
     """Merge a partial save inside the same transaction that sets each opt-in time."""
@@ -103,8 +109,24 @@ def set_repo_settings(
             push_auto_run = bool(old["push_auto_run"])
         if push_branches is None:
             push_branches = old["push_branches"]
+        if test_merge is None:
+            test_merge = bool(old["test_merge"])
+        if pr_workflow is None:
+            pr_workflow = old["pr_workflow"]
+        if push_workflow is None:
+            push_workflow = old["push_workflow"]
         if post_job_statuses is None:
             post_job_statuses = bool(old["post_job_statuses"])
+        if not (test_merge and pr_auto_run) or pr_workflow != old["pr_workflow"]:
+            from act_ci.github_merge import retire
+
+            retire(conn, repo_id, now)
+        if test_merge and not old["test_merge"]:
+            # An approval for a head must never authorize its proposed merge.
+            conn.execute(
+                """UPDATE github_pr_commits SET state='superseded',updated_at=?
+                    WHERE mode='head' AND state='awaiting_approval' AND repo_id=?""", (now, repo_id)
+            )
         # Turning auto-runs on (again) records the PRs already open without running them.
         baseline_done = int(old["pr_baseline_done"]) if old["pr_auto_run"] and pr_auto_run else 0
         # Statuses are only posted for runs created after they were turned on.
@@ -114,8 +136,9 @@ def set_repo_settings(
             """
             INSERT INTO github_repo_settings
                 (repo_id, pr_auto_run, pr_baseline_done, post_statuses, statuses_since, updated_at,
-                 push_auto_run, push_branches, post_job_statuses, job_statuses_since)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 push_auto_run, push_branches, pr_workflow, push_workflow,
+                 post_job_statuses, job_statuses_since, test_merge)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(repo_id) DO UPDATE SET
                 pr_auto_run = excluded.pr_auto_run,
                 pr_baseline_done = excluded.pr_baseline_done,
@@ -123,6 +146,9 @@ def set_repo_settings(
                 statuses_since = excluded.statuses_since,
                 push_auto_run = excluded.push_auto_run,
                 push_branches = excluded.push_branches,
+                pr_workflow = excluded.pr_workflow,
+                test_merge = excluded.test_merge,
+                push_workflow = excluded.push_workflow,
                 post_job_statuses = excluded.post_job_statuses,
                 job_statuses_since = excluded.job_statuses_since,
                 updated_at = excluded.updated_at
@@ -136,8 +162,11 @@ def set_repo_settings(
                 now,
                 int(push_auto_run),
                 push_branches,
+                pr_workflow,
+                push_workflow,
                 int(post_job_statuses),
                 job_statuses_since,
+                int(test_merge),
             ),
         )
     return get_repo_settings(db, repo_id)
@@ -147,7 +176,7 @@ def list_auto_run_repos(db: Database) -> list[dict[str, Any]]:
     with db.connection() as conn:
         rows = conn.execute(
             """
-            SELECT r.*, s.pr_baseline_done AS pr_baseline_done
+            SELECT r.*, s.pr_baseline_done AS pr_baseline_done, s.pr_workflow, s.test_merge
             FROM repos r
             JOIN github_repo_settings s ON s.repo_id = r.id
             WHERE s.pr_auto_run = 1
@@ -158,7 +187,7 @@ def list_auto_run_repos(db: Database) -> list[dict[str, Any]]:
 
 
 _PUSH_REPOS = """
-    SELECT r.id, r.name, r.git_url, r.default_branch, r.cancel_outdated_branches, s.push_branches
+    SELECT r.id, r.name, r.git_url, r.default_branch, r.cancel_outdated_branches, s.push_branches, s.push_workflow
     FROM repos r JOIN github_repo_settings s ON s.repo_id = r.id
     JOIN github_settings g ON g.id = 1
     WHERE s.push_auto_run = 1 AND g.webhook_enabled = 1 AND g.encrypted_webhook_secret != ''
@@ -176,6 +205,33 @@ def push_settings_unchanged(conn: sqlite3.Connection, repo: dict[str, Any]) -> b
     return row is not None and dict(row) == repo
 
 
+def claim_pr_workflow(
+    conn: sqlite3.Connection, repo: dict[str, Any], selection: str, *, approved: bool, merge: bool
+) -> bool:
+    row = conn.execute(
+        """SELECT r.git_url, r.name, s.pr_auto_run, s.test_merge, COALESCE(s.pr_workflow, '') AS pr_workflow
+           FROM repos r LEFT JOIN github_repo_settings s ON s.repo_id = r.id WHERE r.id = ?""",
+        (repo["id"],),
+    ).fetchone()
+    return bool(
+        row and row["git_url"] == repo["git_url"] and row["name"] == repo["name"]
+        and row["pr_workflow"] == selection and bool(row["test_merge"]) == merge
+        and (not merge or row["pr_auto_run"])
+        # Auto-run listings always include pr_workflow. Older callers that
+        # queue an explicit commit directly need no GitHub settings row.
+        and (approved or "pr_workflow" not in repo or row["pr_auto_run"])
+    )
+
+
+def audit_workflow(conn: sqlite3.Connection, run: dict[str, Any], actor: str) -> None:
+    if run.get("workflow_path"):
+        conn.execute(
+            """INSERT INTO audit_logs(created_at,source,token_name,role,action,repo_name,run_id,result)
+               VALUES(?, 'api', ?, 'operator', 'github.workflow', ?, ?, ?)""",
+            (utc_now_iso(), actor, run["repo_name"], run["id"], run["workflow_path"]),
+        )
+
+
 def mark_baseline_done(db: Database, repo_id: int) -> None:
     with db.connection(write=True) as conn:
         conn.execute(
@@ -190,7 +246,7 @@ def mark_baseline_done(db: Database, repo_id: int) -> None:
 def pr_commit_exists(db: Database, repo_id: int, pr_number: int, head_sha: str) -> bool:
     with db.connection() as conn:
         row = conn.execute(
-            "SELECT 1 FROM github_pr_commits WHERE repo_id = ? AND pr_number = ? AND head_sha = ?",
+            "SELECT 1 FROM github_pr_commits WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND mode = 'head'",
             (repo_id, pr_number, head_sha),
         ).fetchone()
     return row is not None
@@ -216,9 +272,9 @@ def is_fork_head_sha(db: Database, repo_id: int, commit_sha: str) -> bool:
     """True if ``commit_sha`` is a fork pull request commit Konro has seen for this repo."""
     with db.connection() as conn:
         row = conn.execute(
-            "SELECT 1 FROM github_pr_commits WHERE repo_id = ? AND lower(head_sha) = ? AND is_fork = 1 "
-            "LIMIT 1",
-            (repo_id, commit_sha.strip().lower()),
+            "SELECT 1 FROM github_pr_commits WHERE repo_id = ? AND is_fork = 1 "
+            "AND (lower(head_sha) = ? OR merge_sha = ?) LIMIT 1",
+            (repo_id, commit_sha.strip().lower(), commit_sha.strip().lower()),
         ).fetchone()
     return row is not None
 
@@ -237,8 +293,8 @@ def fork_ref_reason(db: Database, repo_id: int, ref: str) -> str | None:
         with db.connection() as conn:
             row = conn.execute(
                 "SELECT 1 FROM github_pr_commits WHERE repo_id = ? AND is_fork = 1 "
-                "AND substr(lower(head_sha), 1, ?) = ? LIMIT 1",
-                (repo_id, len(lowered), lowered),
+                "AND (substr(lower(head_sha), 1, ?) = ? OR substr(merge_sha, 1, ?) = ?) LIMIT 1",
+                (repo_id, len(lowered), lowered, len(lowered), lowered),
             ).fetchone()
         if row is not None:
             return "That commit is from a fork pull request"
@@ -264,6 +320,7 @@ def insert_pr_commit(
     source: str,
     run_id: str | None = None,
     ignore_duplicate: bool = False,
+    base_sha: str = "",
 ) -> bool:
     """Insert a PR commit row on an open write connection. Returns False for a duplicate
     when ``ignore_duplicate`` is set; otherwise a duplicate raises ``sqlite3.IntegrityError``."""
@@ -273,8 +330,8 @@ def insert_pr_commit(
         f"""
         {verb} INTO github_pr_commits (
             repo_id, pr_number, head_sha, head_ref, base_ref, head_repo, is_fork,
-            state, run_id, source, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            state, run_id, source, created_at, updated_at, base_sha
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             repo_id,
@@ -289,6 +346,7 @@ def insert_pr_commit(
             source,
             now,
             now,
+            base_sha,
         ),
     )
     return cur.rowcount == 1
@@ -346,10 +404,25 @@ def get_pr_commit(db: Database, commit_id: int) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+def pr_revisions_for_runs(db: Database, rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    ids = [r.get("pr_origin_run_id") or r["id"] for r in rows if r.get("event_name") == "pull_request"]
+    if not ids:
+        return {}
+    with db.connection() as conn:
+        return {
+            row["run_id"]: dict(row) for row in conn.execute(
+                f"SELECT * FROM github_pr_commits WHERE run_id IN ({','.join('?' * len(ids))})",
+                ids,
+            )
+        }
+
+
 def pr_commit_for_run(db: Database, run_id: str) -> dict[str, Any] | None:
     with db.connection() as conn:
         row = conn.execute(
-            "SELECT * FROM github_pr_commits WHERE run_id = ?", (run_id,)
+            """SELECT * FROM github_pr_commits
+               WHERE run_id = COALESCE((SELECT pr_origin_run_id FROM runs WHERE id = ?), ?)""",
+            (run_id, run_id),
         ).fetchone()
     return dict(row) if row else None
 
@@ -444,7 +517,8 @@ _REPORT_JOBS = """
 _STATUS_COLUMNS = f"""
     r.id, r.repo_id, r.status, r.commit_sha, r.workflow_path, r.job_filter, r.created_at,
     r.started_at, r.finished_at, r.exit_code, r.replaced_by_run_id,
-    p.head_sha AS pr_head_sha, p.pr_number AS pr_number,
+    p.head_sha AS pr_head_sha, p.pr_number AS pr_number, p.mode AS pr_mode,
+    p.merge_sha AS pr_merge_sha, p.state AS pr_state, p.base_repo AS pr_base_repo,
     cs.posted_state AS posted_state, cs.attempts AS attempts,
     cs.next_attempt_at AS next_attempt_at, cs.context AS cs_context,
     cs.commit_sha AS cs_commit_sha, r.rerun_of_run_id AS rerun_of_run_id,
@@ -453,6 +527,11 @@ _STATUS_COLUMNS = f"""
 """
 _STATUS_FILTER = f"""
     r.is_private = 0 AND r.has_overlay = 0 AND r.has_replacement_workflow = 0
+    AND (p.mode IS NULL OR p.mode != 'merge' OR (
+        s.test_merge=1 AND s.pr_auto_run=1 AND p.state IN ('started','approved')
+        AND r.requested_ref = p.merge_sha AND (r.commit_sha IS NULL OR r.commit_sha=p.merge_sha)
+        AND (r.status!='passed' OR r.commit_sha IS NOT NULL)
+    ))
     AND (({_REPORT_RUN}) OR ({_REPORT_JOBS}))
 """
 
@@ -485,7 +564,7 @@ def list_status_candidates(db: Database, limit: int = 100) -> list[dict[str, Any
             SELECT {_STATUS_COLUMNS}, r.rowid AS _rowid
             FROM github_repo_settings s
             JOIN runs r ON r.repo_id = s.repo_id AND r.created_at >= ?
-            LEFT JOIN github_pr_commits p ON p.run_id = r.id
+            LEFT JOIN github_pr_commits p ON p.run_id = COALESCE(r.pr_origin_run_id, r.id)
             LEFT JOIN github_commit_statuses cs ON cs.run_id = r.id
             WHERE r.status NOT IN ('queued', 'running') AND {_STATUS_FILTER}
             ORDER BY r.created_at ASC, r.rowid ASC
@@ -498,7 +577,7 @@ def list_status_candidates(db: Database, limit: int = 100) -> list[dict[str, Any
             SELECT {_STATUS_COLUMNS}, r.rowid AS _rowid
             FROM runs r
             JOIN github_repo_settings s ON s.repo_id = r.repo_id
-            LEFT JOIN github_pr_commits p ON p.run_id = r.id
+            LEFT JOIN github_pr_commits p ON p.run_id = COALESCE(r.pr_origin_run_id, r.id)
             LEFT JOIN github_commit_statuses cs ON cs.run_id = r.id
             WHERE (r.status IN ('queued', 'running') OR
                    (r.finished_at >= ? AND r.id IN (
@@ -534,6 +613,10 @@ def _fill_rerun_status_fields(db: Database, row: dict[str, Any]) -> None:
         if commit is not None:
             row["pr_number"] = commit["pr_number"]
             row["pr_head_sha"] = commit["head_sha"]
+            row["pr_mode"] = commit["mode"]
+            row["pr_merge_sha"] = commit["merge_sha"]
+            row["pr_state"] = commit["state"]
+            row["pr_base_repo"] = commit["base_repo"]
     ref = str(row.get("requested_ref") or "").lower()
     if not row.get("commit_sha") and _FULL_SHA_RE.fullmatch(ref):
         row["commit_sha"] = ref
