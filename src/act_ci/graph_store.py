@@ -107,7 +107,7 @@ def start(
         if retry:
             original = conn.execute("SELECT * FROM graph_jobs WHERE parent=? AND job=?",
                                     (retry["source_id"], node.job)).fetchone()
-            if not original or Node.decode(original["spec"]) != node:
+            if not original or Node.decode(original["spec"], pinned_limit=node.timeout_seconds) != node:
                 raise WorkflowRefused("The original job graph is unavailable.")
             frozen = original["frozen"]
             if job:
@@ -197,13 +197,15 @@ def _publish(
     from act_ci.group_store import insert_group
 
     all_groups = timing_store.members(conn, graph["parent"], node.job, node.expand(context.outputs))
-    if record["frozen"] and all_groups != tuple(Group(**g) for g in json.loads(record["frozen"])):
+    if record["frozen"] and all_groups != tuple(
+        Group.from_saved(g, pinned_limit=node.timeout_seconds) for g in json.loads(record["frozen"])
+    ):
         raise WorkflowRefused("The splitter changed its output on replay. Start a new run.")
     parent = graph["parent"]
     groups = all_groups
     if graph["partial"]:
         subset = conn.execute("SELECT groups_json FROM group_retries WHERE run_id=?", (parent,)).fetchone()
-        groups = tuple(Group(**g) for g in json.loads(subset[0]))
+        groups = tuple(Group.from_saved(g, pinned_limit=node.timeout_seconds) for g in json.loads(subset[0]))
         if not groups or len(set(groups)) != len(groups) or any(g not in all_groups for g in groups):
             raise WorkflowRefused("The original test groups are missing.")
     if len(groups) > available or position + len(groups) > MAX_GROUPS:

@@ -390,9 +390,9 @@ async def test_required_credential_outage_stops_before_operation(setup_runs, bad
         assert not env.calls
 
 
-@pytest.mark.parametrize("event", ["cancel", "retarget", "timeout"])
+@pytest.mark.parametrize("event", ["cancel", "retarget", "shared", "timeout"])
 async def test_abort_during_lookup_hands_nothing_to_git(setup_runs, event):
-    env = setup_runs()
+    env = setup_runs(shared=event == "shared")
     if event == "timeout":
         with env.db.connection(write=True) as conn:
             conn.execute("UPDATE repos SET timeout_seconds=1")
@@ -403,14 +403,14 @@ async def test_abort_during_lookup_hands_nothing_to_git(setup_runs, event):
         assert await asyncio.to_thread(env.mock.started.wait, 2)
         if event == "cancel":
             env.db.request_cancel_run(rid)
-        elif event == "retarget":
-            configure(env.state, "", kind="git")
+        elif event in ("retarget", "shared"):
+            configure(env.state, "", kind="shared_git" if event == "shared" else "git")
         row = await asyncio.wait_for(task, timeout=3)
     finally:
         env.mock.gate.set()
     assert (
         row["status"]
-        == {"cancel": "cancelled", "retarget": "failed", "timeout": "timed_out"}[event]
+        == {"cancel": "cancelled", "retarget": "failed", "shared": "failed", "timeout": "timed_out"}[event]
     )
     assert not env.clones and not env.received
     assert not any(env.worker.slot.temp_root.iterdir())
@@ -551,22 +551,19 @@ async def test_mask_live_and_historical_data_and_clean_temporary_inputs(
             clean(file.read_bytes())
 
 
-@pytest.mark.parametrize("cancel", [True, False])
-async def test_workflow_selection_and_planning_precede_workflow_lookup(
-    setup_runs, cancel, monkeypatch
-):
+async def _claim_bound_matrix(env, *, remote=False):
     from act_ci import group_store
     from tests.test_default_branch_secrets import _git
 
-    env = setup_runs()
     path = ".github/workflows/ci.yml"
-    group_store.set_policy(env.db, env.repo["id"], path, 2, 0)
+    group_store.set_policy(env.db, env.repo["id"], path, 2, int(remote))
     root = env.source["path"]
     (root / path).write_text("""name: CI
 on: [push]
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 1
     strategy:
       fail-fast: false
       matrix:
@@ -578,8 +575,20 @@ jobs:
     parent = await run(env, workflow=path)
     assert parent["status"] == "running"
     assert reads(env) == ["TOKEN"] and env.received == []
-    claimed = env.worker._claim_next(["slot-0"])
+    claimed = env.worker._claim_next([] if remote else ["slot-0"])
     assert claimed and claimed["plan_run_id"] == parent["id"]
+    assert claimed["assigned_slot"].startswith("overflow-") == remote
+    return parent, claimed
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_workflow_selection_and_planning_precede_workflow_lookup(
+    setup_runs, cancel, monkeypatch
+):
+    from act_ci import group_store
+
+    env = setup_runs()
+    parent, claimed = await _claim_bound_matrix(env)
     if cancel:
         before = group_store.before_execution
         checks = 0
@@ -599,6 +608,148 @@ jobs:
         return
     assert reads(env) == ["TOKEN", "TOKEN", "TEST_SECRET"]
     assert env.received == [{"LOCAL": LOCAL, DEST: VALUE}]
+
+
+@pytest.mark.parametrize("stage", ["wait_ready", "prepare"])
+async def test_removing_binding_during_machine_setup_prevents_start(
+    setup_runs, monkeypatch, stage
+):
+    env = setup_runs(remote=True)
+    original = getattr(env.provider, stage)
+    changed = []
+
+    async def revoke(*args):
+        await original(*args)
+        configure(env.state, "", key=DEST)
+        changed.append(True)
+
+    monkeypatch.setattr(env.provider, stage, revoke)
+    row = await run(env, remote=True)
+    assert changed == [True] and row["status"] == "queued"
+    assert not env.provider.live and env.provider.deleted == [env.provider.id]
+    assert not env.provider.ready.is_set()
+    assert hasattr(env.provider, "files") == (stage == "prepare")
+    assert not env.db.get_run_resources(row["id"])["reservation_active"]
+
+
+@pytest.mark.parametrize("remote", [False, True])
+async def test_group_policy_change_during_resolution_is_not_a_credential_error(
+    setup_runs, monkeypatch, remote
+):
+    from act_ci import group_store
+
+    env = setup_runs(remote=remote)
+    parent, claimed = await _claim_bound_matrix(env, remote=remote)
+    lookup = env.worker.resolver.resolve
+    changes = []
+
+    async def disable(alias, target):
+        value = await lookup(alias, target)
+        if target.kind == "workflow":
+            group_store.set_policy(
+                env.db, env.repo["id"], ".github/workflows/ci.yml", 2 if remote else 0, 0
+            )
+            changes.append(True)
+        return value
+
+    monkeypatch.setattr(env.worker.resolver, "resolve", disable)
+    await env.worker.execute_claimed_run(claimed)
+    row = env.db.get_worker_run(claimed["id"])
+    assert changes == [True] and not env.received
+    assert not env.provider.live and not env.provider.ready.is_set()
+    assert not env.db.get_run_resources(claimed["id"])["reservation_active"]
+    if remote:
+        assert row["status"] == "queued"
+        assert env.db.get_run(parent["id"])["status"] == "running"
+        with env.db.connection() as conn:
+            group = conn.execute(
+                "SELECT rented,started_act FROM group_attempts WHERE execution_id=?",
+                (claimed["id"],),
+            ).fetchone()
+            assert tuple(group) == (0, None)
+        local = env.worker._claim_next(["slot-0"])
+        assert local and local["id"] == claimed["id"]
+    else:
+        assert row["status"] == "failed"
+        assert "test group is no longer authorized" in row["error_message"]
+
+
+@pytest.mark.parametrize("remote", [False, True])
+async def test_removal_during_final_group_claim_stops_handoff(
+    setup_runs, monkeypatch, remote
+):
+    """The last policy check can block on a write lock while an admin changes the secret."""
+    from act_ci import group_store
+
+    env = setup_runs(remote=remote)
+    _, claimed = await _claim_bound_matrix(env, remote=remote)
+    env.worker._invoke_act = env.invoke
+    before = group_store.before_execution
+    changed = []
+
+    def remove_at_claim(db, run_id, *, remote, starting):
+        allowed = before(db, run_id, remote=remote, starting=starting)
+        if starting:
+            assert allowed
+            configure(env.state, "", key=DEST)
+            changed.append(True)
+        return allowed
+
+    monkeypatch.setattr(group_store, "before_execution", remove_at_claim)
+    await env.worker.execute_claimed_run(claimed)
+    row = env.db.get_worker_run(claimed["id"])
+    assert changed == [True]
+    assert not env.provider.live and not env.provider.ready.is_set()
+    assert row["status"] == "failed"
+    assert row["error_message"] == str(infisical.Unavailable())
+    assert "starting " not in str(env.db.list_run_steps(claimed["plan_run_id"]))
+    assert not env.db.get_run_resources(claimed["id"])["reservation_active"]
+
+
+@pytest.mark.parametrize("stage", ["git", "workflow", "start"])
+async def test_group_deadline_covers_external_inputs_through_act_start(
+    setup_runs, monkeypatch, stage
+):
+    """Late credential delivery must not start a child after its own deadline."""
+    from act_ci import group_store
+
+    env = setup_runs()
+    parent, claimed = await _claim_bound_matrix(env)
+    env.worker._invoke_act = env.invoke
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    lookup = env.worker.resolver.resolve
+    before = group_store.before_execution
+    starts = []
+    spawn = asyncio.create_subprocess_exec
+
+    async def slow_lookup(alias, target):
+        value = await lookup(alias, target)
+        if stage == target.kind:
+            monkeypatch.setattr(loop, "time", lambda: clock() + 61)
+        return value
+
+    def slow_claim(db, run_id, *, remote, starting):
+        allowed = before(db, run_id, remote=remote, starting=starting)
+        if stage == "start" and starting:
+            assert allowed
+            monkeypatch.setattr(loop, "time", lambda: clock() + 61)
+        return allowed
+
+    async def record_start(*args, **kwargs):
+        if args[0] == env.worker.settings.act_binary:
+            starts.append(True)
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(env.worker.resolver, "resolve", slow_lookup)
+    monkeypatch.setattr(group_store, "before_execution", slow_claim)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", record_start)
+    await env.worker.execute_claimed_run(claimed)
+    row = env.db.get_worker_run(claimed["id"])
+    assert row["status"] == "timed_out" and "60s" in row["error_message"]
+    assert reads(env) == ["TOKEN", "TOKEN"] + ([] if stage == "git" else ["TEST_SECRET"])
+    assert not starts and not any(env.worker.slot.temp_root.iterdir())
+    assert env.db.get_run(parent["id"])["status"] == "running"
 
 
 @pytest.mark.docker

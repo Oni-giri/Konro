@@ -45,6 +45,22 @@ Konro pins the checkout, checks event eligibility, validates the selected row be
 
 All groups share one deadline from the initial local planning checkout. Cancellation or replacement stops pending work and signals running groups. Drain mode stops new claims. Let the run finish before draining if you need every group to finish. A restart fails interrupted runs and cancels pending groups. Uncertain rental charges remain reserved until reconciled.
 
+For workflows that split into groups, Konro also enforces a literal positive
+integer `jobs.<job_id>.timeout-minutes`. Each matrix row gets its own limit,
+including dynamically selected rows. The clock starts when a worker claims an
+attempt and includes checkout, setup, execution and report validation. The
+final database commit is outside this check. Time in the queue consumes
+only the shared deadline. The earlier deadline always wins. A pre-execution
+fallback to a local slot starts a fresh attempt within the same parent deadline.
+A timeout blocks a passing result, even if a later sibling succeeds.
+
+Keep the repository timeout in place. Unsplit workflows still rely on that
+limit because [act ignores the job-level timeout](https://nektosact.com/not_supported.html).
+A split job with an expression or an invalid timeout stops during planning.
+When retrying a group saved before job limits were supported, Konro reads
+the limit from the original workflow after verifying its digest. It refuses
+an inconsistent saved selection.
+
 ## Supported workflow shapes
 
 With dependency scheduling off, Konro accepts up to 64 unconditional independent jobs or matrix entries per plan, one literal axis per job, explicit `fail-fast: false` and an optional positive `max-parallel`. Use simple names, numbers or identifiers for values. Pass matrix values as environment data. Index and total are supported as whole environment values at job or step level. Unsupported strategy expressions, ambiguous selectors, incompatible events, unsafe files and conflicting runner options stop before execution.
@@ -100,7 +116,7 @@ Static matrices can use multiple axes, `include`, `exclude` and `max-parallel`. 
 
 ### Transfer a build
 
-Enable [artifact retention](storage.md#run-artifacts) on the server. Have the producer use `actions/upload-artifact@v4` or later with a unique, simple name, and a directly dependent job use `actions/download-artifact@v4` or later with that same name. For example, upload `frontend/dist` once as `frontend-dist` and let every browser download it into its own workspace. Include a matrix value such as `trace-${{ matrix.browser }}` when multiple groups upload files. Use unconditional actions with named ZIP artifacts. Use the same major versions your runner supports.
+Enable [artifact retention](storage.md#run-artifacts) on the server. Have the producer use `actions/upload-artifact@v4` or later with a unique, simple name, and a directly dependent job use `actions/download-artifact@v4` or later with that same name. For example, upload `frontend/dist` once as `frontend-dist` and let every browser download it into its own workspace. Include a matrix value such as `trace-${{ matrix.browser }}` when multiple groups upload files. Use unconditional actions with named ZIP artifacts. Check the versions your runner supports. For the pinned act v0.2.98, use the tested upload v4.6.2 and download v4.3.0 pair. Newer clients can have [known compatibility issues](https://github.com/nektos/act/issues/6114) with act’s artifact API. The workflow planner validates syntax. It never substitutes different action versions.
 
 Each consumer receives only its declared downloads. The provider connection carries files to or from a temporary machine before deletion. Konro verifies transfer digests and repacks regular files into a fresh ZIP without extracting paths on the server. Transfers are limited to 16 declarations per job, 32 MiB of ZIP data, 64 MiB uncompressed and 4,096 entries per archive. Lower configured limits still apply. Keep enough total retention space for the whole run. A missing, expired, evicted or altered file fails the consumer before its steps run. A graph with default-branch-only secrets stays local.
 

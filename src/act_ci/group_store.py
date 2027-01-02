@@ -150,7 +150,10 @@ def freeze(
         if retry and not plan.graph:
             if conn.execute("SELECT 1 FROM graph_runs WHERE parent=?", (retry["source_id"],)).fetchone():
                 raise WorkflowRefused("The original dependency plan is unavailable.")
-            groups = tuple(Group(**g) for g in json.loads(retry["groups_json"]))
+            limits = {g.job: g.timeout_seconds for g in plan.groups}
+            groups = tuple(
+                Group.from_saved(g, pinned_limit=limits.get(g["job"])) for g in json.loads(retry["groups_json"])
+            )
             attempt = retry["attempt"]
             if (
                 retry["digest"] != plan.digest or len(set(groups)) != len(groups)
@@ -405,8 +408,10 @@ def reconcile(db: Database, now: str | None = None) -> list[dict[str, Any]]:
             states = [r[0] for r in conn.execute("SELECT status FROM runs WHERE plan_run_id=?", (parent,))]
             if "running" in states or "queued" in states:
                 continue
-            if expired or "timed_out" in states:
+            if expired:
                 status, reason = "timed_out", "The shared test group deadline expired."
+            elif "timed_out" in states:
+                status, reason = "timed_out", "One or more test groups timed out."
             elif row["cancel_requested"]:
                 status, reason = "cancelled", "Test groups cancelled."
             elif disabled:

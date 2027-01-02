@@ -3,6 +3,7 @@
 # Development and tests
 
 - [Level 1 (No Docker required)](#level-1-no-docker-required)
+- [Run the CI pilot and recover GitHub checks](ci-pilot.md)
 - [Web app (frontend)](#web-app-frontend)
 - [Overflow budgets two-profile walkthrough (offline)](#overflow-budgets-two-profile-walkthrough-offline)
 - [Level 2 (Real isolated Docker-in-Docker daemon + `act` v0.2.98)](#level-2-real-isolated-docker-in-docker-daemon--act-v0298)

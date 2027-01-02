@@ -1485,30 +1485,41 @@ class RunnerWorker:
         selection: group_timings.Selection | None = None
         test_times: dict[str, int] | None = None
         execution: group_store.Execution | None = None
+        job_limit: int | None = None
 
         def before_remote_start() -> None:
             nonlocal remote_started
+            if execution and asyncio.get_running_loop().time() >= deadline:
+                raise overflow.LocalOnly
             if execution and not group_store.before_execution(self.db, run_id, remote=True, starting=True):
                 raise overflow.LocalOnly
             record_deferred_commit()
+            if run_row.get("_external_workflow"):
+                self._check_bound_repository(repo_row)
+            if (execution or run_row.get("_external_workflow")) and (
+                self._is_cancelled(run_id, slot_state) or asyncio.get_running_loop().time() >= deadline
+            ):
+                raise overflow.LocalOnly  # The caller checks cancellation first, then the deadline.
             remote_started = True  # Never requeue if act could have started.
+
+        def check_group_policy() -> None:
+            if not execution or group_store.before_execution(self.db, run_id, remote=slot.remote, starting=False):
+                return
+            self._check_group_window(run_id, slot_state, deadline)
+            if _utc_now() >= execution.deadline:
+                raise _RunTimedOut()
+            if slot.remote:
+                raise overflow.LocalOnly
+            raise WorkflowRefused("The test group is no longer authorized.")
 
         def check_binding() -> None:
             # Recheck after each asynchronous lookup as well as before it. Revoking
             # or retargeting a binding while the vault is slow cancels the handoff.
-            if self._is_cancelled(run_id, slot_state):
-                raise _RunCancelled()
-            if asyncio.get_running_loop().time() >= deadline:
-                raise _RunTimedOut()
-            latest = self.db.get_repo_by_id(repo_row["id"])
-            if not latest or latest["updated_at"] != repo_row["updated_at"] or untrusted:
+            self._check_group_window(run_id, slot_state, deadline)
+            if untrusted:
                 raise infisical.Unavailable
-            if execution and not group_store.before_execution(self.db, run_id, remote=slot.remote, starting=False):
-                if self._is_cancelled(run_id, slot_state):
-                    raise _RunCancelled()
-                if asyncio.get_running_loop().time() >= deadline:
-                    raise _RunTimedOut()
-                raise infisical.Unavailable
+            self._check_bound_repository(repo_row)
+            check_group_policy()
 
         async def resolve(alias: str, target: infisical.Target) -> str:
             check_binding()
@@ -1535,22 +1546,21 @@ class RunnerWorker:
             execution = group_store.execution(self.db, run_row)
             if execution:
                 run_row["_metrics"] = {}
-                if self._is_cancelled(run_id, slot_state):
-                    raise _RunCancelled()
-                remaining = (execution.deadline - _utc_now()).total_seconds()
-                deadline = min(deadline, asyncio.get_running_loop().time() + remaining)
-                if _utc_now() >= execution.deadline:
-                    raise _RunTimedOut()
+                now = _utc_now()
+                clock = asyncio.get_running_loop().time()
+                deadline = min(deadline, clock + (execution.deadline - now).total_seconds())
+                if execution.group.timeout_seconds is not None:
+                    # Each claimed attempt includes its own checkout and setup.
+                    # Waiting for a slot only consumes the shared workflow budget.
+                    since_claim = max(0.0, (now - datetime.fromisoformat(run_row["started_at"])).total_seconds())
+                    cap = clock + execution.group.timeout_seconds - since_claim
+                    if cap < deadline:
+                        deadline = cap
+                        job_limit = execution.group.timeout_seconds
+                self._check_group_window(run_id, slot_state, deadline)
                 if execution.repo_version != repo_row["updated_at"] or untrusted:
                     raise WorkflowRefused("Repository settings changed after planning. Run the workflow again.")
-                if not group_store.before_execution(self.db, run_id, remote=slot.remote, starting=False):
-                    if slot.remote:
-                        raise overflow.LocalOnly
-                    if self._is_cancelled(run_id, slot_state):
-                        raise _RunCancelled()
-                    if _utc_now() >= execution.deadline:
-                        raise _RunTimedOut()
-                    raise WorkflowRefused("The test group is no longer authorized.")
+                check_group_policy()
             # Never let this run use the previous run's refs or cache.
             slot_state.remote_refs, slot_state.cache = "", None
             slot.ensure_dirs()
@@ -2038,15 +2048,11 @@ class RunnerWorker:
                             cgroup_oom_killed = cg_stats.oom_kill_count > build_oom_kills
                             used_cgroup_v2 = True
 
-            # A remote exit is checked when observed, before machine teardown.
-            if not slot.remote and self._is_cancelled(run_id, slot_state):
-                raise _RunCancelled()
-
             if execution:
-                if self._is_cancelled(run_id, slot_state):
-                    raise _RunCancelled()
-                if asyncio.get_running_loop().time() >= deadline:
-                    raise _RunTimedOut()
+                self._check_group_window(run_id, slot_state, deadline)
+            elif not slot.remote and self._is_cancelled(run_id, slot_state):
+                # An unsplit remote exit is checked before machine teardown.
+                raise _RunCancelled()
             if execution and act_rc == 0 and not run_row["_evidence"].passed():
                 raise WorkflowRefused("Missing or inconsistent evidence for the selected test group.")
             if capture := run_row.get("_capture"):
@@ -2059,6 +2065,10 @@ class RunnerWorker:
                         test_times = await asyncio.to_thread(
                             group_timings.checked_report, run_tmp_dir, execution.group.index, selection,
                         )
+                    if execution:
+                        # Include report verification. Once publishing starts, a slow
+                        # database commit cannot turn saved outputs into a timeout.
+                        self._check_group_window(run_id, slot_state, deadline)
                     if values or files:
                         try:
                             graph_store.record_outputs(self.db, run_row, values, files, remote=slot.remote)
@@ -2154,12 +2164,17 @@ class RunnerWorker:
             final_status = "timed_out"
             final_exit_code = -1
             final_error = f"Run exceeded timeout of {timeout_seconds}s"
+            if job_limit is not None:
+                final_error = f"Job exceeded timeout-minutes ({job_limit}s)"
             self._append_system_step(
                 run_id,
                 step_id="lifecycle",
-                step_name="Run timed out",
+                step_name="Job timed out" if job_limit is not None else "Run timed out",
                 status="cancelled",
-                text=f"Run killed after exceeding timeout ({timeout_seconds}s).\n",
+                text=(
+                    f"{final_error}.\n" if job_limit is not None
+                    else f"Run killed after exceeding timeout ({timeout_seconds}s).\n"
+                ),
             )
         except infisical.Unavailable:
             final_status, final_exit_code = "failed", 1
@@ -2399,6 +2414,19 @@ class RunnerWorker:
             encoding="utf-8",
         )
         return event_path, act_cwd
+
+    def _check_bound_repository(self, repo: dict[str, Any]) -> None:
+        """A binding change invalidates a prepared snapshot, even during the last claim."""
+        latest = self.db.get_repo_by_id(repo["id"])
+        if not latest or latest["updated_at"] != repo["updated_at"]:
+            raise infisical.Unavailable
+
+    def _check_group_window(self, run_id: str, state: SlotState | None, deadline: float) -> None:
+        """Cancellation takes priority if a lock or validation crossed both boundaries."""
+        if self._is_cancelled(run_id, state):
+            raise _RunCancelled()
+        if asyncio.get_running_loop().time() >= deadline:
+            raise _RunTimedOut()
 
     def _is_cancelled(
         self, run_id: str, slot_state: SlotState | None = None, *, polling: bool = False
@@ -3334,7 +3362,7 @@ class RunnerWorker:
             except TimeoutError:
                 remaining_time(polling=True)
                 raise overflow.RemoteFailure("The remote artifact request timed out.") from None
-            except overflow.RemoteFailure:
+            except (overflow.RemoteFailure, infisical.Unavailable):
                 remaining_time(polling=True)
                 raise
             except overflow.LocalOnly:
@@ -3363,20 +3391,15 @@ class RunnerWorker:
         if runtime_url is not None:
             env["ACTIONS_RUNTIME_URL"] = runtime_url  # act gives jobs this, and RESULTS_URL
 
+        if evidence:
+            self._check_group_window(run_id, target_state, deadline)
+            allowed = group_store.before_execution(self.db, run_id, remote=False, starting=True)
+            self._check_group_window(run_id, target_state, deadline)
+            if not allowed:
+                raise WorkflowRefused("This test group has already started or is no longer authorized.")
         if run_row.get("_external_workflow"):
-            if self._is_cancelled(run_id, target_state):
-                raise _RunCancelled()
-            if asyncio.get_running_loop().time() >= deadline:
-                raise _RunTimedOut()
-            latest = self.db.get_repo_by_id(repo_row["id"])
-            if not latest or latest["updated_at"] != repo_row["updated_at"]:
-                raise infisical.Unavailable
-        if evidence and not group_store.before_execution(self.db, run_id, remote=False, starting=True):
-            if self._is_cancelled(run_id, target_state):
-                raise _RunCancelled()
-            if asyncio.get_running_loop().time() >= deadline:
-                raise _RunTimedOut()
-            raise WorkflowRefused("This test group has already started or is no longer authorized.")
+            self._check_bound_repository(repo_row)
+            self._check_group_window(run_id, target_state, deadline)
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=str(act_cwd or workspace_dir),
