@@ -418,3 +418,50 @@ def test_package_access_reports_both_outcomes_without_response_bodies(monkeypatc
     output = capsys.readouterr().err
     assert "HTTP 403" in output and "ValueError" in output
     assert "synthetic-confidential-response" not in output
+
+
+@pytest.mark.parametrize("ready_on,boots,removed", [(1, 1, 0), (2, 2, 1), (3, 2, 2)])
+def test_level4_requires_a_ready_disposable_os(tmp_path, ready_on, boots, removed):
+    # Execute the same boot script with no real Docker binary or clock waits.
+    script = REPO_ROOT / "scripts" / "level4_boot.sh"
+    stub = r"""
+    boots=0
+    sleep() { SECONDS=$((SECONDS + 120)); }
+    timeout() { shift 3; "$@"; }
+    docker() {
+        case "$1" in
+          pull|inspect) return 0 ;;
+          run) boots=$((boots + 1)); echo "boot"; [[ "$*" == *" -v /data "* ]] ;;
+          rm) echo "remove"; [[ "$*" == "rm -f -v umbrelos-test" ]] ;;
+          exec)
+            if [[ "$3" == "systemctl" ]]; then echo active; return 0; fi
+            echo "PRIVATE_REGISTRY_REPLY"
+            [[ "$*" == "exec umbrelos-test umbreld client appStore.registry.query" ]] && ((boots == ready_on))
+            ;;
+          *) return 2 ;;
+        esac
+    }
+    source "$1"
+    """
+    p = subprocess.run(
+        ["/bin/bash", "-c", stub, "probe", str(script)], check=False, capture_output=True, text=True,
+        env={"PATH": str(tmp_path), "ready_on": str(ready_on)}, timeout=5,
+    )
+    assert (p.returncode == 0) == (ready_on <= 2), p
+    assert "PRIVATE_REGISTRY_REPLY" not in p.stdout + p.stderr
+    assert p.stdout.splitlines().count("boot") == boots
+    assert p.stdout.splitlines().count("remove") == removed
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_level4_stuck_command_has_a_limit_and_hides_args(monkeypatch, timeout):
+    def execute(args, **kw):
+        assert kw["timeout"] == 180
+        if timeout:
+            raise subprocess.TimeoutExpired(args, 180, "private output")
+        return subprocess.CompletedProcess(args, 1, "private output", "private error")
+
+    monkeypatch.setattr(level4.subprocess, "run", execute)
+    with pytest.raises(RuntimeError, match="timed out" if timeout else "exit code") as exc:
+        level4.run_cmd(["docker", "private arg"])
+    assert "private" not in str(exc.value)
